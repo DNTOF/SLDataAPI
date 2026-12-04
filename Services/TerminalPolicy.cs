@@ -101,8 +101,25 @@ public static class TerminalPolicy
     public const string ReasonProcessExited = "process_exited";
     public const string ReasonIdleTimeout = "idle_timeout";
     public const string ReasonMaxSessionTimeout = "max_session_timeout";
+    public const string ReasonOutputLimit = "output_limit";
     public const string ReasonClientClosed = "client_closed";
     public const string ReasonServerShutdown = "server_shutdown";
+
+    /// <summary>按会话结束原因返回本地化说明文本（zh-CN / en）。</summary>
+    public static string GetSessionExitMessage(string? reason) =>
+        reason switch
+        {
+            ReasonIdleTimeout => Localization.T("终端会话因空闲超时已自动断开", "Terminal session disconnected due to idle timeout"),
+            ReasonMaxSessionTimeout => Localization.T("终端会话已达最大存活时长并自动断开", "Terminal session disconnected after reaching maximum session lifetime"),
+            ReasonOutputLimit => Localization.T("终端会话输出已达字节上限并自动断开", "Terminal session disconnected after reaching output byte limit"),
+            ReasonServerShutdown => Localization.T("插件停用，终端会话已关闭", "Plugin disabled; terminal session closed"),
+            ReasonClientClosed => Localization.T("终端会话已由客户端关闭", "Terminal session closed by client"),
+            _ => Localization.T("终端子进程已退出", "Terminal shell process exited"),
+        };
+
+    /// <summary>按会话结束原因与超时标记计算 WebSocket Close 状态码。</summary>
+    public static int GetSessionWsCloseCode(string? reason, bool timedOut) =>
+        timedOut || string.Equals(reason, ReasonOutputLimit, StringComparison.Ordinal) ? 1008 : 1000;
 
     public static bool IsWindowsPlatform()
     {
@@ -369,23 +386,40 @@ public sealed class TerminalOutputLimiter
     /// <summary>
     /// 尝试消费一段文本输出：返回本次允许保留的前缀字符串（超出上限后返回空串），以及本次是否触发或已处于截断状态。
     /// </summary>
-    public string Accept(string? chunk, out bool truncatedNow)
+    public string Accept(string? chunk, out bool truncatedNow) =>
+        Accept(chunk, out truncatedNow, out _);
+
+    /// <summary>
+    /// 尝试消费一段文本输出：返回本次允许保留的前缀字符串（超出上限后返回空串），
+    /// <paramref name="truncatedNow"/> 表示是否已处于截断状态，
+    /// <paramref name="reachedLimitFirstTime"/> 仅在首次触发输出截断上限的那一次调用返回 true（全局至多一次）。
+    /// </summary>
+    public string Accept(string? chunk, out bool truncatedNow, out bool reachedLimitFirstTime)
     {
         if (string.IsNullOrEmpty(chunk))
         {
             lock (_gate)
             {
                 truncatedNow = _truncated;
+                reachedLimitFirstTime = false;
                 return "";
             }
         }
 
         lock (_gate)
         {
-            if (_truncated || _usedBytes >= _maxBytes)
+            if (_truncated)
+            {
+                truncatedNow = true;
+                reachedLimitFirstTime = false;
+                return "";
+            }
+
+            if (_usedBytes >= _maxBytes)
             {
                 _truncated = true;
                 truncatedNow = true;
+                reachedLimitFirstTime = true;
                 return "";
             }
 
@@ -395,6 +429,7 @@ public sealed class TerminalOutputLimiter
             {
                 _usedBytes += fullBytes;
                 truncatedNow = false;
+                reachedLimitFirstTime = false;
                 return chunk!;
             }
 
@@ -402,6 +437,7 @@ public sealed class TerminalOutputLimiter
             _usedBytes += takenBytes;
             _truncated = true;
             truncatedNow = true;
+            reachedLimitFirstTime = true;
             return prefix;
         }
     }
@@ -434,7 +470,7 @@ public sealed class TerminalOutputLimiter
 }
 
 /// <summary>
-/// 并发交互终端会话数闸门（纯逻辑，线程安全，支持幂等释放）。
+/// 并发终端进程/会话数闸门（单次 exec 与交互式 WS 会话共用，纯逻辑，线程安全，支持幂等释放）。
 /// </summary>
 public sealed class TerminalSessionLimiter
 {
@@ -542,5 +578,43 @@ public sealed class TerminalSessionClock
 
         reason = "";
         return false;
+    }
+}
+
+/// <summary>
+/// 交互式终端会话关闭状态机（纯逻辑，线程安全）：
+/// 保证首个关闭原因（如 <c>output_limit</c>、<c>idle_timeout</c>、<c>process_exited</c> 等）原子胜出，
+/// 并统一计算是否需要终止子进程树、<c>truncated</c> 标记与最终退出码。
+/// </summary>
+public sealed class TerminalSessionCloseTracker
+{
+    private int _closed;
+    private string _reason = "";
+    private bool _timedOut;
+    private bool _truncated;
+    private int? _exitCode;
+    private bool _killProcessTree;
+
+    public bool IsClosed => Volatile.Read(ref _closed) != 0;
+    public string Reason => _reason;
+    public bool TimedOut => _timedOut;
+    public bool Truncated => _truncated;
+    public int? ExitCode => _exitCode;
+    public bool KillProcessTree => _killProcessTree;
+
+    public bool TryClose(string? reason, bool timedOut, bool outputTruncated, int? observedExitCode)
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
+            return false;
+
+        string normalizedReason = string.IsNullOrEmpty(reason)
+            ? TerminalPolicy.ReasonProcessExited
+            : reason!;
+        _reason = normalizedReason;
+        _timedOut = timedOut;
+        _truncated = outputTruncated || string.Equals(normalizedReason, TerminalPolicy.ReasonOutputLimit, StringComparison.Ordinal);
+        _exitCode = observedExitCode ?? (timedOut ? -1 : (int?)null);
+        _killProcessTree = !string.Equals(normalizedReason, TerminalPolicy.ReasonProcessExited, StringComparison.Ordinal);
+        return true;
     }
 }

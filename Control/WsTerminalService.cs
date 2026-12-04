@@ -25,8 +25,8 @@ namespace SLDataAPI.Control;
 ///   - .NET Framework 4.8 无原生跨平台伪终端（PTY），采用重定向标准流（stdin/stdout/stderr）的持久 Shell 会话
 ///     （Windows 默认 <c>cmd.exe /Q</c> 或 <c>powershell -NoLogo -NoProfile</c>；Linux 优先 <c>/bin/bash</c> 否则 <c>/bin/sh</c>）；
 ///   - 不具备 TTY 终端能力：不支持全屏交互程序（如 vim / top / htop / nano）、交互式密码提示（如 sudo / ssh 口令交互）或窗口尺寸信号；
-///   - 受并发会话上限（<c>terminal_max_sessions</c>，超限 429 <c>too_many_requests</c>）、空闲超时（<c>terminal_idle_timeout_seconds</c>）、
-///     最大会话时长（<c>terminal_max_session_seconds</c>）与单会话输出字节上限（<c>terminal_max_output_bytes</c>）约束；
+///   - 受总并发进程/会话上限（<c>terminal_max_sessions</c>，exec 与交互会话共用，超限 429 <c>too_many_requests</c>）、空闲超时（<c>terminal_idle_timeout_seconds</c>）、
+///     最大会话时长（<c>terminal_max_session_seconds</c>）与单会话输出字节上限（<c>terminal_max_output_bytes</c>，触顶发送末帧后以 <c>output_limit</c> 自动关闭）约束；
 ///   - 每次建连、每行输入（脱敏后）与每次断开均追加写入 <c>terminal-audit.log</c>（JSON Lines）。
 /// </summary>
 public static class WsTerminalService
@@ -37,7 +37,7 @@ public static class WsTerminalService
 
     private static readonly object RegistryLock = new object();
     private static readonly List<TerminalWsSession> Sessions = new List<TerminalWsSession>();
-    private static readonly TerminalSessionLimiter SessionLimiter = new TerminalSessionLimiter();
+    private static TerminalSessionLimiter SessionLimiter => TerminalRunner.SessionLimiter;
     private static Timer? _expirySweeper;
 
     public static int ActiveSessionCount => SessionLimiter.ActiveCount;
@@ -279,12 +279,12 @@ public static class WsTerminalService
         private readonly TerminalSettings _settings;
         private readonly bool _isTls;
         private readonly TerminalSessionClock _clock;
+        private readonly TerminalSessionCloseTracker _closeTracker = new TerminalSessionCloseTracker();
         private readonly TerminalInputLineBuffer _lineBuffer = new TerminalInputLineBuffer();
         private readonly object _lineBufferLock = new object();
         private readonly object _sendLock = new object();
 
         private TerminalInteractiveProcess? _process;
-        private int _finalized;
         private int? _exitCode;
         private volatile bool _socketClosed;
 
@@ -316,7 +316,8 @@ public static class WsTerminalService
                     OnProcessExited,
                     out var proc,
                     out errorMessage,
-                    out errorCode))
+                    out errorCode,
+                    onOutputLimitExceeded: OnOutputLimitExceeded))
             {
                 return false;
             }
@@ -327,14 +328,14 @@ public static class WsTerminalService
 
         public void AbortBeforeRun()
         {
-            Interlocked.Exchange(ref _finalized, 1);
+            _closeTracker.TryClose(TerminalPolicy.ReasonClientClosed, timedOut: false, outputTruncated: false, observedExitCode: null);
             try { _process?.Dispose(); } catch { /* 忽略 */ }
             try { _stream.Close(); } catch { /* 忽略 */ }
         }
 
         public void CheckExpiry(DateTime nowUtc)
         {
-            if (Volatile.Read(ref _finalized) != 0)
+            if (_closeTracker.IsClosed)
                 return;
 
             if (_clock.IsExpired(nowUtc, out string reason))
@@ -387,7 +388,7 @@ public static class WsTerminalService
             DateTime messageStarted = DateTime.UtcNow;
             var head = new byte[2];
 
-            while (!_socketClosed && Volatile.Read(ref _finalized) == 0)
+            while (!_socketClosed && !_closeTracker.IsClosed)
             {
                 if (ReadExact(head, 2) < 2)
                     break;
@@ -613,7 +614,7 @@ public static class WsTerminalService
 
         private void OnProcessOutput(string streamName, string data, bool truncated)
         {
-            if (Volatile.Read(ref _finalized) != 0 || _socketClosed)
+            if (_closeTracker.IsClosed || _socketClosed)
                 return;
 
             var frame = new JObject
@@ -627,6 +628,12 @@ public static class WsTerminalService
             SendJson(frame);
         }
 
+        private void OnOutputLimitExceeded()
+        {
+            Log.Info($"[SLDataAPI][WsTerminal] 会话输出达字节上限断开 session={_sessionId} max_bytes={_settings.MaxOutputBytes}");
+            EnsureClosed(TerminalPolicy.ReasonOutputLimit, timedOut: false);
+        }
+
         private void OnProcessExited(int exitCode)
         {
             _exitCode = exitCode;
@@ -635,29 +642,24 @@ public static class WsTerminalService
 
         public void EnsureClosed(string reason, bool timedOut)
         {
-            if (Interlocked.Exchange(ref _finalized, 1) != 0)
+            bool outputTruncated = _process?.OutputTruncated ?? false;
+            if (!_closeTracker.TryClose(reason, timedOut, outputTruncated, _exitCode))
                 return;
 
             FlushRemainderInputToAudit();
 
-            if (reason != TerminalPolicy.ReasonProcessExited)
+            if (_closeTracker.KillProcessTree)
             {
                 try { _process?.TerminateTree(); } catch { /* 忽略 */ }
             }
 
             DateTime endedUtc = DateTime.UtcNow;
             long durationMs = _clock.ElapsedMilliseconds(endedUtc);
-            int? finalExitCode = _exitCode ?? (timedOut ? -1 : (int?)null);
-            bool truncated = _process?.OutputTruncated ?? false;
-
-            string exitMessage = reason switch
-            {
-                TerminalPolicy.ReasonIdleTimeout => Localization.T("终端会话因空闲超时已自动断开", "Terminal session disconnected due to idle timeout"),
-                TerminalPolicy.ReasonMaxSessionTimeout => Localization.T("终端会话已达最大存活时长并自动断开", "Terminal session disconnected after reaching maximum session lifetime"),
-                TerminalPolicy.ReasonServerShutdown => Localization.T("插件停用，终端会话已关闭", "Plugin disabled; terminal session closed"),
-                TerminalPolicy.ReasonClientClosed => Localization.T("终端会话已由客户端关闭", "Terminal session closed by client"),
-                _ => Localization.T("终端子进程已退出", "Terminal shell process exited"),
-            };
+            string finalReason = _closeTracker.Reason;
+            int? finalExitCode = _closeTracker.ExitCode;
+            bool finalTimedOut = _closeTracker.TimedOut;
+            bool truncated = _closeTracker.Truncated;
+            string exitMessage = TerminalPolicy.GetSessionExitMessage(finalReason);
 
             if (!_socketClosed)
             {
@@ -666,16 +668,16 @@ public static class WsTerminalService
                     ["type"] = "exit",
                     ["session_id"] = _sessionId,
                     ["exit_code"] = finalExitCode.HasValue ? new JValue(finalExitCode.Value) : JValue.CreateNull(),
-                    ["reason"] = reason,
-                    ["timed_out"] = timedOut,
+                    ["reason"] = finalReason,
+                    ["timed_out"] = finalTimedOut,
                     ["truncated"] = truncated,
                     ["duration_ms"] = durationMs,
                     ["message"] = exitMessage,
                     ["lang"] = Localization.Language,
                 });
 
-                int wsCloseCode = timedOut ? 1008 : 1000;
-                SendCloseFrame(wsCloseCode, reason);
+                int wsCloseCode = TerminalPolicy.GetSessionWsCloseCode(finalReason, finalTimedOut);
+                SendCloseFrame(wsCloseCode, finalReason);
             }
 
             _socketClosed = true;
@@ -691,9 +693,9 @@ public static class WsTerminalService
                 SessionId = _sessionId,
                 ExitCode = finalExitCode,
                 DurationMs = durationMs,
-                TimedOut = timedOut,
+                TimedOut = finalTimedOut,
                 Truncated = truncated,
-                Reason = reason,
+                Reason = finalReason,
             });
         }
 

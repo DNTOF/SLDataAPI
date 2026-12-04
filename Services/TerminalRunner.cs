@@ -55,6 +55,9 @@ public static class TerminalRunner
     private static readonly ConcurrentDictionary<int, Process> ActiveExecProcesses =
         new ConcurrentDictionary<int, Process>();
 
+    /// <summary>全局共享的远程终端并发闸门（单次 exec 与交互式 WS 会话共同受 terminal_max_sessions 约束）。</summary>
+    public static TerminalSessionLimiter SessionLimiter { get; } = new TerminalSessionLimiter();
+
     private static int _nextTrackingKey;
     private static long _totalProcessesSpawned;
 
@@ -107,7 +110,8 @@ public static class TerminalRunner
     }
 
     /// <summary>
-    /// 执行单条系统命令并等待结束或超时。超时时强制终止整棵子进程树并返回已收集的输出。
+    /// 执行单条系统命令并等待结束或超时。受并发上限（<c>settings.MaxSessions</c>）约束，槽位在 <c>finally</c> 中确保释放；
+    /// 超时时强制终止整棵子进程树并返回已收集的输出。
     /// </summary>
     public static bool TryExecute(
         TerminalSettings settings,
@@ -115,7 +119,8 @@ public static class TerminalRunner
         int effectiveTimeoutSeconds,
         out TerminalExecResult? result,
         out string errorMessage,
-        out string errorCode)
+        out string errorCode,
+        TerminalSessionLimiter? limiter = null)
     {
         result = null;
         if (settings == null || !settings.Enabled)
@@ -138,96 +143,114 @@ public static class TerminalRunner
             return false;
         }
 
-        TerminalShellSpec shellSpec = TerminalPolicy.ResolveShell(settings.Shell, TerminalPolicy.IsWindowsPlatform());
-        ProcessStartInfo psi = CreateExecStartInfo(shellSpec, command, workDir);
-
-        var process = new Process { StartInfo = psi };
-        int trackingKey = Interlocked.Increment(ref _nextTrackingKey);
-        var sw = Stopwatch.StartNew();
-
-        try
+        TerminalSessionLimiter activeLimiter = limiter ?? SessionLimiter;
+        if (!activeLimiter.TryAcquire(settings.MaxSessions, out IDisposable? lease) || lease == null)
         {
-            if (!process.Start())
-            {
-                errorMessage = Localization.T("终端子进程启动失败", "Failed to start terminal child process");
-                errorCode = Localization.CodeOperationFailed;
-                process.Dispose();
-                return false;
-            }
-        }
-        catch (Exception ex)
-        {
-            process.Dispose();
-            errorMessage = Localization.F("终端子进程启动失败: {0}", "Failed to start terminal child process: {0}", ex.Message);
-            errorCode = Localization.CodeOperationFailed;
+            errorMessage = Localization.F(
+                "远程终端并发数已达上限（上限 {0}）",
+                "Remote terminal concurrency limit reached (max {0})",
+                settings.MaxSessions);
+            errorCode = Localization.CodeTooManyRequests;
             return false;
         }
 
-        Interlocked.Increment(ref _totalProcessesSpawned);
-        ActiveExecProcesses[trackingKey] = process;
-
         try
         {
-            // 单次命令不接受交互输入：立即关闭 stdin，防止需要交互读入的命令阻塞到超时
-            try { process.StandardInput.Close(); } catch { /* 忽略 */ }
+            TerminalShellSpec shellSpec = TerminalPolicy.ResolveShell(settings.Shell, TerminalPolicy.IsWindowsPlatform());
+            ProcessStartInfo psi = CreateExecStartInfo(shellSpec, command, workDir);
 
-            var limiter = new TerminalOutputLimiter(settings.MaxOutputBytes);
-            var stdoutBuilder = new StringBuilder();
-            var stderrBuilder = new StringBuilder();
+            var process = new Process { StartInfo = psi };
+            int trackingKey = Interlocked.Increment(ref _nextTrackingKey);
+            var sw = Stopwatch.StartNew();
 
-            Task stdoutTask = Task.Run(() => PumpReaderToBuilder(process.StandardOutput, limiter, stdoutBuilder));
-            Task stderrTask = Task.Run(() => PumpReaderToBuilder(process.StandardError, limiter, stderrBuilder));
-
-            int timeoutMs = Math.Max(1, effectiveTimeoutSeconds) * 1000;
-            bool exited = WaitForProcessExit(process, timeoutMs);
-            bool timedOut = false;
-
-            if (!exited)
+            try
             {
-                timedOut = true;
-                KillProcessTree(process);
-                // 给管道泵短暂收尾窗口；若仍有孙进程残留句柄则主动关闭流解除阻塞
-                if (!Task.WaitAll(new[] { stdoutTask, stderrTask }, 400))
+                if (!process.Start())
                 {
-                    try { process.StandardOutput.Close(); } catch { /* 忽略 */ }
-                    try { process.StandardError.Close(); } catch { /* 忽略 */ }
-                    try { Task.WaitAll(new[] { stdoutTask, stderrTask }, 200); } catch { /* 忽略 */ }
+                    errorMessage = Localization.T("终端子进程启动失败", "Failed to start terminal child process");
+                    errorCode = Localization.CodeOperationFailed;
+                    process.Dispose();
+                    return false;
                 }
             }
-            else
+            catch (Exception ex)
             {
-                // 进程已自然退出：等待管道读完缓冲字节（设上限防止后台守护子进程继承管道不关）
-                if (!Task.WaitAll(new[] { stdoutTask, stderrTask }, 1500))
+                process.Dispose();
+                errorMessage = Localization.F("终端子进程启动失败: {0}", "Failed to start terminal child process: {0}", ex.Message);
+                errorCode = Localization.CodeOperationFailed;
+                return false;
+            }
+
+            Interlocked.Increment(ref _totalProcessesSpawned);
+            ActiveExecProcesses[trackingKey] = process;
+
+            try
+            {
+                // 单次命令不接受交互输入：立即关闭 stdin，防止需要交互读入的命令阻塞到超时
+                try { process.StandardInput.Close(); } catch { /* 忽略 */ }
+
+                var limiterOut = new TerminalOutputLimiter(settings.MaxOutputBytes);
+                var stdoutBuilder = new StringBuilder();
+                var stderrBuilder = new StringBuilder();
+
+                Task stdoutTask = Task.Run(() => PumpReaderToBuilder(process.StandardOutput, limiterOut, stdoutBuilder));
+                Task stderrTask = Task.Run(() => PumpReaderToBuilder(process.StandardError, limiterOut, stderrBuilder));
+
+                int timeoutMs = Math.Max(1, effectiveTimeoutSeconds) * 1000;
+                bool exited = WaitForProcessExit(process, timeoutMs);
+                bool timedOut = false;
+
+                if (!exited)
                 {
-                    try { process.StandardOutput.Close(); } catch { /* 忽略 */ }
-                    try { process.StandardError.Close(); } catch { /* 忽略 */ }
-                    try { Task.WaitAll(new[] { stdoutTask, stderrTask }, 200); } catch { /* 忽略 */ }
+                    timedOut = true;
+                    KillProcessTree(process);
+                    // 给管道泵短暂收尾窗口；若仍有孙进程残留句柄则主动关闭流解除阻塞
+                    if (!Task.WaitAll(new[] { stdoutTask, stderrTask }, 400))
+                    {
+                        try { process.StandardOutput.Close(); } catch { /* 忽略 */ }
+                        try { process.StandardError.Close(); } catch { /* 忽略 */ }
+                        try { Task.WaitAll(new[] { stdoutTask, stderrTask }, 200); } catch { /* 忽略 */ }
+                    }
                 }
-            }
+                else
+                {
+                    // 进程已自然退出：等待管道读完缓冲字节（设上限防止后台守护子进程继承管道不关）
+                    if (!Task.WaitAll(new[] { stdoutTask, stderrTask }, 1500))
+                    {
+                        try { process.StandardOutput.Close(); } catch { /* 忽略 */ }
+                        try { process.StandardError.Close(); } catch { /* 忽略 */ }
+                        try { Task.WaitAll(new[] { stdoutTask, stderrTask }, 200); } catch { /* 忽略 */ }
+                    }
+                }
 
-            sw.Stop();
-            int exitCode = -1;
-            if (!timedOut)
+                sw.Stop();
+                int exitCode = -1;
+                if (!timedOut)
+                {
+                    try { exitCode = process.ExitCode; } catch { exitCode = -1; }
+                }
+
+                result = new TerminalExecResult(
+                    stdoutBuilder.ToString(),
+                    stderrBuilder.ToString(),
+                    exitCode,
+                    timedOut,
+                    limiterOut.Truncated,
+                    sw.ElapsedMilliseconds);
+
+                errorMessage = "";
+                errorCode = "";
+                return true;
+            }
+            finally
             {
-                try { exitCode = process.ExitCode; } catch { exitCode = -1; }
+                ActiveExecProcesses.TryRemove(trackingKey, out _);
+                try { process.Dispose(); } catch { /* 忽略 */ }
             }
-
-            result = new TerminalExecResult(
-                stdoutBuilder.ToString(),
-                stderrBuilder.ToString(),
-                exitCode,
-                timedOut,
-                limiter.Truncated,
-                sw.ElapsedMilliseconds);
-
-            errorMessage = "";
-            errorCode = "";
-            return true;
         }
         finally
         {
-            ActiveExecProcesses.TryRemove(trackingKey, out _);
-            try { process.Dispose(); } catch { /* 忽略 */ }
+            lease.Dispose();
         }
     }
 
@@ -524,8 +547,8 @@ public sealed class TerminalInteractiveProcess : IDisposable
     private readonly object _stdinLock = new object();
     private readonly Action<string, string, bool> _onOutput;
     private readonly Action<int> _onProcessExited;
+    private readonly Action? _onOutputLimitExceeded;
     private int _disposed;
-    private int _truncationNotified;
 
     public string ShellExecutable { get; }
 
@@ -534,13 +557,15 @@ public sealed class TerminalInteractiveProcess : IDisposable
         string shellExecutable,
         TerminalOutputLimiter limiter,
         Action<string, string, bool> onOutput,
-        Action<int> onProcessExited)
+        Action<int> onProcessExited,
+        Action? onOutputLimitExceeded)
     {
         _process = process;
         ShellExecutable = shellExecutable;
         _limiter = limiter;
         _onOutput = onOutput;
         _onProcessExited = onProcessExited;
+        _onOutputLimitExceeded = onOutputLimitExceeded;
     }
 
     public bool OutputTruncated => _limiter.Truncated;
@@ -551,7 +576,8 @@ public sealed class TerminalInteractiveProcess : IDisposable
         Action<int> onProcessExited,
         out TerminalInteractiveProcess? instance,
         out string errorMessage,
-        out string errorCode)
+        out string errorCode,
+        Action? onOutputLimitExceeded = null)
     {
         instance = null;
         if (settings == null || !settings.Enabled)
@@ -597,7 +623,8 @@ public sealed class TerminalInteractiveProcess : IDisposable
             Path.GetFileName(spec.FileName),
             limiter,
             onOutput,
-            onProcessExited);
+            onProcessExited,
+            onOutputLimitExceeded);
         wrapper.StartPumps();
 
         instance = wrapper;
@@ -638,23 +665,26 @@ public sealed class TerminalInteractiveProcess : IDisposable
                 if (n <= 0)
                     break;
 
-                if (_limiter.Truncated)
+                string raw = new string(buf, 0, n);
+                string accepted = _limiter.Accept(raw, out bool truncatedNow, out bool reachedLimitFirstTime);
+                if (reachedLimitFirstTime)
                 {
-                    // 已达单会话输出上限：继续排空管道防止子进程阻塞，但不向 WS 发送更多数据
-                    continue;
+                    // 先发送最终（截断后的）输出帧，随后立即关闭会话并终止整棵子进程树
+                    _onOutput(streamName, accepted, true);
+                    try { _onOutputLimitExceeded?.Invoke(); } catch { /* 忽略 */ }
+                    TerminateTree();
+                    break;
                 }
 
-                string raw = new string(buf, 0, n);
-                string accepted = _limiter.Accept(raw, out bool truncatedNow);
+                if (truncatedNow)
+                {
+                    // 另一路标准流已触发 output_limit，停止继续读取
+                    break;
+                }
+
                 if (accepted.Length > 0)
                 {
-                    if (truncatedNow)
-                        Interlocked.Exchange(ref _truncationNotified, 1);
-                    _onOutput(streamName, accepted, truncatedNow);
-                }
-                else if (truncatedNow && Interlocked.Exchange(ref _truncationNotified, 1) == 0)
-                {
-                    _onOutput(streamName, "", true);
+                    _onOutput(streamName, accepted, false);
                 }
             }
         }

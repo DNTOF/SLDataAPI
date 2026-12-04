@@ -212,6 +212,66 @@ public class TerminalRedactorTests
     }
 
     [Theory]
+    [InlineData("Connect-Service -Password s3cr3t -Verbose", "Connect-Service -Password *** -Verbose")]
+    [InlineData("Connect-Service -password s3cr3t", "Connect-Service -password ***")]
+    [InlineData("Connect-Service -PASSWORD:s3cr3t -Force", "Connect-Service -PASSWORD:*** -Force")]
+    [InlineData("Connect-Service -Password:s3cr3t", "Connect-Service -Password:***")]
+    [InlineData("Connect-Service -password:s3cr3t", "Connect-Service -password:***")]
+    [InlineData("Connect-Service -Password \"space secret\" -Recurse", "Connect-Service -Password *** -Recurse")]
+    [InlineData("Connect-Service -Password:'quoted colon secret'", "Connect-Service -Password:***")]
+    [InlineData("Invoke-RestMethod -Token tok_abc123 -Method Post", "Invoke-RestMethod -Token *** -Method Post")]
+    [InlineData("Invoke-RestMethod -token:tok_abc123", "Invoke-RestMethod -token:***")]
+    [InlineData("Send-Req -ApiKey ak_998877", "Send-Req -ApiKey ***")]
+    [InlineData("Send-Req -apikey:ak_998877", "Send-Req -apikey:***")]
+    [InlineData("Set-Vault -Secret top_sec_1", "Set-Vault -Secret ***")]
+    [InlineData("Set-Vault -SECRET:top_sec_1", "Set-Vault -SECRET:***")]
+    [InlineData("Get-Data -AccessToken at_xyz_001", "Get-Data -AccessToken ***")]
+    [InlineData("Get-Data -accesstoken:at_xyz_001", "Get-Data -accesstoken:***")]
+    [InlineData("Invoke-Command -Credential domain\\admin_secret", "Invoke-Command -Credential ***")]
+    [InlineData("Invoke-Command -credential:my_cred_obj", "Invoke-Command -credential:***")]
+    public void PowerShellNamedParameterPatterns_AreRedacted_CaseInsensitive(string raw, string expected)
+    {
+        Assert.Equal(expected, TerminalRedactor.Redact(raw));
+    }
+
+    [Theory]
+    [InlineData("https://user:password\u0040host", "https://user:***\u0040host")]
+    [InlineData("http://admin:s3cr3t\u0040127.0.0.1:8080/api/v1", "http://admin:***\u0040127.0.0.1:8080/api/v1")]
+    [InlineData("postgresql://dbuser:pa:ss\u0040db.internal:5432/app", "postgresql://dbuser:***\u0040db.internal:5432/app")]
+    [InlineData("redis://:redis_secret\u0040127.0.0.1:6379/0", "redis://:***\u0040127.0.0.1:6379/0")]
+    [InlineData("git clone https://oauth2:ghp_tok123\u0040example.com/org/repo.git", "git clone https://oauth2:***\u0040example.com/org/repo.git")]
+    public void UrlUserInfoPatterns_AreRedacted(string raw, string expected)
+    {
+        Assert.Equal(expected, TerminalRedactor.Redact(raw));
+    }
+
+    [Theory]
+    [InlineData("curl -u user:pass https://example.com", "curl -u user:*** https://example.com")]
+    [InlineData("curl -u user:first:second:third https://example.com", "curl -u user:*** https://example.com")]
+    [InlineData("curl --user user:pass https://example.com", "curl --user user:*** https://example.com")]
+    [InlineData("curl --USER user:pass https://example.com", "curl --USER user:*** https://example.com")]
+    [InlineData("curl --user=user:pass https://example.com", "curl --user=user:*** https://example.com")]
+    [InlineData("curl -u \"alice:space:pass\" https://example.com", "curl -u \"alice:***\" https://example.com")]
+    [InlineData("curl -u 'alice:single:pass' https://example.com", "curl -u 'alice:***' https://example.com")]
+    [InlineData("curl --user=\"alice:eq_pass\" https://example.com", "curl --user=\"alice:***\" https://example.com")]
+    [InlineData("curl -u :token_as_pass https://example.com", "curl -u :*** https://example.com")]
+    public void CurlUserColonPatterns_MaskPartAfterFirstColon(string raw, string expected)
+    {
+        Assert.Equal(expected, TerminalRedactor.Redact(raw));
+    }
+
+    [Theory]
+    [InlineData("certutil /p:MyPfxSecret -importpfx cert.pfx", "certutil /p:*** -importpfx cert.pfx")]
+    [InlineData("tool.exe /P:UpperSecret /quiet", "tool.exe /P:*** /quiet")]
+    [InlineData("deploy.exe /password:DeploySecret99", "deploy.exe /password:***")]
+    [InlineData("deploy.exe /Password:\"Quoted Secret\" /v", "deploy.exe /Password:*** /v")]
+    [InlineData("deploy.exe /PASSWORD:'Single Secret'", "deploy.exe /PASSWORD:***")]
+    public void WindowsSlashPasswordPatterns_AreRedacted_CaseInsensitive(string raw, string expected)
+    {
+        Assert.Equal(expected, TerminalRedactor.Redact(raw));
+    }
+
+    [Theory]
     [InlineData("echo hello world && ls -la /var/log")]
     [InlineData("pwd")]
     [InlineData("pwd -P")]
@@ -220,6 +280,26 @@ public class TerminalRedactorTests
     [InlineData("curl https://example.com/app-prod/health --max-time 5")]
     [InlineData("monkey=banana donkey=kong port=8080 user=admin")]
     [InlineData("mysql -u root -p -e \"SHOW DATABASES\"")]
+    [InlineData("mysql -h 127.0.0.1 -P 3306 -u root app_db")]
+    [InlineData("Get-ChildItem -Path C:\\x -Recurse -Force")]
+    [InlineData("Get-ChildItem -path C:\\x")]
+    [InlineData("powershell -NoLogo -NoProfile -Command \"Get-Process\"")]
+    [InlineData("Connect-Service -Password -Force")]
+    [InlineData("Connect-Service -Token -NoProfile")]
+    [InlineData("Connect-Service -Secret --help")]
+    [InlineData("Connect-Service -Password:-Force")]
+    [InlineData("Get-Credential -UserName admin")]
+    [InlineData("Get-Secret -Name vault_item")]
+    [InlineData("https://example.com:8443/health")]
+    [InlineData("https://alice\u0040example.com/repo.git")]
+    [InlineData("https://example.com:8443/users/bob\u0040example.org")]
+    [InlineData("https://example.com:8443?email=bob\u0040example.org")]
+    [InlineData("curl -u alice https://example.com")]
+    [InlineData("curl --user alice https://example.com")]
+    [InlineData("git push -u origin feature:main")]
+    [InlineData("scanner -u https://example.com:8443/health")]
+    [InlineData("cmd /c dir C:\\Users /p")]
+    [InlineData("tool.exe /path:C:\\x /port:3306")]
     public void OrdinaryCommands_HaveNoFalseLossOfText(string ordinaryCommand)
     {
         Assert.Equal(ordinaryCommand, TerminalRedactor.Redact(ordinaryCommand));

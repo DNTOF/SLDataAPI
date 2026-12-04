@@ -1475,20 +1475,30 @@ public static partial class ControlController
 
         if (!ran || result == null)
         {
-            TerminalAuditLogger.TryAppendToFile(settings.AuditLogPath, new TerminalAuditEntry
+            if (!TerminalAuditLogger.TryAppendToFile(settings.AuditLogPath, new TerminalAuditEntry
+                {
+                    Utc = DateTime.UtcNow,
+                    Event = TerminalAuditLogger.EventExec,
+                    KeyId = actor ?? "",
+                    RemoteAddress = remoteAddress ?? "unknown",
+                    SessionId = null,
+                    Command = req.command,
+                    ExitCode = null,
+                    DurationMs = 0,
+                    TimedOut = false,
+                    Truncated = false,
+                    Reason = string.IsNullOrEmpty(runErrCode) ? "spawn_failed" : runErrCode,
+                }, out string? failAuditErr) && !string.IsNullOrEmpty(failAuditErr))
             {
-                Utc = DateTime.UtcNow,
-                Event = TerminalAuditLogger.EventExec,
-                KeyId = actor ?? "",
-                RemoteAddress = remoteAddress ?? "unknown",
-                SessionId = null,
-                Command = req.command,
-                ExitCode = null,
-                DurationMs = 0,
-                TimedOut = false,
-                Truncated = false,
-                Reason = string.IsNullOrEmpty(runErrCode) ? "spawn_failed" : runErrCode,
-            }, out _);
+                Log.Warn($"[SLDataAPI][Terminal] 写入终端审计日志失败: {failAuditErr}");
+            }
+
+            if (runErrCode == Localization.CodeTooManyRequests)
+            {
+                return (429, Json(false, runErr,
+                    new { code = Localization.CodeTooManyRequests, max_sessions = settings.MaxSessions },
+                    code: Localization.CodeTooManyRequests));
+            }
 
             int failStatus = runErrCode == Localization.CodeInvalidArgument ? 400 : 500;
             return (failStatus, Json(false, runErr, code: runErrCode));

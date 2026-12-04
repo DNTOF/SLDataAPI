@@ -68,7 +68,7 @@ public static class TerminalService
             Log.Warn(
                 "[SLDataAPI] 高危功能已启用：远程系统终端（terminal_enabled: true）！" +
                 "持有 admin API Key 的客户端将以当前服务器操作系统用户权限执行任意命令。" +
-                $"并发会话上限={settings.MaxSessions}，单次超时={settings.ExecTimeoutSeconds}s，" +
+                $"并发上限(exec+WS)={settings.MaxSessions}，单次超时={settings.ExecTimeoutSeconds}s，" +
                 $"空闲超时={settings.IdleTimeoutSeconds}s，最长会话={settings.MaxSessionSeconds}s，" +
                 $"输出上限={settings.MaxOutputBytes}B，审计文件={settings.AuditLogPath}。" +
                 "非必要请关闭，生产环境务必配合 tls_mode: required 与可信网络白名单！");

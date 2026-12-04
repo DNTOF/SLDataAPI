@@ -175,8 +175,8 @@ terminal_working_directory: ""      # 空 = 服务器当前工作目录
 terminal_exec_timeout_seconds: 30   # 单次 exec 超时上限（秒）
 terminal_idle_timeout_seconds: 300  # WS 交互终端无输入空闲超时（秒）
 terminal_max_session_seconds: 1800  # WS 交互终端单会话最长存活（秒）
-terminal_max_sessions: 2            # WS 交互终端最大并发会话数
-terminal_max_output_bytes: 1048576  # 单次 exec / 单会话累计输出字节上限（1 MiB）
+terminal_max_sessions: 2            # 终端最大并发进程数（单次 exec 与 WS 交互会话共用）
+terminal_max_output_bytes: 1048576  # 单次 exec / 单会话累计输出字节上限（1 MiB；WS 触顶自动以 output_limit 关闭）
 terminal_audit_log: ""              # 空 = 配置目录下 terminal-audit.log（JSON Lines）
 ```
 
@@ -328,16 +328,17 @@ Content-Type: application/json
 ```
 
 - `timeout_seconds`（可选）：单次超时秒数，大于 `terminal_exec_timeout_seconds` 时按配置上限钳制；超时后强制终止**整棵子进程树**并返回 `timed_out: true`。
+- **并发上限 / Concurrency cap**：`POST /control/terminal/exec`（HTTP 与 `/ws/control` 的 `call` 路径）与交互式 WS 会话共用 `terminal_max_sessions` 总并发终端进程上限；超限时返回 `429`（顶层 `code: "too_many_requests"`，文案随 `language` 本地化为中英文），**不派生任何子进程**，并写入 `reason: "too_many_requests"` 的审计记录。 / Shares the `terminal_max_sessions` concurrent process cap with interactive WS sessions; requests over the cap return `429` (`code: "too_many_requests"`, localized in `zh-CN`/`en`), spawn no process, and log an audit entry with `reason: "too_many_requests"`.
 - 输出字节数（`stdout` + `stderr` UTF-8 合计）超过 `terminal_max_output_bytes` 时按完整字符边界截断并标记 `truncated: true`。
 
 #### 2. 交互式终端会话 / Interactive WebSocket (`WS /control/terminal/ws`)
 
-通过 `GET /control/terminal/ws`（携带 `Upgrade: websocket` 与 `Authorization: Bearer <admin_key>` 或 `X-SLDataAPI-Key: <admin_key>`）建立持久 Shell 会话；并发会话达到 `terminal_max_sessions` 时返回 HTTP `429`（`code: "too_many_requests"`）。
+通过 `GET /control/terminal/ws`（携带 `Upgrade: websocket` 与 `Authorization: Bearer <admin_key>` 或 `X-SLDataAPI-Key: <admin_key>`）建立持久 Shell 会话；并发终端进程总数（`exec` + WS 会话）达到 `terminal_max_sessions` 时返回 HTTP `429`（`code: "too_many_requests"`）。
 
 - **服务端 → 客户端（UTF-8 JSON 文本帧）/ Server to Client**：
   - `hello`：`{"type":"hello","server":"SLDataAPI","version":"2.6.3","session_id":"...","shell":"cmd.exe","pty":false,"idle_timeout_seconds":300,"max_session_seconds":1800,"max_output_bytes":1048576,"tls":true,"cert_fingerprint":"...","lang":"zh-CN"}`
-  - `output`：`{"type":"output","stream":"stdout","data":"...","truncated":false,"lang":"zh-CN"}`（`stream` 为 `"stdout"` 或 `"stderr"`；累计输出触及上限时 `truncated: true`）
-  - `exit`：`{"type":"exit","session_id":"...","exit_code":0,"reason":"process_exited","timed_out":false,"truncated":false,"duration_ms":4200,"message":"...","lang":"zh-CN"}`（`reason` 取值：`process_exited` / `idle_timeout` / `max_session_timeout` / `client_closed` / `server_shutdown`；超时或插件停用时先终止整棵子进程树再发送 `exit` 与 Close 帧）
+  - `output`：`{"type":"output","stream":"stdout","data":"...","truncated":false,"lang":"zh-CN"}`（`stream` 为 `"stdout"` 或 `"stderr"`；累计输出触及 `terminal_max_output_bytes` 上限时发送带 `truncated: true` 的最终截断帧，随后立即终止子进程树并以 `output_limit` 关闭会话 / when `terminal_max_output_bytes` is reached, sends the final truncated `output` frame with `truncated: true` and immediately closes the session with `output_limit`）
+  - `exit`：`{"type":"exit","session_id":"...","exit_code":0,"reason":"process_exited","timed_out":false,"truncated":false,"duration_ms":4200,"message":"...","lang":"zh-CN"}`（`reason` 取值：`process_exited` / `idle_timeout` / `max_session_timeout` / `output_limit` / `client_closed` / `server_shutdown`；超时、达到输出上限或插件停用时先终止整棵子进程树再发送 `exit` 与 Close 帧，`output_limit` 同时写入 `reason: "output_limit"` 且 `truncated: true` 的 `ws_close` 审计条目）
   - `pong` / `error`：`{"type":"pong","lang":"zh-CN"}`、`{"type":"error","message":"...","code":"...","lang":"zh-CN"}`
 - **客户端 → 服务端 / Client to Server**：
   - 发送输入：`{"type":"input","data":"ls -la\n"}` 或按行自动补换行的 `{"type":"input","line":"ls -la"}`
@@ -357,8 +358,8 @@ Content-Type: application/json
 | `terminal_exec_timeout_seconds` | `30` | 单次 `exec` 超时上限（秒）/ Max timeout in seconds per `exec` call |
 | `terminal_idle_timeout_seconds` | `300` | WS 会话无输入空闲断开秒数 / WS session idle timeout in seconds |
 | `terminal_max_session_seconds` | `1800` | WS 单会话最长存活秒数 / Maximum WS session lifetime in seconds |
-| `terminal_max_sessions` | `2` | 最大并发 WS 终端会话数（超限 `429 too_many_requests`）/ Max concurrent WS sessions |
-| `terminal_max_output_bytes` | `1048576` | 单次 `exec` 或单会话输出上限（字节，超出截断并标 `truncated: true`）/ Output byte cap (1 MiB) |
+| `terminal_max_sessions` | `2` | 最大并发终端进程总数（单次 `exec` 与 WS 会话共用，超限 `429 too_many_requests`）/ Max total concurrent terminal processes (`exec` + WS sessions) |
+| `terminal_max_output_bytes` | `1048576` | 单次 `exec` 或单会话输出上限（字节，超出截断并标 `truncated: true`；WS 会话发送截断末帧后以 `output_limit` 自动关闭）/ Output byte cap (1 MiB; WS sessions auto-close with `output_limit` after the final truncated frame) |
 | `terminal_audit_log` | `""` | 追加式 JSONL 审计日志路径；空 = 配置目录下 `terminal-audit.log` / Audit log file path |
 
 #### 终端专用审计日志 / Audit Log Format (`terminal-audit.log`)
@@ -370,7 +371,7 @@ Content-Type: application/json
 ```
 
 - `key_id` 仅记录 API Key 的 ID 名称，**绝不写入密钥明文**。
-- `command` 落盘前自动对敏感参数脱敏：`password=`、`passwd=`、`pwd=`、`token=`、`secret=`、`apikey=`/`api_key=`、`key=`、`--password x`、`--password=x`、`--token x`、`-p x` / `-pxxx`（MySQL 风格）、`Authorization` / `Bearer` 凭据以及 `sld_live_*` / `sld_duty_*` API Key。
+- `command` 落盘前自动对敏感参数脱敏：`password=`、`passwd=`、`pwd=`、`token=`、`secret=`、`apikey=`/`api_key=`、`key=`、`--password x`、`--password=x`、`--token x`、PowerShell 单横线命名参数（`-Password x`、`-Password:x`、`-Token`、`-ApiKey`、`-Secret`、`-AccessToken`、`-Credential`，大小写不敏感）、URL userinfo 口令（如 `scheme://user:password@127.0.0.1` → `scheme://user:***@127.0.0.1`）、curl `-u user:pass` / `--user user:pass`、Windows 工具 `/p:xxx` / `/password:xxx`（大小写不敏感）、`-p x` / `-pxxx`（MySQL 风格）、`Authorization` / `Bearer` 凭据以及 `sld_live_*` / `sld_duty_*` API Key。 / Commands are redacted before logging, masking `password=`/`passwd=`/`pwd=`/`token=`/`secret=`/`apikey=`/`api_key=`/`key=`, `--password`/`--token`, case-insensitive PowerShell parameters (`-Password`, `-Password:...`, `-Token`, `-ApiKey`, `-Secret`, `-AccessToken`, `-Credential`), URL userinfo passwords (`scheme://user:***@127.0.0.1`), curl `-u user:pass` / `--user user:pass`, case-insensitive Windows `/p:xxx` and `/password:xxx`, MySQL `-p`, `Authorization`/`Bearer`, and `sld_live_*`/`sld_duty_*` keys.
 
 ## 🌐 生态
 

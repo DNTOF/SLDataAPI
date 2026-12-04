@@ -271,13 +271,13 @@ public class Config
     public int TerminalMaxSessionSeconds { get; set; } = 1800;
 
     /// <summary>
-    /// 同时允许的最大交互式终端 WebSocket 会话数，默认 2。超出返回 429 too_many_requests。
+    /// 同时允许运行的最大远程终端进程总数（单次 exec 与交互式 WS 会话共用），默认 2。超出返回 429 too_many_requests。
     /// </summary>
     public int TerminalMaxSessions { get; set; } = 2;
 
     /// <summary>
     /// 单次 exec 响应或单个交互式会话累计输出字节上限（UTF-8），默认 1048576（1 MiB）。
-    /// 超出部分将被截断并在响应 / 输出帧中标记 <c>truncated: true</c>。
+    /// 超出部分将被截断并标记 <c>truncated: true</c>；交互式 WS 会话在发送最终截断帧后自动终止进程树并以 <c>output_limit</c> 关闭。
     /// </summary>
     public int TerminalMaxOutputBytes { get; set; } = 1048576;
 

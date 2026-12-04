@@ -14,11 +14,15 @@ namespace SLDataAPI.Services;
 ///
 /// 覆盖形态：
 ///   - SLDataAPI API Key 明文（<c>sld_live_*</c>、<c>sld_duty_*</c>）
+///   - URL 用户信息口令（<c>scheme://user:password</c> 形式的 URL userinfo，遮盖冒号后的口令段）
 ///   - <c>Authorization</c> 头与 <c>Bearer</c> 令牌
 ///   - JSON 字符串字段（password / passwd / pwd / token / secret / apikey / api_key / key / authorization 等）
+///   - curl 风格 <c>-u user:pass</c>、<c>--user user:pass</c>、<c>--user=user:pass</c>（遮盖首个冒号后的部分）
 ///   - 长参数 <c>--password x</c>、<c>--password=x</c>、<c>--token x</c>、<c>--secret x</c>、<c>--api-key x</c>、<c>--key x</c> 等
+///   - PowerShell 风格单横线命名参数（大小写不敏感，含空格与冒号写法）：<c>-Password</c>、<c>-Token</c>、<c>-ApiKey</c>、<c>-Secret</c>、<c>-AccessToken</c>、<c>-Credential</c> 等（不遮盖开关参数或以 <c>-</c> 开头的值）
+///   - Windows 工具风格 <c>/p:xxx</c> 与 <c>/password:xxx</c>（大小写不敏感）
 ///   - 键值赋值 <c>password=</c>、<c>passwd=</c>、<c>pwd=</c>、<c>token=</c>、<c>secret=</c>、<c>apikey=</c>、<c>api_key=</c>、<c>key=</c>（含环境变量与 URL 查询串前缀）
-///   - MySQL / CLI 短参数 <c>-p x</c> 与紧凑写法 <c>-pxxx</c>（仅小写独立选项，不破坏普通命令文本如 <c>pwd</c>、<c>mkdir -p</c>、<c>-P 3306</c>、<c>app-prod</c>）
+///   - MySQL / CLI 短参数 <c>-p x</c> 与紧凑写法 <c>-pxxx</c>（仅小写独立选项，不破坏普通命令文本如 <c>pwd</c>、<c>mkdir -p</c>、<c>-P 3306</c>、<c>Get-ChildItem -Path C:\x</c>）
 /// </summary>
 public static class TerminalRedactor
 {
@@ -27,6 +31,11 @@ public static class TerminalRedactor
 
     private static readonly Regex ApiKeyRegex = new Regex(
         "sld_(?:live|duty)_[A-Za-z0-9_-]+",
+        RegexOptions.Compiled);
+
+    // URL userinfo：scheme://user:password\x40host -> scheme://user:***\x40host（严格限制在 authority 段内，不跨越 / ? # 空白或引号）
+    private static readonly Regex UrlUserInfoRegex = new Regex(
+        "([A-Za-z][A-Za-z0-9+.-]*://[^\\s/?#\\x40:\"'<>]*:)([^\\s/?#\"';,&|})<>]+)(\\x40(?=[A-Za-z0-9\\[.-]))",
         RegexOptions.Compiled);
 
     private static readonly Regex JsonSecretFieldRegex = new Regex(
@@ -45,21 +54,48 @@ public static class TerminalRedactor
         "(?i)\\b(Bearer[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})]+)",
         RegexOptions.Compiled);
 
+    // curl 风格 -u user:pass / --user user:pass / --user=user:pass：仅遮盖首个冒号之后的部分（排除 URL 参数如 -u https://...）
+    private static readonly Regex CurlUserDoubleQuotedRegex = new Regex(
+        "(?:^|(?<=[\\s;|&({]))((?:-u[ \\t]+|(?i:--user)(?:[ \\t]+|=))\"(?![A-Za-z][A-Za-z0-9+.-]*://)[^\":\\r\\n]*:)(?:\\\\.|[^\"\\\\])+([\"])",
+        RegexOptions.Compiled);
+
+    private static readonly Regex CurlUserSingleQuotedRegex = new Regex(
+        "(?:^|(?<=[\\s;|&({]))((?:-u[ \\t]+|(?i:--user)(?:[ \\t]+|=))'(?![A-Za-z][A-Za-z0-9+.-]*://)[^':\\r\\n]*:)[^']+(['])",
+        RegexOptions.Compiled);
+
+    private static readonly Regex CurlUserUnquotedRegex = new Regex(
+        "(?:^|(?<=[\\s;|&({]))((?:-u[ \\t]+|(?i:--user)(?:[ \\t]+|=))(?![A-Za-z][A-Za-z0-9+.-]*://)(?:[^\\s\"';,&|}:-][^\\s\"';,&|}:]*)?:)[^\\s\"';,&|})]+",
+        RegexOptions.Compiled);
+
     private static readonly Regex LongFlagEqualsRegex = new Regex(
-        "(?i)(?<![A-Za-z0-9_-])(--(?:password|passwd|pwd|token|access[-_]token|auth[-_]token|refresh[-_]token|secret|client[-_]secret|apikey|api[-_]key|secret[-_]key|private[-_]key|key)=)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|]+)",
+        "(?i)(?<![A-Za-z0-9_-])(--(?:password|passwd|pwd|token|access[-_]token|auth[-_]token|refresh[-_]token|secret|client[-_]secret|apikey|api[-_]key|secret[-_]key|private[-_]key|credential|key)=)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|]+)",
         RegexOptions.Compiled);
 
     private static readonly Regex LongFlagSpaceRegex = new Regex(
-        "(?i)(?<![A-Za-z0-9_-])(--(?:password|passwd|pwd|token|access[-_]token|auth[-_]token|refresh[-_]token|secret|client[-_]secret|apikey|api[-_]key|secret[-_]key|private[-_]key|key)[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"'-][^\\s\"';,&|]*)",
+        "(?i)(?<![A-Za-z0-9_-])(--(?:password|passwd|pwd|token|access[-_]token|auth[-_]token|refresh[-_]token|secret|client[-_]secret|apikey|api[-_]key|secret[-_]key|private[-_]key|credential|key)[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"'-][^\\s\"';,&|]*)",
+        RegexOptions.Compiled);
+
+    // PowerShell 单横线命名参数（大小写不敏感）：-Password:x 与 -Password x（不遮盖无值开关或以 '-' 开头的后续选项）
+    private static readonly Regex PowerShellParamColonRegex = new Regex(
+        "(?i)(?:^|(?<=[\\s;|&({\"']))(-(?:password|passwd|token|apikey|api_key|accesstoken|access_token|authtoken|auth_token|refreshtoken|refresh_token|secret|clientsecret|client_secret|secretkey|secret_key|privatekey|private_key|credential):)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})-][^\\s\"';,&|})]*)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex PowerShellParamSpaceRegex = new Regex(
+        "(?i)(?:^|(?<=[\\s;|&({\"']))(-(?:password|passwd|token|apikey|api_key|accesstoken|access_token|authtoken|auth_token|refreshtoken|refresh_token|secret|clientsecret|client_secret|secretkey|secret_key|privatekey|private_key|credential)[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})-][^\\s\"';,&|})]*)",
+        RegexOptions.Compiled);
+
+    // Windows 工具风格：/p:xxx 与 /password:xxx（大小写不敏感）
+    private static readonly Regex WindowsSlashPasswordRegex = new Regex(
+        "(?i)(?:^|(?<=[\\s;|&({\"']))(/(?:password|p):)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})]+)",
         RegexOptions.Compiled);
 
     private static readonly Regex KeyValueEqualsRegex = new Regex(
         "(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9_]*_)?(?:password|pgpassword|passwd|pwd|token|secret|apikey|api_key|key)=)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|]+)",
         RegexOptions.Compiled);
 
-    // MySQL 紧凑风格 -pxxx（仅小写 -p，前面必须是行首或空白/分隔符，且紧跟非空白且非 '-' 的值）
+    // MySQL 紧凑风格 -pxxx（仅小写 -p，排除 -password / -passwd / -path 等完整命名参数，紧跟非空白且非 '-' 的值）
     private static readonly Regex ShortDashPAttachedRegex = new Regex(
-        "(?:^|(?<=[\\s;|&(]))(-p)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|-][^\\s\"';,&|]*)",
+        "(?:^|(?<=[\\s;|&(]))(-p)(?!(?i:assword|asswd|ath)(?:[\\s:=]|$))(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|-][^\\s\"';,&|]*)",
         RegexOptions.Compiled);
 
     // 短参数 -p x（排除 mkdir -p / rmdir -p 这类目录创建标志，避免误伤普通目录路径）
@@ -83,12 +119,19 @@ public static class TerminalRedactor
         try
         {
             string s = ApiKeyRegex.Replace(input!, ApiKeyMask);
+            s = UrlUserInfoRegex.Replace(s, "$1***$3");
             s = JsonSecretFieldRegex.Replace(s, "$1\"***\"");
             s = AuthQuotedWholeRegex.Replace(s, "$1\"***\"");
             s = AuthHeaderValueRegex.Replace(s, "$1***");
             s = BearerTokenRegex.Replace(s, "$1***");
+            s = CurlUserDoubleQuotedRegex.Replace(s, "$1***$2");
+            s = CurlUserSingleQuotedRegex.Replace(s, "$1***$2");
+            s = CurlUserUnquotedRegex.Replace(s, "$1***");
             s = LongFlagEqualsRegex.Replace(s, "$1***");
             s = LongFlagSpaceRegex.Replace(s, "$1***");
+            s = PowerShellParamColonRegex.Replace(s, "$1***");
+            s = PowerShellParamSpaceRegex.Replace(s, "$1***");
+            s = WindowsSlashPasswordRegex.Replace(s, "$1***");
             s = KeyValueEqualsRegex.Replace(s, "$1***");
             s = ShortDashPAttachedRegex.Replace(s, "$1***");
             s = ShortDashPSpacedRegex.Replace(s, match =>

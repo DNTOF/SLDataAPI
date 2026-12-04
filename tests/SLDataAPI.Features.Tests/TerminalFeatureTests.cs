@@ -202,6 +202,67 @@ public class TerminalFeatureTests : IDisposable
         Assert.Equal(0, limiter.ActiveCount);
     }
 
+    [Fact]
+    public void ExecConcurrencyCap_RejectsOverCapWithoutSpawning_WritesAuditReason_AndReleasesSlotInFinally()
+    {
+        var limiter = new TerminalSessionLimiter();
+        var settings = CreateEnabledSettings(execTimeoutSeconds: 10);
+
+        Assert.True(limiter.TryAcquire(maxSessions: 2, out var lease1));
+        Assert.True(limiter.TryAcquire(maxSessions: 2, out var lease2));
+        Assert.Equal(2, limiter.ActiveCount);
+
+        TerminalRunner.ResetSpawnCounterForTests();
+
+        // 已达并发上限：zh-CN / en 均返回 too_many_requests，且绝不派生任何子进程
+        Localization.SetLanguage("zh-CN");
+        Assert.False(TerminalRunner.TryExecute(settings, "echo should_not_spawn", 5, out var blockedZh, out string zhErr, out string zhCode, limiter));
+        Assert.Null(blockedZh);
+        Assert.Equal(Localization.CodeTooManyRequests, zhCode);
+        Assert.Contains("上限", zhErr);
+        Assert.Equal(0, TerminalRunner.TotalProcessesSpawned);
+
+        Localization.SetLanguage("en");
+        Assert.False(TerminalRunner.TryExecute(settings, "echo should_not_spawn", 5, out var blockedEn, out string enErr, out string enCode, limiter));
+        Assert.Null(blockedEn);
+        Assert.Equal(Localization.CodeTooManyRequests, enCode);
+        Assert.Contains("limit reached", enErr);
+        Assert.Equal(0, TerminalRunner.TotalProcessesSpawned);
+
+        // 验证超限审计记录包含 reason=too_many_requests 且命令参数已脱敏
+        string auditJson = TerminalAuditLogger.FormatJsonLine(new TerminalAuditEntry
+        {
+            Utc = new DateTime(2026, 12, 4, 14, 0, 0, DateTimeKind.Utc),
+            Event = TerminalAuditLogger.EventExec,
+            KeyId = "ops-admin",
+            RemoteAddress = "127.0.0.1",
+            Command = "Connect-App -Password top_secret",
+            ExitCode = null,
+            DurationMs = 0,
+            TimedOut = false,
+            Truncated = false,
+            Reason = zhCode,
+        });
+        var auditObj = JObject.Parse(auditJson);
+        Assert.Equal("exec", (string?)auditObj["event"]);
+        Assert.Equal("too_many_requests", (string?)auditObj["reason"]);
+        Assert.Equal("Connect-App -Password ***", (string?)auditObj["command"]);
+
+        // 释放一个槽位后，exec 可正常获取槽位执行，并在 finally 中自动归还槽位
+        lease1!.Dispose();
+        Assert.Equal(1, limiter.ActiveCount);
+
+        Localization.SetLanguage("zh-CN");
+        Assert.True(TerminalRunner.TryExecute(settings, "echo exec_slot_released_ok", 10, out var okRes, out string okErr, out string okCode, limiter), okErr);
+        Assert.NotNull(okRes);
+        Assert.Equal("", okCode);
+        Assert.Contains("exec_slot_released_ok", okRes!.Stdout);
+        Assert.Equal(1, limiter.ActiveCount);
+
+        lease2!.Dispose();
+        Assert.Equal(0, limiter.ActiveCount);
+    }
+
     // ────────────── 5) 输出字节上限截断（含多字节 UTF-8 / 代理项对边界） ──────────────
 
     [Theory]
@@ -230,6 +291,66 @@ public class TerminalFeatureTests : IDisposable
         // 已截断后继续写入返回空串且保持 Truncated
         Assert.Equal("", limiter.Accept("more", out bool stillTruncated));
         Assert.True(stillTruncated);
+    }
+
+    [Fact]
+    public void OutputLimitCloseReason_PureLogic_SignalsOnce_MarksTruncated_AndWinsCloseRace()
+    {
+        Assert.Equal("output_limit", TerminalPolicy.ReasonOutputLimit);
+
+        var limiter = new TerminalOutputLimiter(maxBytes: 10);
+        Assert.Equal("01234", limiter.Accept("01234", out bool trunc1, out bool first1));
+        Assert.False(trunc1);
+        Assert.False(first1);
+
+        // 本块触发上限：保留前 5 字节并唯一一次报告 reachedLimitFirstTime=true
+        Assert.Equal("56789", limiter.Accept("56789ABCDEF", out bool trunc2, out bool first2));
+        Assert.True(trunc2);
+        Assert.True(first2);
+
+        // 后续块不再重复触发 reachedLimitFirstTime
+        Assert.Equal("", limiter.Accept("more", out bool trunc3, out bool first3));
+        Assert.True(trunc3);
+        Assert.False(first3);
+
+        var tracker = new TerminalSessionCloseTracker();
+        Assert.True(tracker.TryClose(TerminalPolicy.ReasonOutputLimit, timedOut: false, outputTruncated: limiter.Truncated, observedExitCode: null));
+        Assert.True(tracker.IsClosed);
+        Assert.Equal(TerminalPolicy.ReasonOutputLimit, tracker.Reason);
+        Assert.True(tracker.Truncated);
+        Assert.False(tracker.TimedOut);
+        Assert.True(tracker.KillProcessTree);
+        Assert.Equal(1008, TerminalPolicy.GetSessionWsCloseCode(tracker.Reason, tracker.TimedOut));
+
+        // 终止子进程树后触发的 process_exited 或后续 client_closed 不得覆盖 output_limit
+        Assert.False(tracker.TryClose(TerminalPolicy.ReasonProcessExited, timedOut: false, outputTruncated: true, observedExitCode: -1));
+        Assert.False(tracker.TryClose(TerminalPolicy.ReasonClientClosed, timedOut: false, outputTruncated: true, observedExitCode: null));
+        Assert.Equal(TerminalPolicy.ReasonOutputLimit, tracker.Reason);
+        Assert.True(tracker.Truncated);
+
+        Localization.SetLanguage("zh-CN");
+        Assert.Contains("字节上限", TerminalPolicy.GetSessionExitMessage(TerminalPolicy.ReasonOutputLimit));
+        Localization.SetLanguage("en");
+        Assert.Contains("output byte limit", TerminalPolicy.GetSessionExitMessage(TerminalPolicy.ReasonOutputLimit));
+
+        string closeAuditJson = TerminalAuditLogger.FormatJsonLine(new TerminalAuditEntry
+        {
+            Utc = new DateTime(2026, 12, 4, 14, 5, 0, DateTimeKind.Utc),
+            Event = TerminalAuditLogger.EventWsClose,
+            KeyId = "ops-admin",
+            RemoteAddress = "127.0.0.1",
+            SessionId = "sess_out_cap",
+            ExitCode = tracker.ExitCode,
+            DurationMs = 120,
+            TimedOut = tracker.TimedOut,
+            Truncated = tracker.Truncated,
+            Reason = tracker.Reason,
+        });
+        var closeObj = JObject.Parse(closeAuditJson);
+        Assert.Equal("ws_close", (string?)closeObj["event"]);
+        Assert.Equal("output_limit", (string?)closeObj["reason"]);
+        Assert.True((bool)closeObj["truncated"]!);
+        Assert.False((bool)closeObj["timed_out"]!);
     }
 
     // ────────────── 6) 真实跨平台子进程执行：正常退出、输出截断、超时杀进程树、交互会话与 JSONL 审计 ──────────────
@@ -315,6 +436,44 @@ public class TerminalFeatureTests : IDisposable
         string combined = string.Concat(outputChunks.ToArray());
         Assert.Contains("interactive_ping_123", combined);
         Assert.Equal(0, observedExit);
+    }
+
+    [Fact]
+    public void InteractiveProcess_ReachingMaxOutputBytes_EmitsFinalTruncatedChunkAndKillsProcess_CrossPlatform()
+    {
+        var settings = CreateEnabledSettings(maxOutputBytes: 24);
+        var frames = new ConcurrentQueue<(string Data, bool Truncated)>();
+        using var limitReachedEvent = new ManualResetEventSlim(false);
+        using var exitedEvent = new ManualResetEventSlim(false);
+
+        bool started = TerminalInteractiveProcess.TryStart(
+            settings,
+            (_, data, truncated) => frames.Enqueue((data, truncated)),
+            _ => exitedEvent.Set(),
+            out var proc,
+            out string err,
+            out _,
+            onOutputLimitExceeded: () => limitReachedEvent.Set());
+
+        Assert.True(started, err);
+        Assert.NotNull(proc);
+
+        using (proc!)
+        {
+            // 不发送 exit：验证触及输出字节上限后会自动通知 output_limit 并终止 Shell 子进程树
+            proc.TryWriteInput("echo 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\n");
+            Assert.True(limitReachedEvent.Wait(TimeSpan.FromSeconds(10)), "Output limit callback was not triggered");
+            Assert.True(exitedEvent.Wait(TimeSpan.FromSeconds(10)), "Interactive shell was not terminated after output_limit");
+            Assert.True(proc.OutputTruncated);
+        }
+
+        var snapshot = frames.ToArray();
+        Assert.NotEmpty(snapshot);
+        Assert.True(snapshot[snapshot.Length - 1].Truncated);
+        int totalUtf8 = 0;
+        foreach (var f in snapshot)
+            totalUtf8 += Encoding.UTF8.GetByteCount(f.Data);
+        Assert.True(totalUtf8 <= 24);
     }
 
     [Fact]

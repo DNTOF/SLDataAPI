@@ -24,5 +24,11 @@
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
     <Compile Include="..\..\Services\ErrorCodeEnvelope.cs" Link="ErrorCodeEnvelope.cs" />
     <Compile Include="..\..\Config.cs" Link="Config.cs" />
+    <Compile Include="..\..\Auth\EndpointAcl.cs" Link="EndpointAcl.cs" />
+    <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
+    <Compile Include="..\..\Services\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
+    <Compile Include="..\..\Services\TerminalPolicy.cs" Link="TerminalPolicy.cs" />
+    <Compile Include="..\..\Services\TerminalAuditLogger.cs" Link="TerminalAuditLogger.cs" />
+    <Compile Include="..\..\Services\TerminalRunner.cs" Link="TerminalRunner.cs" />
   </ItemGroup>
 </Project>

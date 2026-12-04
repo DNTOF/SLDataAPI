@@ -111,7 +111,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             $"control={(Config.ControlEnabled ? $"{Config.ControlTransport} 模式，API Key 鉴权" : "关闭")}，" +
             $"voice={(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}，" +
             $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局)" : "关")}，" +
-            $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，language={Localization.Language}。");
+            $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，" +
+            $"terminal={(Config.TerminalEnabled ? "开(仅 admin Key)" : "关")}，language={Localization.Language}。");
 
         // 插件配置目录（configs/<port>/SLDataAPI/）：TLS 证书、举报、API Key、审计日志共用
         string reportConfigDir = "";
@@ -163,6 +164,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
         ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
 
+        // 远程系统终端（默认关闭，仅限 admin API Key；开启时记录专用 JSONL 审计并在控制台告警）
+        TerminalService.Init(Config, reportConfigDir);
+
         // 插件启用时立即采集一次真实数据，并启动定时循环
         DataCollector.InitData(Config.PushIntervalSeconds);
 
@@ -198,6 +202,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
         ControlController.ClearFileUploads();  // [内测] 丢弃未完成的分块上传
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
+        WsTerminalService.ShutdownAll();
+        TerminalService.Shutdown();
         WsControlService.ShutdownAll();
         DataCollector.StopTimer();
         UpdateChecker.Stop();

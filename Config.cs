@@ -232,4 +232,58 @@ public class Config
     /// 仍需配置 file_root。关闭时上述新端点一律 404。默认 false。
     /// </summary>
     public bool BetaFileRootWs { get; set; } = false;
+
+    // ================== 远程系统终端（默认关闭；仅限 admin API Key） ==================
+
+    /// <summary>
+    /// 是否启用远程系统终端（POST /control/terminal/exec 与 WS /control/terminal/ws）。默认关闭。
+    /// 开启后允许持有 admin API Key 的调用方以游戏服务器当前操作系统用户身份执行任意系统命令。
+    /// 关闭时终端端点一律返回未启用错误，绝不派生任何子进程。非必要请保持 false，启用时务必配合 TLS 与可信网络。
+    /// </summary>
+    public bool TerminalEnabled { get; set; } = false;
+
+    /// <summary>
+    /// 远程终端使用的 Shell 可执行文件。留空 = 按操作系统自动选择默认值
+    /// （Windows 默认 <c>cmd.exe</c>，也可填 <c>powershell</c>；Linux 优先 <c>/bin/bash</c>，不存在则回退 <c>/bin/sh</c>）。
+    /// </summary>
+    public string TerminalShell { get; set; } = "";
+
+    /// <summary>
+    /// 远程终端子进程的工作目录。留空 = 游戏服务器当前工作目录。
+    /// </summary>
+    public string TerminalWorkingDirectory { get; set; } = "";
+
+    /// <summary>
+    /// 单次命令执行（POST /control/terminal/exec）的最大超时秒数，默认 30。
+    /// 请求体传入的超时不能超过此上限；超时后强制终止整棵子进程树。
+    /// </summary>
+    public int TerminalExecTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// 交互式终端会话（WS /control/terminal/ws）的空闲超时秒数，默认 300（5 分钟）。
+    /// 超过该时间无终端输入则自动终止子进程树并断开连接。
+    /// </summary>
+    public int TerminalIdleTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// 交互式终端单次会话的最长存活秒数，默认 1800（30 分钟）。到期强制终止子进程树并断开连接。
+    /// </summary>
+    public int TerminalMaxSessionSeconds { get; set; } = 1800;
+
+    /// <summary>
+    /// 同时允许的最大交互式终端 WebSocket 会话数，默认 2。超出返回 429 too_many_requests。
+    /// </summary>
+    public int TerminalMaxSessions { get; set; } = 2;
+
+    /// <summary>
+    /// 单次 exec 响应或单个交互式会话累计输出字节上限（UTF-8），默认 1048576（1 MiB）。
+    /// 超出部分将被截断并在响应 / 输出帧中标记 <c>truncated: true</c>。
+    /// </summary>
+    public int TerminalMaxOutputBytes { get; set; } = 1048576;
+
+    /// <summary>
+    /// 远程终端专用追加式审计日志路径（JSON Lines 格式）。
+    /// 留空 = 插件配置目录下的 <c>terminal-audit.log</c>；相对路径按插件配置目录解析。
+    /// </summary>
+    public string TerminalAuditLog { get; set; } = "";
 }

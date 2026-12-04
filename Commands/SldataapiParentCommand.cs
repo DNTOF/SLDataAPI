@@ -24,6 +24,10 @@ public sealed class SldataapiParentCommand : ParentCommand
     internal const string I18nHint =
         "输出语言：config.yml 的 language（zh-CN 默认 / en）。接口响应新增稳定 code 字段（role_code / team_code / phase_code / warhead_code / error.code）与 lang 字段。";
 
+    /// <summary>远程系统终端配置提示（默认关闭，仅限 admin Key）。</summary>
+    internal const string TerminalHint =
+        "远程终端（高危，默认关）：config.yml 的 terminal_enabled（仅限 admin Key；配套项 terminal_shell / terminal_working_directory / terminal_exec_timeout_seconds / terminal_idle_timeout_seconds / terminal_max_session_seconds / terminal_max_sessions / terminal_max_output_bytes / terminal_audit_log）。";
+
     public override void LoadGeneratedCommands()
     {
         RegisterCommand(new ApikeyParentCommand());
@@ -32,7 +36,8 @@ public sealed class SldataapiParentCommand : ParentCommand
 
     protected override bool ExecuteParent(ArraySegment<string> arguments, ICommandSender sender, out string response)
     {
-        response = "用法: sldataapi apikey <create|revoke|list> … | sldataapi cert <show|regen>（cert 仅限本地控制台）\n" + I18nHint;
+        response = "用法: sldataapi apikey <create|revoke|list> … | sldataapi cert <show|regen>（cert 仅限本地控制台）\n" +
+                   I18nHint + "\n" + TerminalHint;
         return false;
     }
 }

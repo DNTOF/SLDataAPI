@@ -374,6 +374,10 @@ public static class Localization
         T("文件端点未启用（服务器未配置 FileRoot）",
           "File endpoints are disabled (FileRoot is not configured on the server)");
 
+    public static string TerminalDisabled =>
+        T("远程终端功能未启用（config: terminal_enabled: false）",
+          "Remote terminal feature is disabled (config: terminal_enabled: false)");
+
     public static string InternalError => T("内部错误", "Internal error");
 
     public static string NotFound => T("路径不存在", "Path not found");

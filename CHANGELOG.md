@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### 远程系统终端（默认关闭，仅限 admin Key）
+
+- 新增可选的远程系统终端功能（`terminal_enabled: false` 默认关闭；关闭时返回 `404` `service_unavailable`，绝不派生任何子进程）：
+  - 单次执行：`POST /control/terminal/exec`（以及 `control_transport: ws` 下 `/control` WS 的同名 `call`），接收 `command` 与受配置上限钳制的可选 `timeout_seconds`，经配置的 Shell 执行并返回 `stdout`、`stderr`、`exit_code`、`timed_out`、`truncated`、`duration_ms`；超时强制终止整棵子进程树
+  - 交互式终端：`WS /control/terminal/ws`（复用既有 `HttpServer` 端口与同端口自签 TLS 嗅探，不新增监听端口），使用标准流重定向的持久 Shell 会话（Windows 默认 `cmd.exe /Q` 或 `powershell -NoLogo -NoProfile`；Linux 优先 `/bin/bash` 否则 `/bin/sh`），支持流式输出 `stdout`/`stderr`、空闲超时（`terminal_idle_timeout_seconds`，默认 300s）、最长会话时长（`terminal_max_session_seconds`，默认 1800s）、并发会话上限（`terminal_max_sessions`，默认 2，超限返回 `429` `too_many_requests`）与单会话输出上限（`terminal_max_output_bytes`，默认 1 MiB）；插件卸载时清理全部活跃会话与子进程树
+- 权限硬隔离：仅允许创建时固定为 `admin` 模板的 API Key 访问；`duty` Key 一律返回 `403` `forbidden`（中英文随 `language` 切换），终端端点不加入 `duty` 默认表，且即便手工修改 `apikey.config` 的 `endpoints_override` 或模板也无法向 `duty` Key 放行
+- 终端专用追加式审计日志：默认写入插件配置目录 `terminal-audit.log`（可经 `terminal_audit_log` 自定义路径，JSON Lines 格式），记录每次 `exec`、每次 WS 会话开启/关闭（`ws_open` / `ws_close`）与每行 WS 输入（`ws_input`），包含 UTC 时间、事件类型、`key_id`（仅记 ID，永不写密钥明文）、远端地址、会话 ID、脱敏后命令、退出码、耗时与超时标记；内置纯逻辑脱敏器覆盖 `password=`/`passwd=`/`pwd=`/`token=`/`secret=`/`apikey=`/`api_key=`/`key=`、`--password`/`--token`、`-p x`/`-pxxx`、`Authorization`/`Bearer` 及 `sld_live_`/`sld_duty_` 密钥
+- 新增远程终端配置钳制、权限判定、敏感参数脱敏、超时/空闲/寿命到期、会话并发上限与 UTF-8 输出截断的纯逻辑单元测试，更新中英文 README、SECURITY 与本地控制台提示
+
 ## 2.6.3 Saluton
 
 SLDataAPI **2.6.3 Saluton**（相对 2.6.2-patch Holiday26），发布日期 **2026-11-15**。以 GitHub **正式版（Latest）**发布，程序集版本 **2.6.3** / **2.6.3.0**，强名称签名（公钥令牌 `3ec73bb20070fa9c`）。本版本主题为接口输出多语言（中文 / 英文）与稳定机器码；默认 `zh-CN` 下既有输出逐字不变，旧版客户端无需改动。本版本按 **14.2.x / LabApi 1.1.7** 编译，不包含任何游戏 15.0 专有内容。

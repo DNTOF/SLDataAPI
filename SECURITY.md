@@ -37,7 +37,8 @@ SLDataAPI 提供服务器数据查询和远程控制能力（含执行控制台�
 
 - 无需有效 `verify_token` / API Key 即可读取数据或执行控制操作
 - 持有 `verify_token` 却能执行本应需要 API Key 才能做的操作（权限越级）
-- API Key 越过自身 ACL：例如 duty Key 调到未授权的端点、读到其他 Key 未打码的审计内容，或任何 Key 拿到 `endpoint_catalog` 默认不授予（`/control/console/`、`/control/plugins`、`/control/files/`、`/control/adapted/`）却未显式放开的端点
+- API Key 越过自身 ACL：例如 duty Key 调到未授权的端点、读到其他 Key 未打码的审计内容、通过任何 ACL 覆盖获取仅限 admin 的 `/control/terminal/*` 权限，或任何 Key 拿到 `endpoint_catalog` 默认不授予（`/control/console/`、`/control/plugins`、`/control/files/`、`/control/adapted/`）却未显式放开的端点
+- `terminal_enabled: false` 时 `/control/terminal/*` 仍派生任何子进程，或 `terminal-audit.log` 中泄露 API Key 明文 / 未按规则脱敏敏感命令行凭据
 - `/control/files/*` 的路径穿越、突破 `FileRoot` 限制、读写受保护目录
 - 通过精心构造的输入造成插件崩溃、拒绝服务，或使服务器控制台权限被间接获取
 - `UpdateChecker` 自动更新流程中的签名校验绕过（伪造/篡改下载的 DLL 被接受）
@@ -47,7 +48,7 @@ SLDataAPI 提供服务器数据查询和远程控制能力（含执行控制台�
 
 **不在范围内：**
 
-- 已知需要控制面凭据（现为 API Key，旧版为已废弃的 `control_token`）才能触发的行为——持有凭据本身就等同于拥有服务器控制台权限，这是设计如此，不是漏洞（例如 `/control/console/command` 能执行任意命令）。**例外**：借远程控制通道增发/吊销 API Key 属越权提升，在范围内——`sldataapi` / `slda` 管理 CLI 已被远程执行路径硬拒绝；任何绕过该硬拒绝的路径都请报告。
+- 已知需要控制面凭据（现为 API Key，旧版为已废弃的 `control_token`）才能触发的行为——持有凭据本身就等同于拥有服务器控制台权限，这是设计如此，不是漏洞（例如 `/control/console/command` 能执行任意游戏控制台命令；以及管理员显式开启 `terminal_enabled: true` 后，`admin` API Key 能通过 `/control/terminal/*` 以服务器操作系统用户权限执行系统命令）。**例外**：借远程控制通道增发/吊销 API Key 属越权提升，在范围内——`sldataapi` / `slda` 管理 CLI 已被远程执行路径硬拒绝；任何绕过该硬拒绝的路径（注：若服主主动开启了系统级远程终端并交出 `admin` Key，则持有者本就具备宿主机文件系统访问权，请见下方部署建议）或使 `duty` Key 获取终端访问权的路径都请报告。
 - 纯粹的资源消耗类拒绝服务（比如无限制发包把带宽打满），除非能绕过已有的连接数/请求体大小限制
 - 依赖社会工程学（骗管理员泄露 token）的攻击路径
 - 对已经过期不再维护的旧版本的报告
@@ -61,6 +62,7 @@ SLDataAPI 提供服务器数据查询和远程控制能力（含执行控制台�
 - **密钥与证书管理只允许本地控制台**：`sldataapi apikey create|revoke|list` 与 `sldataapi cert show|regen` 默认仅限服务器本地控制台（`ServerConsoleSender` / LocalAdmin）；RemoteAdmin 面板与远程控制通道一律拒绝。`TryCreate` / `TryRevoke` / `TryList` 仍在 `IsRemoteExecution` 上下文二次拒绝。`sldataapi` / `slda` 仍被远程 `/control/console` 字符串硬拒绝。权限插件收窄 RemoteAdmin 时仍建议同时拒绝 `sldataapi` / `slda`（其它子命令）。
 - **duty 看不到完整审计**：值班模板默认不授予 `/control/audit/list`。即便 override 打开，非 admin 也只能看到自己这条的请求体，其他 Key 的写操作 payload 会显示 `[redacted]`。落盘时会打码 `sld_live_` / `sld_duty_` / Bearer / 常见 JSON 密钥字段。
 - **`control_enabled` 默认关闭，非必要不要开**：只有真的需要外部程序控制服务器时才开启。`control_token` 已废弃，控制面走 API Key。
+- **`terminal_enabled` 默认关闭（高危，非必要切勿开启）**：开启后持有 `admin` API Key 的客户端将以运行服务器的操作系统用户身份执行任意系统命令（`/control/terminal/exec` 与 `/control/terminal/ws`）。日常运维优先使用受限控制端点；确需开启时，务必配合 `tls_mode: required`（固定证书指纹）或仅在受信内网 / HTTPS 反向代理白名单后暴露，最小化运行账户系统权限，保护好 `terminal-audit.log`，并定期轮换 `admin` API Key。
 - **TLS 与端口暴露**：`tls_mode` 默认 `optional`，首次启动在配置目录生成自签证书（`sld_tls.pfx` + 随机密码 `sld_tls.pwd`），`http_port` 与 `voice_port` 同端口同时接受 TLS 与明文；`required` 时明文一律 426（`tls_required`）；`off` 为纯明文。证书是自签的，客户端应**固定 SHA-256 指纹**（启动横幅 `TLS: <mode>, SHA-256 <指纹>` 或本地 `sldataapi cert show`），不要关闭证书校验；`sldataapi cert regen` 轮换后客户端须重新确认指纹。`sld_tls.pfx` / `sld_tls.pwd` 等同私钥，不要外传或提交到仓库。端口监听在所有网卡上：**明文端口不要直接暴露公网**——对外请用 `tls_mode: required` + 指纹固定，或只对内网 / 反向代理（Nginx/Caddy，HTTPS）开放，并做 IP 白名单。
 - **`FileRoot` 尽量不要设置成比必要范围更大的目录**，权限最小化。
 - **语音转发/录音相关配置**（`voice_enabled` / `voice_record_enabled`）涉及玩家隐私，启用前请确认服务器规则中已告知玩家，并妥善控制录音文件的访问权限。未完成握手的连接占用独立 pending 池（超时仍适用），**不占已鉴权 `MaxClients` 席位**。语音口鉴权是 **API Key**，不是已废弃的 `control_token`。

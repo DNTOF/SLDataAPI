@@ -357,3 +357,16 @@ public class DummiesRequest
     /// <summary>remove 用：假人 PlayerId / 昵称，或 "all" 清除全部。</summary>
     public string target { get; set; } = "";
 }
+
+/// <summary>POST /control/terminal/exec —— 远程单次系统命令执行（需 terminal_enabled=true 且仅限 admin Key）。</summary>
+public class TerminalExecRequest
+{
+    /// <summary>交由配置 Shell 执行的命令文本（必填）。</summary>
+    public string command { get; set; } = "";
+
+    /// <summary>可选：单次超时秒数，上限受 config.yml 的 terminal_exec_timeout_seconds 钳制。</summary>
+    public int? timeout_seconds { get; set; }
+
+    /// <summary>可选：timeout_seconds 的兼容短名（当 timeout_seconds 未指定时采用）。</summary>
+    public int? timeout { get; set; }
+}

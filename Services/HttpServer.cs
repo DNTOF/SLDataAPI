@@ -269,6 +269,10 @@ public class HttpServer
                         if (WsControlService.TryHandle(client, stream, method, path, query, headers, remoteIp, _config, isTls))
                             return;
 
+                        // ---- 远程系统终端交互式 WebSocket 升级（/control/terminal/ws，默认关闭，仅限 admin Key）----
+                        if (WsTerminalService.TryHandle(client, stream, method, path, query, headers, remoteIp, _config, isTls))
+                            return;
+
                         Route(stream, remoteIp, method, path, query, headers, body);
                     }
                 }
@@ -437,15 +441,31 @@ public class HttpServer
                     return;
                 }
 
-                bool wantWrite = SLDataAPI.Auth.EndpointAcl.IsWriteOperation(path, body);
-                if (principal == null || !principal.Allows(path, wantWrite))
+                if (SLDataAPI.Auth.TerminalAccess.IsTerminalEndpoint(path))
                 {
-                    Log.Warn($"[SLDataAPI][Control] 端点未授权 key={principal?.Id} path={path} write={wantWrite}");
-                    SendJson(stream, 403, Err(Localization.Forbidden, Localization.CodeForbidden));
-                    return;
+                    string termErr = Localization.Forbidden;
+                    string termCode = Localization.CodeForbidden;
+                    if (principal == null ||
+                        !SLDataAPI.Auth.TerminalAccess.IsAuthorized(principal.Template, principal.Grants, path,
+                            out termErr, out termCode))
+                    {
+                        Log.Warn($"[SLDataAPI][Control] 远程终端未授权 key={principal?.Id} template={principal?.Template} path={path}");
+                        SendJson(stream, 403, Err(termErr, termCode));
+                        return;
+                    }
+                }
+                else
+                {
+                    bool wantWrite = SLDataAPI.Auth.EndpointAcl.IsWriteOperation(path, body);
+                    if (principal == null || !principal.Allows(path, wantWrite))
+                    {
+                        Log.Warn($"[SLDataAPI][Control] 端点未授权 key={principal?.Id} path={path} write={wantWrite}");
+                        SendJson(stream, 403, Err(Localization.Forbidden, Localization.CodeForbidden));
+                        return;
+                    }
                 }
 
-                var (status, json) = ControlController.Handle(path, body, principal.Id);
+                var (status, json) = ControlController.Handle(path, body, principal.Id, remoteIp);
                 SendJson(stream, status, json);
                 return;
             }
@@ -524,6 +544,7 @@ public class HttpServer
             case 408: return "Request Timeout";
             case 413: return "Payload Too Large";
             case 426: return "Upgrade Required";
+            case 429: return "Too Many Requests";
             case 431: return "Request Header Fields Too Large";
             case 500: return "Internal Server Error";
             case 501: return "Not Implemented";

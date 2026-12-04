@@ -87,7 +87,7 @@ API Key 分级授权、仅存指纹；弱口令 fail-closed；同端口自签 TL
 | 模块 | 能力 |
 |------|------|
 | **数据查询** | `GET /get_sl_data`：人数、回合、核弹、玩家（SteamID / 坐标）、`game_version` / `active_holiday`、DNT_OF 插件状态；`GET /plugins/adapted` 发现适配插件 |
-| **控制面** | `/control/*`：玩家 / 物品栏 / 管理 / 回合 / 地图（设施状态快照、灯光颜色、布局导出）/ CASSIE / 全服广播 / 管理聊天 / 控制台 / 插件 / 文件 / 日志 / 举报 / 假人；`/control/player/data` 含生命、护盾、体力、物品、弹药、当前效果与 TemporaryBypass 开门权限 |
+| **控制面** | `/control/*`：玩家 / 物品栏 / 管理 / 回合 / 地图（设施状态快照、灯光颜色、布局导出）/ CASSIE / 全服广播 / 管理聊天 / 控制台 / 插件 / 文件 / 日志 / 举报 / 假人；可选远程系统终端（`/control/terminal/exec`、`/control/terminal/ws`，默认关，仅 admin Key）；`/control/player/data` 含生命、护盾、体力、物品、弹药、当前效果与 TemporaryBypass 开门权限 |
 | **事件流** | 控制 WS 订阅：回合开始 / 结束、进出、死亡、角色变化、逃脱、封禁 / 踢出、重生波次、核弹、去污、发电机、SCP 收容播报、举报等 |
 | **节日玩法** | 万圣节糖果 / 棉花糖人 / 节日物品：跟随游戏当前节日自动启用，未开启时返回结构化 `409 holiday_inactive`，无需改代码 |
 | **语音转发** | 独立端口 WebSocket，全频道 48 kHz PCM（SPY） |
@@ -168,6 +168,16 @@ webdav_password: ""
 report_enabled: false
 control_log_enabled: true
 # apikey_copy_to_clipboard: false   # Windows 创建 Key 后是否复制剪贴板（默认关）
+
+terminal_enabled: false             # 远程系统终端（高危，默认关；仅限 admin Key）
+terminal_shell: ""                  # 空 = OS 默认（Windows: cmd.exe；Linux: /bin/bash 或 /bin/sh）
+terminal_working_directory: ""      # 空 = 服务器当前工作目录
+terminal_exec_timeout_seconds: 30   # 单次 exec 超时上限（秒）
+terminal_idle_timeout_seconds: 300  # WS 交互终端无输入空闲超时（秒）
+terminal_max_session_seconds: 1800  # WS 交互终端单会话最长存活（秒）
+terminal_max_sessions: 2            # WS 交互终端最大并发会话数
+terminal_max_output_bytes: 1048576  # 单次 exec / 单会话累计输出字节上限（1 MiB）
+terminal_audit_log: ""              # 空 = 配置目录下 terminal-audit.log（JSON Lines）
 ```
 
 </details>
@@ -240,6 +250,7 @@ sldataapi cert regen    # 重新生成并热替换（仅对新连接生效；已
 | 数据 | `GET http://<host>:8081/get_sl_data` + `Authorization: Bearer <verify_token>` |
 | 控制 HTTP | `POST http://<host>:8081/control/...` + API Key 头 |
 | 控制 WS | `ws://<host>:8081/control` + 握手 API Key 头（`control_transport: ws`） |
+| 终端 HTTP / WS | `POST http://<host>:8081/control/terminal/exec` · `ws://<host>:8081/control/terminal/ws` + `admin` API Key 头（`terminal_enabled: true`） |
 | 语音 | `ws://<host>:8082/ws` · `GET :8082/status` + API Key |
 | TLS | 以上均可同端口改用 `https://` / `wss://`（`tls_mode` 非 `off`；自签证书，按指纹固定） |
 
@@ -272,6 +283,94 @@ Content-Type: application/json
 </details>
 
 📚 完整文档：[HTTP-API](https://github.com/DNTOF/SLDataAPI/wiki/HTTP-API)（端点表与 curl 示例）· [WS-Control-Protocol](https://github.com/DNTOF/SLDataAPI/wiki/WS-Control-Protocol) · [Voice-Forwarding](https://github.com/DNTOF/SLDataAPI/wiki/Voice-Forwarding)
+
+### 远程系统终端（可选）/ Remote System Terminal (Opt-in)
+
+> [!CAUTION]
+> **高危权限警告 / Security Warning**
+> - 开启 `terminal_enabled: true` 后，持有 `admin` API Key 的调用方能够以**运行游戏服务器的操作系统账户权限**执行任意系统命令。
+> - **非必要请保持默认关闭（`terminal_enabled: false`）**；确需开启时，务必启用 `tls_mode: required`（固定证书指纹）或仅在受信内网 / HTTPS 反向代理后暴露，并定期轮换（`revoke` + `create`）`admin` API Key。
+> - Enabling `terminal_enabled: true` grants **arbitrary OS command execution as the game server's OS user** to any caller holding an `admin` API key. Keep it disabled (`false`) unless strictly needed, only expose it over TLS (`tls_mode: required` with certificate pinning or a trusted HTTPS/WSS reverse proxy) on a trusted network, and rotate `admin` API keys regularly.
+
+#### 鉴权与门控 / Access Control & Gating
+
+- **默认关闭 / Disabled by default**：`terminal_enabled: false` 时，`/control/terminal/exec` 与 `/control/terminal/ws` 均返回 `404`（`code: "service_unavailable"`），**不会启动任何子进程**。同时受 `control_enabled` 与 `tls_mode` 约束，不新增端口或监听地址（完全复用 `http_port`）。
+- **仅限 `admin` API Key / Admin keys only**：`duty` 角色 Key 一律返回 `403`（顶层 `code: "forbidden"`，消息随 `language` 输出中英文）。终端端点不在 `duty` 默认列表中，且服务端硬性校验 Key 创建时的模板必须为 `admin`——即使手工编辑 `apikey.config` 的 `endpoints_override` 或模板也无法向 `duty` Key 授予终端权限。未携带有效 Key 的请求返回 `401`（`code: "unauthorized"`）。
+
+#### 1. 单次命令执行 / Single-Command HTTP (`POST /control/terminal/exec`)
+
+在 `control_transport: http` 下直接 `POST /control/terminal/exec`（`control_transport: ws` 下可通过 `/control` WS 的 `call` 信封调用同一路径）：
+
+```http
+POST /control/terminal/exec
+Authorization: Bearer <admin_key>
+Content-Type: application/json
+
+{"command":"whoami","timeout_seconds":10}
+```
+
+响应示例 / Response (`200 OK`)：
+
+```json
+{
+  "success": true,
+  "message": "ok",
+  "data": {
+    "stdout": "scpsl\n",
+    "stderr": "",
+    "exit_code": 0,
+    "timed_out": false,
+    "truncated": false,
+    "duration_ms": 18
+  },
+  "lang": "zh-CN"
+}
+```
+
+- `timeout_seconds`（可选）：单次超时秒数，大于 `terminal_exec_timeout_seconds` 时按配置上限钳制；超时后强制终止**整棵子进程树**并返回 `timed_out: true`。
+- 输出字节数（`stdout` + `stderr` UTF-8 合计）超过 `terminal_max_output_bytes` 时按完整字符边界截断并标记 `truncated: true`。
+
+#### 2. 交互式终端会话 / Interactive WebSocket (`WS /control/terminal/ws`)
+
+通过 `GET /control/terminal/ws`（携带 `Upgrade: websocket` 与 `Authorization: Bearer <admin_key>` 或 `X-SLDataAPI-Key: <admin_key>`）建立持久 Shell 会话；并发会话达到 `terminal_max_sessions` 时返回 HTTP `429`（`code: "too_many_requests"`）。
+
+- **服务端 → 客户端（UTF-8 JSON 文本帧）/ Server to Client**：
+  - `hello`：`{"type":"hello","server":"SLDataAPI","version":"2.6.3","session_id":"...","shell":"cmd.exe","pty":false,"idle_timeout_seconds":300,"max_session_seconds":1800,"max_output_bytes":1048576,"tls":true,"cert_fingerprint":"...","lang":"zh-CN"}`
+  - `output`：`{"type":"output","stream":"stdout","data":"...","truncated":false,"lang":"zh-CN"}`（`stream` 为 `"stdout"` 或 `"stderr"`；累计输出触及上限时 `truncated: true`）
+  - `exit`：`{"type":"exit","session_id":"...","exit_code":0,"reason":"process_exited","timed_out":false,"truncated":false,"duration_ms":4200,"message":"...","lang":"zh-CN"}`（`reason` 取值：`process_exited` / `idle_timeout` / `max_session_timeout` / `client_closed` / `server_shutdown`；超时或插件停用时先终止整棵子进程树再发送 `exit` 与 Close 帧）
+  - `pong` / `error`：`{"type":"pong","lang":"zh-CN"}`、`{"type":"error","message":"...","code":"...","lang":"zh-CN"}`
+- **客户端 → 服务端 / Client to Server**：
+  - 发送输入：`{"type":"input","data":"ls -la\n"}` 或按行自动补换行的 `{"type":"input","line":"ls -la"}`
+  - 关闭标准输入（EOF）：`{"type":"eof"}`
+  - 主动结束会话：`{"type":"close"}`
+  - 心跳保活：`{"type":"ping"}`（仅保活连接，不刷新终端无输入空闲计时）
+- **重定向流限制（无 PTY）/ Redirected-process limitation (No PTY)**：
+  .NET Framework 4.8 不引入原生依赖时无法跨平台创建真伪终端（PTY），会话采用标准流重定向的子进程（Windows 默认 `cmd.exe /Q` 或 `powershell -NoLogo -NoProfile`；Linux 优先 `/bin/bash`，不存在则 `/bin/sh`）。因此**无 TTY 终端特性**：不支持全屏/光标控制程序（如 `vim`、`nano`、`top`、`htop`）、不支持依赖终端设备的交互式密码输入（如 `sudo`、`ssh` 口令提示）及终端尺寸调节信号。
+
+#### 配置项与默认值 / Configuration Keys & Defaults
+
+| 配置键 (`config.yml`) | 默认值 | 说明 / Description |
+|---|---|---|
+| `terminal_enabled` | `false` | 是否启用远程系统终端 / Enable remote terminal (`false` = disabled, never spawns processes) |
+| `terminal_shell` | `""` | Shell 可执行程序；空 = OS 默认（Windows `cmd.exe`，Linux `/bin/bash` 或 `/bin/sh`）/ Shell binary (empty = OS default) |
+| `terminal_working_directory` | `""` | 子进程工作目录；空 = 服务器当前目录 / Working directory (empty = server working directory) |
+| `terminal_exec_timeout_seconds` | `30` | 单次 `exec` 超时上限（秒）/ Max timeout in seconds per `exec` call |
+| `terminal_idle_timeout_seconds` | `300` | WS 会话无输入空闲断开秒数 / WS session idle timeout in seconds |
+| `terminal_max_session_seconds` | `1800` | WS 单会话最长存活秒数 / Maximum WS session lifetime in seconds |
+| `terminal_max_sessions` | `2` | 最大并发 WS 终端会话数（超限 `429 too_many_requests`）/ Max concurrent WS sessions |
+| `terminal_max_output_bytes` | `1048576` | 单次 `exec` 或单会话输出上限（字节，超出截断并标 `truncated: true`）/ Output byte cap (1 MiB) |
+| `terminal_audit_log` | `""` | 追加式 JSONL 审计日志路径；空 = 配置目录下 `terminal-audit.log` / Audit log file path |
+
+#### 终端专用审计日志 / Audit Log Format (`terminal-audit.log`)
+
+所有 `exec` 调用、WS 会话建立（`ws_open`）、每行 WS 输入（`ws_input`）与会话关闭（`ws_close`）均以追加方式写入 JSON Lines（每行一条 UTF-8 JSON 对象）：
+
+```json
+{"utc":"2026-12-04T13:00:00.0000000Z","event":"exec","key_id":"ops-admin","remote_address":"127.0.0.1","session_id":null,"command":"mysql -u root -p*** --token ***","exit_code":0,"duration_ms":37,"timed_out":false,"truncated":false}
+```
+
+- `key_id` 仅记录 API Key 的 ID 名称，**绝不写入密钥明文**。
+- `command` 落盘前自动对敏感参数脱敏：`password=`、`passwd=`、`pwd=`、`token=`、`secret=`、`apikey=`/`api_key=`、`key=`、`--password x`、`--password=x`、`--token x`、`-p x` / `-pxxx`（MySQL 风格）、`Authorization` / `Bearer` 凭据以及 `sld_live_*` / `sld_duty_*` API Key。
 
 ## 🌐 生态
 
@@ -326,8 +425,8 @@ Android 原生管理 + 监控客户端（Kotlin · Jetpack Compose），直连 S
 
 | 套件 | 覆盖范围 |
 |------|----------|
-| `SLDataAPI.Auth.Tests` | 鉴权、API Key 交付、端点 ACL、路径沙箱、TLS 策略、WS 调用闸门 |
-| `SLDataAPI.Features.Tests` | 节日闸门、端点入参规则、玩家查找、反射查找 |
+| `SLDataAPI.Auth.Tests` | 鉴权、API Key 交付、端点 ACL、终端角色硬隔离与脱敏、路径沙箱、TLS 策略、WS 调用闸门 |
+| `SLDataAPI.Features.Tests` | 节日闸门、端点入参规则、远程终端超时 / 会话上限 / 输出截断 / 审计、玩家查找、反射查找 |
 | `SLDataAPI.Update.Tests` | 更新检查与强名称判定 |
 | `SLDataAPI.WebDav.Tests` | WebDAV 上传规则 |
 

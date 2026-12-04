@@ -170,6 +170,7 @@ public static class EndpointAcl
             ["/control/logs"] = true,
             ["/control/reports"] = true,
             ["/control/audit/list"] = true,
+            ["/control/terminal/"] = true,
             ["voice:/ws"] = true,
             ["voice:/status"] = true,
             ["ws:subscribe_events"] = true,

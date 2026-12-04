@@ -502,13 +502,26 @@ public static class WsControlService
 
             string bodyJson = msg["body"] == null ? "" : JsonConvert.SerializeObject(msg["body"]);
 
-            bool wantWrite = EndpointAcl.IsWriteOperation(path, bodyJson);
-            if (!_principal.Allows(path, wantWrite))
+            if (TerminalAccess.IsTerminalEndpoint(path))
             {
-                WsCallGate.Exit(ref _pendingCalls);
-                SendResult(reqId, ok: false, status: 403, message: Localization.Forbidden,
-                    code: Localization.CodeForbidden);
-                return;
+                if (!TerminalAccess.IsAuthorized(_principal.Template, _principal.Grants, path,
+                        out string termErr, out string termCode))
+                {
+                    WsCallGate.Exit(ref _pendingCalls);
+                    SendResult(reqId, ok: false, status: 403, message: termErr, code: termCode);
+                    return;
+                }
+            }
+            else
+            {
+                bool wantWrite = EndpointAcl.IsWriteOperation(path, bodyJson);
+                if (!_principal.Allows(path, wantWrite))
+                {
+                    WsCallGate.Exit(ref _pendingCalls);
+                    SendResult(reqId, ok: false, status: 403, message: Localization.Forbidden,
+                        code: Localization.CodeForbidden);
+                    return;
+                }
             }
 
             // 分发到线程池：读循环不被慢调用（主线程派发最长 5s）阻塞，可继续处理心跳
@@ -516,7 +529,7 @@ public static class WsControlService
             {
                 try
                 {
-                    var (status, json) = ControlController.Handle(path, bodyJson, _principal.Id);
+                    var (status, json) = ControlController.Handle(path, bodyJson, _principal.Id, _remoteIp);
                     JToken data;
                     try { data = JToken.Parse(json); }
                     catch { data = new JObject(); } // 解析失败兜底为空对象，绝不能是 JValue（索引会抛 InvalidOperationException）

@@ -50,7 +50,7 @@ namespace SLDataAPI.Control;
 /// </summary>
 public static partial class ControlController
 {
-    public static (int status, string json) Handle(string path, string body, string? actor = null)
+    public static (int status, string json) Handle(string path, string body, string? actor = null, string? remoteAddress = null)
     {
         try
         {
@@ -97,6 +97,8 @@ public static partial class ControlController
                 "/control/logs" => LogsAction(body),
                 "/control/reports" => ReportsAction(body),
                 "/control/audit/list" => AuditListAction(body, actor),
+                "/control/terminal/exec" => TerminalExecAction(body, actor, remoteAddress),
+                "/control/terminal/ws" => (400, Json(false, Localization.T("该端点仅支持 WebSocket GET 升级（请连接 /control/terminal/ws）", "This endpoint only supports WebSocket GET upgrade (connect to /control/terminal/ws)"), code: Localization.CodeBadRequest)),
                 // [内测] beta_file_root_ws：分块读写 + stat（HTTP / WS call 共用）
                 "/control/files/stat" => FilesBetaAction(body, "stat", actor),
                 "/control/files/read_chunk" => FilesBetaAction(body, "read_chunk", actor),
@@ -1386,7 +1388,25 @@ public static partial class ControlController
     /// </summary>
     private static string AuditBody(string path, string body)
     {
-        if (path != "/control/files/write_chunk" || string.IsNullOrWhiteSpace(body))
+        if (string.IsNullOrWhiteSpace(body))
+            return body;
+
+        if (path == TerminalAccess.ExecPath)
+        {
+            try
+            {
+                var o = JObject.Parse(body);
+                if (o["command"] is JValue cmdVal && cmdVal.Type == JTokenType.String)
+                    o["command"] = TerminalRedactor.Redact((string?)cmdVal);
+                return TerminalRedactor.Redact(o.ToString(Formatting.None));
+            }
+            catch
+            {
+                return TerminalRedactor.Redact(body);
+            }
+        }
+
+        if (path != "/control/files/write_chunk")
             return body;
         try
         {
@@ -1399,6 +1419,107 @@ public static partial class ControlController
         {
             return "<unparsable body>";
         }
+    }
+
+    // ------------------------------------------------------------------
+    // /control/terminal/exec —— 远程系统命令单次执行（默认关闭，仅限 admin Key）
+    // ------------------------------------------------------------------
+    private static (int, string) TerminalExecAction(string body, string? actor, string? remoteAddress)
+    {
+        // 纵深防御：传输层已校验 principal.Template == admin，此处按 actor 再复核一次
+        if (!string.IsNullOrEmpty(actor) &&
+            ApiKeyService.TryGetTemplate(actor, out string tmpl) &&
+            !TerminalAccess.IsAdminTemplate(tmpl))
+        {
+            return (403, Json(false, TerminalAccess.AdminOnlyMessage, code: Localization.CodeForbidden));
+        }
+
+        var cfg = Plugin.Instance?.Config;
+        TerminalSettings settings = cfg != null ? TerminalService.BuildSettings(cfg) : TerminalService.CurrentSettings;
+        if (!settings.Enabled)
+        {
+            return (404, Json(false, Localization.TerminalDisabled,
+                new { code = Localization.CodeServiceUnavailable, feature = "terminal" },
+                code: Localization.CodeServiceUnavailable));
+        }
+
+        TerminalExecRequest? req;
+        try
+        {
+            req = string.IsNullOrWhiteSpace(body) ? null : JsonConvert.DeserializeObject<TerminalExecRequest>(body);
+        }
+        catch
+        {
+            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
+                code: Localization.CodeInvalidArgument));
+        }
+
+        if (req == null || string.IsNullOrWhiteSpace(req.command))
+            return (400, Json(false, Localization.T("缺少 command 字段", "Missing command field"),
+                code: Localization.CodeInvalidArgument));
+
+        int? requestedTimeout = req.timeout_seconds ?? req.timeout;
+        if (!TerminalPolicy.TryResolveExecTimeout(requestedTimeout, settings.ExecTimeoutSeconds,
+                out int effectiveTimeout, out string timeoutErr))
+        {
+            return (400, Json(false, timeoutErr, code: Localization.CodeInvalidArgument));
+        }
+
+        bool ran = TerminalRunner.TryExecute(
+            settings,
+            req.command,
+            effectiveTimeout,
+            out TerminalExecResult? result,
+            out string runErr,
+            out string runErrCode);
+
+        if (!ran || result == null)
+        {
+            TerminalAuditLogger.TryAppendToFile(settings.AuditLogPath, new TerminalAuditEntry
+            {
+                Utc = DateTime.UtcNow,
+                Event = TerminalAuditLogger.EventExec,
+                KeyId = actor ?? "",
+                RemoteAddress = remoteAddress ?? "unknown",
+                SessionId = null,
+                Command = req.command,
+                ExitCode = null,
+                DurationMs = 0,
+                TimedOut = false,
+                Truncated = false,
+                Reason = string.IsNullOrEmpty(runErrCode) ? "spawn_failed" : runErrCode,
+            }, out _);
+
+            int failStatus = runErrCode == Localization.CodeInvalidArgument ? 400 : 500;
+            return (failStatus, Json(false, runErr, code: runErrCode));
+        }
+
+        if (!TerminalAuditLogger.TryAppendToFile(settings.AuditLogPath, new TerminalAuditEntry
+            {
+                Utc = DateTime.UtcNow,
+                Event = TerminalAuditLogger.EventExec,
+                KeyId = actor ?? "",
+                RemoteAddress = remoteAddress ?? "unknown",
+                SessionId = null,
+                Command = req.command,
+                ExitCode = result.ExitCode,
+                DurationMs = result.DurationMs,
+                TimedOut = result.TimedOut,
+                Truncated = result.Truncated,
+            }, out string? auditErr) && !string.IsNullOrEmpty(auditErr))
+        {
+            Log.Warn($"[SLDataAPI][Terminal] 写入终端审计日志失败: {auditErr}");
+        }
+
+        return (200, Json(true, "ok", new
+        {
+            stdout = result.Stdout,
+            stderr = result.Stderr,
+            exit_code = result.ExitCode,
+            timed_out = result.TimedOut,
+            truncated = result.Truncated,
+            duration_ms = result.DurationMs,
+        }));
     }
 
     // ------------------------------------------------------------------

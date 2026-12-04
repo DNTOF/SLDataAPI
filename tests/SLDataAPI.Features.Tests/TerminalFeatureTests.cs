@@ -550,4 +550,300 @@ public class TerminalFeatureTests : IDisposable
             maxSessions: 2,
             maxOutputBytes: maxOutputBytes,
             auditLog: "");
+
+    // ────────────── 10) 宿主进程权限检测（硬编码：只允许普通用户权限） ──────────────
+
+    [Fact]
+    public void PrivilegeDetector_Unix_EuidZeroIsPrivileged_NonZeroIsNot()
+    {
+        Assert.True(TerminalPrivilegeDetector.EvaluateUnix(() => 0).IsPrivileged);
+        Assert.False(TerminalPrivilegeDetector.EvaluateUnix(() => 1000).IsPrivileged);
+    }
+
+    [Fact]
+    public void PrivilegeDetector_Unix_FallsBackToIdCommand_AndFailsClosed()
+    {
+        Func<uint> broken = () => throw new DllNotFoundException("libc");
+
+        Assert.True(TerminalPrivilegeDetector.EvaluateUnix(broken, () => (true, "0\n")).IsPrivileged);
+        Assert.False(TerminalPrivilegeDetector.EvaluateUnix(broken, () => (true, "1001\n")).IsPrivileged);
+
+        // id 回退失败 / 输出非法：fail-closed 判为高权限
+        Assert.True(TerminalPrivilegeDetector.EvaluateUnix(broken, () => (false, "")).IsPrivileged);
+        Assert.True(TerminalPrivilegeDetector.EvaluateUnix(broken, () => (true, "not-a-number")).IsPrivileged);
+        Assert.True(TerminalPrivilegeDetector.EvaluateUnix(broken, null).IsPrivileged);
+    }
+
+    [Fact]
+    public void PrivilegeDetector_Windows_ElevatedAdminRoleOrSystemSidIsPrivileged()
+    {
+        TerminalPrivilegeStatus Eval(bool elevated, bool adminRole, bool system, string? sid) =>
+            TerminalPrivilegeDetector.EvaluateWindows(() => new WindowsPrivilegeSnapshot(elevated, adminRole, system, sid));
+
+        Assert.True(Eval(true, false, false, "S-1-5-21-1-2-3-1001").IsPrivileged);
+        Assert.True(Eval(false, true, false, "S-1-5-21-1-2-3-1001").IsPrivileged);
+        Assert.True(Eval(false, false, true, "S-1-5-21-1-2-3-1001").IsPrivileged);
+        Assert.True(Eval(false, false, false, "S-1-5-18").IsPrivileged);
+        Assert.True(Eval(false, false, false, "S-1-5-19").IsPrivileged);
+        Assert.True(Eval(false, false, false, "S-1-5-20").IsPrivileged);
+        Assert.True(Eval(false, false, false, "S-1-5-32-544").IsPrivileged);
+
+        Assert.False(Eval(false, false, false, "S-1-5-21-1-2-3-1001").IsPrivileged);
+
+        // 缺少 SID 或探测异常：fail-closed
+        Assert.True(Eval(false, false, false, null).IsPrivileged);
+        Assert.True(TerminalPrivilegeDetector.EvaluateWindows(() => throw new InvalidOperationException()).IsPrivileged);
+    }
+
+    [Fact]
+    public void PrivilegeDetector_InjectedProbe_ExceptionOrNullFailsClosed()
+    {
+        var throwing = new TerminalPrivilegeDetector((Func<TerminalPrivilegeStatus>)(() => throw new InvalidOperationException()), cacheResult: false);
+        Assert.True(throwing.IsPrivileged());
+
+        var nullProbe = new TerminalPrivilegeDetector((Func<TerminalPrivilegeStatus>)(() => null!), cacheResult: false);
+        Assert.True(nullProbe.IsPrivileged());
+
+        Assert.True(TerminalPrivilegeDetector.AlwaysPrivileged.IsPrivileged());
+        Assert.False(TerminalPrivilegeDetector.AlwaysUnprivileged.IsPrivileged());
+    }
+
+    [Fact]
+    public void PrivilegeDetector_Default_DoesNotThrow_OnCurrentPlatform()
+    {
+        // 真实探测：只要求不抛异常并返回结果（CI 与本机权限未知）
+        var status = new TerminalPrivilegeDetector(TerminalPrivilegeDetector.AlwaysUnprivileged.Evaluate, cacheResult: false).Evaluate();
+        Assert.NotNull(status);
+        var real = TerminalPrivilegeDetector.Default.Evaluate();
+        Assert.NotNull(real);
+        Assert.False(string.IsNullOrWhiteSpace(real.Detail));
+    }
+
+    [Fact]
+    public void PrivilegedHost_ExecAndInteractive_RefusedWithDedicatedCode_WithoutSpawning()
+    {
+        var settings = CreateEnabledSettings();
+        var previous = TerminalRunner.PrivilegeDetector;
+        try
+        {
+            TerminalRunner.PrivilegeDetector = TerminalPrivilegeDetector.AlwaysPrivileged;
+            TerminalRunner.ResetSpawnCounterForTests();
+
+            Localization.SetLanguage("zh-CN");
+            Assert.False(TerminalRunner.TryExecute(settings, "echo should_not_run", 5, out var resZh, out string zhErr, out string zhCode));
+            Assert.Null(resZh);
+            Assert.Equal("terminal_privileged_process", zhCode);
+            Assert.Contains("普通用户", zhErr);
+
+            Localization.SetLanguage("en");
+            Assert.False(TerminalRunner.TryExecute(settings, "echo should_not_run", 5, out var resEn, out string enErr, out string enCode));
+            Assert.Null(resEn);
+            Assert.Equal("terminal_privileged_process", enCode);
+            Assert.Contains("normal user", enErr);
+
+            Assert.False(TerminalInteractiveProcess.TryStart(settings, (_, _, _) => { }, _ => { }, out var proc, out string iErr, out string iCode));
+            Assert.Null(proc);
+            Assert.Equal("terminal_privileged_process", iCode);
+
+            Assert.Equal(0, TerminalRunner.TotalProcessesSpawned);
+            Assert.Equal("privileged_process", TerminalPolicy.AuditReasonForFailure(zhCode));
+        }
+        finally
+        {
+            TerminalRunner.PrivilegeDetector = previous;
+            Localization.SetLanguage("zh-CN");
+        }
+    }
+
+    [Fact]
+    public void UnprivilegedHost_ExecStillWorks()
+    {
+        var settings = CreateEnabledSettings();
+        var previous = TerminalRunner.PrivilegeDetector;
+        try
+        {
+            TerminalRunner.PrivilegeDetector = TerminalPrivilegeDetector.AlwaysUnprivileged;
+            Assert.True(TerminalRunner.TryExecute(settings, "echo unprivileged_ok", 10, out var res, out string err, out string code), err);
+            Assert.NotNull(res);
+            Assert.Equal("", code);
+            Assert.Contains("unprivileged_ok", res!.Stdout);
+        }
+        finally
+        {
+            TerminalRunner.PrivilegeDetector = previous;
+        }
+    }
+
+    [Fact]
+    public void DisabledTerminal_TakesPrecedenceOverPrivilegedHost()
+    {
+        var disabled = new TerminalSettings(
+            enabled: false, shell: "", workingDirectory: "", execTimeoutSeconds: 30,
+            idleTimeoutSeconds: 300, maxSessionSeconds: 1800, maxSessions: 2,
+            maxOutputBytes: 1048576, auditLog: "");
+        var previous = TerminalRunner.PrivilegeDetector;
+        try
+        {
+            TerminalRunner.PrivilegeDetector = TerminalPrivilegeDetector.AlwaysPrivileged;
+            Assert.False(TerminalRunner.TryExecute(disabled, "echo x", 5, out _, out _, out string code));
+            Assert.Equal("service_unavailable", code);
+        }
+        finally
+        {
+            TerminalRunner.PrivilegeDetector = previous;
+        }
+    }
+
+    [Fact]
+    public void PrivilegedRefusal_AuditLineContainsReasonAndRedactedCommand()
+    {
+        string json = TerminalAuditLogger.FormatJsonLine(new TerminalAuditEntry
+        {
+            Utc = new DateTime(2026, 12, 4, 14, 0, 0, DateTimeKind.Utc),
+            Event = TerminalAuditLogger.EventExec,
+            KeyId = "ops-admin",
+            RemoteAddress = "127.0.0.1",
+            Command = "mysql -u root -psecret",
+            Reason = TerminalPolicy.ReasonPrivilegedProcess,
+        });
+        var o = JObject.Parse(json);
+        Assert.Equal("privileged_process", (string?)o["reason"]);
+        Assert.Equal("mysql -u root -p***", (string?)o["command"]);
+    }
+
+    // ────────────── 11) 提权命令黑名单（尽力而为） ──────────────
+
+    [Theory]
+    [InlineData("sudo apt update")]
+    [InlineData("/usr/bin/sudo x")]
+    [InlineData("env FOO=1 sudo x")]
+    [InlineData("command sudo x")]
+    [InlineData("A=1 B=2 su -")]
+    [InlineData("echo a | sudo tee x")]
+    [InlineData("a && su")]
+    [InlineData("$(sudo x)")]
+    [InlineData("`sudo x`")]
+    [InlineData("\"sudo\" x")]
+    [InlineData("powershell Start-Process cmd -Verb RunAs")]
+    [InlineData("Start-Process powershell -Verb:RunAs")]
+    [InlineData("Start-Process -FilePath cmd.exe -Verb RunAs")]
+    [InlineData("runas /user:Administrator cmd")]
+    [InlineData("doas x")]
+    [InlineData("pkexec x")]
+    [InlineData("gsudo x")]
+    [InlineData("C:\\Windows\\System32\\runas.exe /user:admin cmd")]
+    [InlineData("sudoedit /etc/hosts")]
+    [InlineData("nohup sudo x")]
+    [InlineData("psexec -s cmd")]
+    [InlineData("echo hi\nsudo ls")]
+    public void EscalationGuard_BlocksEscalationCommands(string command)
+    {
+        Assert.True(TerminalEscalationGuard.IsBlocked(command, out string tool), command);
+        Assert.False(string.IsNullOrEmpty(tool));
+    }
+
+    [Theory]
+    [InlineData("echo sudo")]
+    [InlineData("grep sudo file")]
+    [InlineData("sudoku")]
+    [InlineData("ls -la")]
+    [InlineData("Start-Process notepad")]
+    [InlineData("git status")]
+    [InlineData("command -v sudo")]
+    [InlineData("echo 'sudo apt'")]
+    [InlineData("cat sudoers.txt")]
+    [InlineData("sushi")]
+    [InlineData("")]
+    public void EscalationGuard_AllowsOrdinaryCommands(string command)
+    {
+        Assert.False(TerminalEscalationGuard.IsBlocked(command, out _), command);
+    }
+
+    [Fact]
+    public void EscalationGuard_ExecRefusedWithDedicatedCode_WithoutSpawning()
+    {
+        var settings = CreateEnabledSettings();
+        var previous = TerminalRunner.PrivilegeDetector;
+        try
+        {
+            TerminalRunner.PrivilegeDetector = TerminalPrivilegeDetector.AlwaysUnprivileged;
+            TerminalRunner.ResetSpawnCounterForTests();
+
+            Localization.SetLanguage("zh-CN");
+            Assert.False(TerminalRunner.TryExecute(settings, "sudo apt update", 5, out var resZh, out string zhErr, out string zhCode));
+            Assert.Null(resZh);
+            Assert.Equal("terminal_escalation_blocked", zhCode);
+            Assert.Contains("提权", zhErr);
+
+            Localization.SetLanguage("en");
+            Assert.False(TerminalRunner.TryExecute(settings, "su -", 5, out _, out string enErr, out string enCode));
+            Assert.Equal("terminal_escalation_blocked", enCode);
+            Assert.Contains("escalation", enErr);
+
+            Assert.Equal(0, TerminalRunner.TotalProcessesSpawned);
+            Assert.Equal("escalation_blocked", TerminalPolicy.AuditReasonForFailure(enCode));
+        }
+        finally
+        {
+            TerminalRunner.PrivilegeDetector = previous;
+            Localization.SetLanguage("zh-CN");
+        }
+    }
+
+    [Fact]
+    public void InteractiveInputFilter_BlocksEscalationLines_ForwardsOthers()
+    {
+        var filter = new TerminalInteractiveInputFilter();
+
+        Assert.Equal("echo hi\n", filter.Process("echo hi\n"));
+        Assert.Empty(filter.BlockedLines);
+
+        Assert.Equal("", filter.Process("sudo apt update\n"));
+        Assert.Single(filter.BlockedLines);
+
+        Assert.Equal("ls\n", filter.Process("ls\nsu -\n"));
+        Assert.Single(filter.BlockedLines);
+        Assert.Equal("su -", filter.BlockedLines[0]);
+    }
+
+    [Fact]
+    public void InteractiveInputFilter_HoldsLineStartPrefix_UntilDecidable_PreventingCharByCharBypass()
+    {
+        var filter = new TerminalInteractiveInputFilter();
+
+        // 逐字符发送 "sudo ls\n"
+        Assert.Equal("", filter.Process("s"));
+        Assert.Equal("", filter.Process("u"));
+        Assert.Equal("", filter.Process("d"));
+        Assert.Equal("", filter.Process("o"));
+        Assert.Equal("", filter.Process(" "));   // 命令词完整且命中：仍暂存，等换行时整行丢弃
+        Assert.Equal("", filter.Process("ls"));
+        Assert.Equal("", filter.Process("\n"));
+        Assert.Single(filter.BlockedLines);
+    }
+
+    [Fact]
+    public void InteractiveInputFilter_ReleasesHeldPrefix_WhenItCannotBeEscalation()
+    {
+        var filter = new TerminalInteractiveInputFilter();
+
+        Assert.Equal("", filter.Process("s"));
+        Assert.Equal("", filter.Process("u"));
+        // "sub" 不再是任何提权工具名前缀：释放暂存
+        Assert.Equal("sub", filter.Process("b"));
+        Assert.Equal("lime\n", filter.Process("lime\n"));
+        Assert.Empty(filter.BlockedLines);
+    }
+
+    [Fact]
+    public void InteractiveInputFilter_NonLineStartFragments_AreForwardedImmediately()
+    {
+        var filter = new TerminalInteractiveInputFilter();
+
+        Assert.Equal("echo ", filter.Process("echo "));
+        // 非行首：即使内容是 sudo 也只是 echo 的参数
+        Assert.Equal("sudo", filter.Process("sudo"));
+        Assert.Equal("\n", filter.Process("\n"));
+        Assert.Empty(filter.BlockedLines);
+    }
 }

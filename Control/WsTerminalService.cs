@@ -111,6 +111,27 @@ public static class WsTerminalService
             return true;
         }
 
+        // 硬编码：宿主进程为管理员 / root 时拒绝交互式终端（在 101 握手之前返回 HTTP 403，不占用并发槽位，不派生子进程）
+        if (TerminalRunner.IsHostProcessPrivileged())
+        {
+            TerminalAuditLogger.TryAppendToFile(settings.AuditLogPath, new TerminalAuditEntry
+            {
+                Utc = DateTime.UtcNow,
+                Event = TerminalAuditLogger.EventWsOpen,
+                KeyId = principal.Id,
+                RemoteAddress = remoteIp,
+                SessionId = null,
+                Reason = TerminalPolicy.ReasonPrivilegedProcess,
+            }, out _);
+            Log.Warn($"[SLDataAPI][WsTerminal] 远程终端已拒绝：SLDataAPI 进程以管理员/root 权限运行 key={principal.Id} from {remoteIp}");
+            WriteHttpJson(
+                stream,
+                403,
+                Localization.TerminalPrivilegedProcess,
+                new { code = Localization.CodeTerminalPrivilegedProcess, feature = "terminal" },
+                errorCode: Localization.CodeTerminalPrivilegedProcess);
+            return true;
+        }
         if (!SessionLimiter.TryAcquire(settings.MaxSessions, out IDisposable? lease) || lease == null)
         {
             WriteHttpJson(
@@ -281,6 +302,8 @@ public static class WsTerminalService
         private readonly TerminalSessionClock _clock;
         private readonly TerminalSessionCloseTracker _closeTracker = new TerminalSessionCloseTracker();
         private readonly TerminalInputLineBuffer _lineBuffer = new TerminalInputLineBuffer();
+    private readonly TerminalInteractiveInputFilter _escalationFilter = new TerminalInteractiveInputFilter();
+    private readonly object _escalationFilterLock = new object();
         private readonly object _lineBufferLock = new object();
         private readonly object _sendLock = new object();
 
@@ -534,7 +557,40 @@ public static class WsTerminalService
                     _clock.RecordInput(DateTime.UtcNow);
                     RecordInputChunkForAudit(toWrite);
 
-                    if (_process == null || !_process.TryWriteInput(toWrite))
+                    // 纵深防御（尽力而为，不是安全边界）：过滤交互输入中的提权命令行
+                    string forward;
+                    List<string> blockedLines;
+                    lock (_escalationFilterLock)
+                    {
+                        forward = _escalationFilter.Process(toWrite);
+                        blockedLines = new List<string>(_escalationFilter.BlockedLines);
+                    }
+
+                    if (blockedLines.Count > 0)
+                    {
+                        foreach (string blocked in blockedLines)
+                        {
+                            WriteAudit(new TerminalAuditEntry
+                            {
+                                Utc = DateTime.UtcNow,
+                                Event = TerminalAuditLogger.EventWsInput,
+                                KeyId = _keyId,
+                                RemoteAddress = _remoteIp,
+                                SessionId = _sessionId,
+                                Command = blocked,
+                                TimedOut = false,
+                                Truncated = false,
+                                Reason = TerminalPolicy.ReasonEscalationBlocked,
+                            });
+                        }
+
+                        SendError(Localization.TerminalEscalationBlocked, Localization.CodeTerminalEscalationBlocked);
+                    }
+
+                    if (forward.Length == 0)
+                        return true;
+
+                    if (_process == null || !_process.TryWriteInput(forward))
                     {
                         SendError(
                             Localization.T("终端进程已结束，无法写入输入", "Terminal process has exited; cannot write input"),
@@ -545,6 +601,7 @@ public static class WsTerminalService
 
                 case "eof":
                     FlushRemainderInputToAudit();
+                    DropPendingEscalationPrefix();
                     _process?.CloseStandardInput();
                     return true;
 
@@ -585,6 +642,15 @@ public static class WsTerminalService
                     TimedOut = false,
                     Truncated = false,
                 });
+            }
+        }
+
+        /// <summary>会话结束 / 关闭 stdin 时丢弃尚未判定的行首暂存片段（不转发给 Shell）。</summary>
+        private void DropPendingEscalationPrefix()
+        {
+            lock (_escalationFilterLock)
+            {
+                _escalationFilter.DropPending();
             }
         }
 
@@ -647,6 +713,7 @@ public static class WsTerminalService
                 return;
 
             FlushRemainderInputToAudit();
+            DropPendingEscalationPrefix();
 
             if (_closeTracker.KillProcessTree)
             {

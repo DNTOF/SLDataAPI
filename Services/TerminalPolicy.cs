@@ -103,6 +103,20 @@ public static class TerminalPolicy
     public const string ReasonMaxSessionTimeout = "max_session_timeout";
     public const string ReasonOutputLimit = "output_limit";
     public const string ReasonClientClosed = "client_closed";
+    public const string ReasonPrivilegedProcess = "privileged_process";
+    public const string ReasonEscalationBlocked = "escalation_blocked";
+
+    /// <summary>把 exec 失败的错误码映射为审计日志 reason（提权相关使用专用 reason）。</summary>
+    public static string AuditReasonForFailure(string? errorCode)
+    {
+        if (string.IsNullOrEmpty(errorCode))
+            return "spawn_failed";
+        if (errorCode == Localization.CodeTerminalPrivilegedProcess)
+            return ReasonPrivilegedProcess;
+        if (errorCode == Localization.CodeTerminalEscalationBlocked)
+            return ReasonEscalationBlocked;
+        return errorCode!;
+    }
     public const string ReasonServerShutdown = "server_shutdown";
 
     /// <summary>按会话结束原因返回本地化说明文本（zh-CN / en）。</summary>

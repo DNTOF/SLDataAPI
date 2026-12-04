@@ -287,6 +287,8 @@ public static class Localization
     public const string CodeOperationFailed = "operation_failed";
     public const string CodeAuthLocked = "auth_locked";
     public const string CodeTokenNotConfigured = "token_not_configured";
+    public const string CodeTerminalPrivilegedProcess = "terminal_privileged_process";
+    public const string CodeTerminalEscalationBlocked = "terminal_escalation_blocked";
 
     /// <summary>
     /// 当调用点没有显式 code 时，按状态码 + 文本推断一个稳定的 snake_case 错误码。
@@ -377,6 +379,14 @@ public static class Localization
     public static string TerminalDisabled =>
         T("远程终端功能未启用（config: terminal_enabled: false）",
           "Remote terminal feature is disabled (config: terminal_enabled: false)");
+
+    public static string TerminalPrivilegedProcess =>
+        T("远程终端已拒绝：SLDataAPI 进程以管理员/root 权限运行，远程终端仅允许在普通用户权限下使用",
+          "Remote terminal refused: the SLDataAPI process is running with administrator/root privileges; the remote terminal is only allowed under a normal user account");
+
+    public static string TerminalEscalationBlocked =>
+        T("远程终端已拒绝该命令：检测到提权命令（sudo / su / doas / pkexec / runas / gsudo / Start-Process -Verb RunAs 等）。此检查仅为尽力而为的纵深防御，真正的边界是 SLDataAPI 进程必须以普通用户身份运行",
+          "Remote terminal rejected the command: a privilege-escalation command was detected (sudo / su / doas / pkexec / runas / gsudo / Start-Process -Verb RunAs, etc.). This check is best-effort defence in depth; the real boundary is that the SLDataAPI process must run as a normal user");
 
     public static string InternalError => T("内部错误", "Internal error");
 

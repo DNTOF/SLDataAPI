@@ -66,6 +66,20 @@ public static class TerminalRunner
 
     public static void ResetSpawnCounterForTests() => Interlocked.Exchange(ref _totalProcessesSpawned, 0L);
 
+    private static TerminalPrivilegeDetector _privilegeDetector = TerminalPrivilegeDetector.Default;
+
+    /// <summary>
+    /// 宿主进程权限检测器（硬编码策略：高权限进程一律拒绝远程终端，无配置覆盖）。可在测试中注入替换。
+    /// </summary>
+    public static TerminalPrivilegeDetector PrivilegeDetector
+    {
+        get => _privilegeDetector;
+        set => _privilegeDetector = value ?? TerminalPrivilegeDetector.Default;
+    }
+
+    /// <summary>宿主进程是否以管理员 / root 等高权限身份运行（检测失败按高权限处理）。</summary>
+    public static bool IsHostProcessPrivileged() => _privilegeDetector.IsPrivileged();
+
     /// <summary>解析并校验子进程工作目录（留空则回退当前工作目录）。</summary>
     public static bool TryResolveWorkingDirectory(
         string? configuredWorkingDirectory,
@@ -140,6 +154,22 @@ public static class TerminalRunner
         if (!TryResolveWorkingDirectory(settings.WorkingDirectory, out string workDir, out errorMessage))
         {
             errorCode = Localization.CodeInvalidArgument;
+            return false;
+        }
+
+        // 硬编码：宿主进程为管理员 / root 时拒绝，绝不派生子进程，也不尝试降权
+        if (IsHostProcessPrivileged())
+        {
+            errorMessage = Localization.TerminalPrivilegedProcess;
+            errorCode = Localization.CodeTerminalPrivilegedProcess;
+            return false;
+        }
+
+        // 纵深防御（尽力而为，不是安全边界）：提权命令黑名单
+        if (TerminalEscalationGuard.IsBlocked(command, out _))
+        {
+            errorMessage = Localization.TerminalEscalationBlocked;
+            errorCode = Localization.CodeTerminalEscalationBlocked;
             return false;
         }
 
@@ -590,6 +620,14 @@ public sealed class TerminalInteractiveProcess : IDisposable
         if (!TerminalRunner.TryResolveWorkingDirectory(settings.WorkingDirectory, out string workDir, out errorMessage))
         {
             errorCode = Localization.CodeInvalidArgument;
+            return false;
+        }
+
+        // 硬编码：宿主进程为管理员 / root 时拒绝启动交互式 Shell
+        if (TerminalRunner.IsHostProcessPrivileged())
+        {
+            errorMessage = Localization.TerminalPrivilegedProcess;
+            errorCode = Localization.CodeTerminalPrivilegedProcess;
             return false;
         }
 

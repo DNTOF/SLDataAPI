@@ -72,6 +72,14 @@ public static class TerminalService
                 $"空闲超时={settings.IdleTimeoutSeconds}s，最长会话={settings.MaxSessionSeconds}s，" +
                 $"输出上限={settings.MaxOutputBytes}B，审计文件={settings.AuditLogPath}。" +
                 "非必要请关闭，生产环境务必配合 tls_mode: required 与可信网络白名单！");
+
+            // 硬编码策略：远程终端只允许在普通（非管理员 / 非 root）用户权限下使用，无配置覆盖
+            if (TerminalRunner.IsHostProcessPrivileged())
+            {
+                Log.Warn(
+                    "[SLDataAPI] 远程系统终端将拒绝所有请求：SLDataAPI 进程正以管理员/root 权限运行。" +
+                    "远程终端硬性要求以普通用户权限运行（无配置覆盖），请改用专用的低权限操作系统账户运行游戏服务器。");
+            }
         }
         else
         {

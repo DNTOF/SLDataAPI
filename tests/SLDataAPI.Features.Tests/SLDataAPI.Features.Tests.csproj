@@ -30,5 +30,7 @@
     <Compile Include="..\..\Services\TerminalPolicy.cs" Link="TerminalPolicy.cs" />
     <Compile Include="..\..\Services\TerminalAuditLogger.cs" Link="TerminalAuditLogger.cs" />
     <Compile Include="..\..\Services\TerminalRunner.cs" Link="TerminalRunner.cs" />
+    <Compile Include="..\..\Services\TerminalPrivilegeDetector.cs" Link="TerminalPrivilegeDetector.cs" />
+    <Compile Include="..\..\Services\TerminalEscalationGuard.cs" Link="TerminalEscalationGuard.cs" />
   </ItemGroup>
 </Project>

@@ -1487,7 +1487,7 @@ public static partial class ControlController
                     DurationMs = 0,
                     TimedOut = false,
                     Truncated = false,
-                    Reason = string.IsNullOrEmpty(runErrCode) ? "spawn_failed" : runErrCode,
+                    Reason = TerminalPolicy.AuditReasonForFailure(runErrCode),
                 }, out string? failAuditErr) && !string.IsNullOrEmpty(failAuditErr))
             {
                 Log.Warn($"[SLDataAPI][Terminal] 写入终端审计日志失败: {failAuditErr}");
@@ -1498,6 +1498,14 @@ public static partial class ControlController
                 return (429, Json(false, runErr,
                     new { code = Localization.CodeTooManyRequests, max_sessions = settings.MaxSessions },
                     code: Localization.CodeTooManyRequests));
+            }
+
+            if (runErrCode == Localization.CodeTerminalPrivilegedProcess ||
+                runErrCode == Localization.CodeTerminalEscalationBlocked)
+            {
+                return (403, Json(false, runErr,
+                    new { code = runErrCode, feature = "terminal" },
+                    code: runErrCode));
             }
 
             int failStatus = runErrCode == Localization.CodeInvalidArgument ? 400 : 500;

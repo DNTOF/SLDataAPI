@@ -94,12 +94,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         // [内测] beta 开关（默认全关）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.BetaAdaptedPluginActions;
-        if (Config.BetaAdaptedPluginActions || Config.BetaFileRootWs || Config.BetaRoundReplay)
-        {
-            Log.Warn(Localization.T(
-                "[SLDataAPI] 内测功能已开启（仅供内测，勿用于公网生产服），详见启动横幅。",
-                "[SLDataAPI] Beta features are ON (for testing only, not for public production servers); see the startup banner."));
-        }
 
         bool dataPlaneOk = ControlAuth.IsAcceptableVerifyToken(Config.VerifyToken);
         if (!dataPlaneOk)
@@ -248,6 +242,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 BetaFileRootWs = Config.BetaFileRootWs,
                 FileRootConfigured = !string.IsNullOrWhiteSpace(Config.FileRoot),
                 WebdavEnabled = Config.WebdavUploadEnabled,
+                ApiKeyCount = ApiKeyService.KeyCount,
+                ApiKeyPath = ApiKeyService.ConfigPath ?? "",
                 ConfigDir = _configDir,
                 VoiceRecordDir = VoiceRecorder.EffectiveDir,
                 ReplayDir = ReplayRecorder.EffectiveDir,
@@ -305,7 +301,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     private void ApplyConfigReload(Config before, Config after)
     {
-        ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after);
+        ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, RuntimeSettings.Startup);
         if (!diff.HasChanges)
         {
             Log.Info(Localization.T("[SLDataAPI] 配置已重新加载，无变化。", "[SLDataAPI] Config reloaded; no changes."));

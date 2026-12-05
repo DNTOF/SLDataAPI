@@ -45,10 +45,16 @@ public static class RuntimeSettings
         string.Equals(_controlTransport, "ws", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>由 Plugin.Enable 在启动 HTTP 之前调用。</summary>
+    private static Config? _startup;
+
+    /// <summary>启动时的配置快照（属性浅拷贝）；热重载对比重启项时以它为准，避免改回去后仍告警。</summary>
+    public static Config? Startup => _startup;
+
     public static void Capture(Config config)
     {
         string t = (config?.ControlTransport ?? "http").Trim();
         _controlTransport = t.Length == 0 ? "http" : t.ToLowerInvariant();
+        _startup = config == null ? null : ConfigReloadDiff.Clone(config);
     }
 }
 
@@ -123,7 +129,22 @@ public static class ConfigReloadDiff
         return sb.ToString();
     }
 
-    public static ConfigReloadResult Compare(Config? before, Config? after)
+    /// <summary>浅拷贝可读写实例属性，供启动快照使用；不共享可变引用以外的 Config 实例。</summary>
+    public static Config Clone(Config source)
+    {
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        var dest = new Config();
+        foreach (PropertyInfo p in typeof(Config).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!p.CanRead || !p.CanWrite || p.GetIndexParameters().Length != 0)
+                continue;
+            p.SetValue(dest, p.GetValue(source));
+        }
+        return dest;
+    }
+
+    /// <param name="startup">启动时的配置快照。提供时，仅当重启项的新值仍与启动值不同才列入 <see cref="ConfigReloadResult.RestartRequired"/>（改回启动值不再告警）。</param>
+    public static ConfigReloadResult Compare(Config? before, Config? after, Config? startup = null)
     {
         var result = new ConfigReloadResult();
         if (before == null || after == null)
@@ -141,7 +162,11 @@ public static class ConfigReloadDiff
 
             string key = ToYamlKey(p.Name);
             if (RestartOnly.Contains(key))
+            {
+                if (startup != null && Equals(p.GetValue(startup), b))
+                    continue;
                 result.RestartRequired.Add(key);
+            }
             else
                 result.Applied.Add(key);
         }

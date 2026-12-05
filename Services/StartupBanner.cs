@@ -8,19 +8,23 @@ using System.Text;
 
 namespace SLDataAPI.Services;
 
-/// <summary>启动横幅里的一行事实：标签 + 值；<see cref="DeveloperOnly"/> 行仅在 developer_mode 下显示。</summary>
+/// <summary>启动横幅里的一行事实：标签 + 值；<see cref="DeveloperOnly"/> 行仅在 developer_mode 下显示；<see cref="FullWidth"/> 行按内宽换行（无标签列）。</summary>
 public readonly struct BannerRow
 {
     public string Label { get; }
     public string Value { get; }
     public bool DeveloperOnly { get; }
+    public bool FullWidth { get; }
 
-    public BannerRow(string label, string value, bool developerOnly = false)
+    public BannerRow(string label, string value, bool developerOnly = false, bool fullWidth = false)
     {
         Label = label;
         Value = value;
         DeveloperOnly = developerOnly;
+        FullWidth = fullWidth;
     }
+
+    public static BannerRow Packed(string value) => new BannerRow("", value, developerOnly: false, fullWidth: true);
 }
 
 /// <summary>
@@ -172,12 +176,23 @@ public static class StartupBanner
         foreach (string tl in Wrap(title, InnerWidth))
             result.Add(FrameLine(tl));
 
-        result.Add(border);
+        // 开发者模式保留标题下的分隔线；默认模式学 cjjs，只保留上下边框，少占一行
+        if (developerMode)
+            result.Add(border);
 
         foreach (BannerRow row in rows)
         {
             if (row.DeveloperOnly && !developerMode)
                 continue;
+            if (string.IsNullOrWhiteSpace(row.Value) && !string.IsNullOrEmpty(row.Label))
+                continue;
+
+            if (row.FullWidth)
+            {
+                foreach (string line in Wrap(row.Value, InnerWidth))
+                    result.Add(FrameLine(line));
+                continue;
+            }
 
             List<string> valueLines = Wrap(row.Value, ValueWidth);
             string label = row.Label ?? "";
@@ -192,7 +207,6 @@ public static class StartupBanner
         return result;
     }
 }
-
 /// <summary>启动横幅所需的全部事实（由 Plugin.Enable 填充；布局与文案在 <see cref="StartupBannerContent"/>）。</summary>
 public sealed class BannerFacts
 {
@@ -233,6 +247,9 @@ public sealed class BannerFacts
 
     public bool WebdavEnabled { get; set; }
 
+    public int ApiKeyCount { get; set; }
+    public string ApiKeyPath { get; set; } = "";
+
     // —— 仅 developer_mode 显示 ——
     public string ConfigDir { get; set; } = "";
     public string VoiceRecordDir { get; set; } = "";
@@ -264,7 +281,98 @@ public static class StartupBannerContent
     public static string Title(BannerFacts f) =>
         "SLDataAPI " + f.VersionText + (f.DeveloperMode ? "  [developer_mode]" : "");
 
-    public static List<BannerRow> Rows(BannerFacts f)
+    public static List<BannerRow> Rows(BannerFacts f) =>
+        f.DeveloperMode ? DetailedRows(f) : CompactRows(f);
+
+    /// <summary>默认模式：把相关事实压缩到尽量少的整宽行（端口/TLS、语音/录音/回放、危险区、内测）。</summary>
+    public static List<BannerRow> CompactRows(BannerFacts f)
+    {
+        var rows = new List<BannerRow>();
+
+        string tls = CompactTls(f);
+        string keys = Localization.F("API Key {0}把", "API Key {0}", f.ApiKeyCount);
+        string head;
+        if (!f.HttpBound)
+        {
+            head = Localization.T("HTTP 未绑定", "HTTP not bound") + ", " + tls + ", " + keys;
+        }
+        else if (!f.ControlEnabled)
+        {
+            head = Localization.F("{0}, {1}, {2}", "{0}, {1}, {2}",
+                Localization.T("控制关闭", "control off"), tls, keys);
+        }
+        else
+        {
+            head = Localization.F("{0}/{1}, {2}, {3}", "{0}/{1}, {2}, {3}",
+                f.HttpPort, f.ControlTransport.ToLowerInvariant(), tls, keys);
+        }
+        if (f.HttpBound && !f.DataPlaneOk)
+            head += Localization.T("; 数据口已关闭", "; data port disabled");
+        rows.Add(BannerRow.Packed(head));
+
+        string voice = f.VoiceEnabled
+            ? Localization.F("语音 {0}", "Voice {0}", f.VoicePort)
+            : Localization.T("语音 关", "Voice off");
+        string rec = f.RecordEnabled
+            ? Localization.F("录音 开/{0}局", "Record on/{0}", f.RecordMaxRounds)
+            : Localization.T("录音 关", "Record off");
+        string replay = f.ReplayEnabled
+            ? Localization.F("回放 开(beta)/{0}局", "Replay on(beta)/{0}", f.ReplayMaxRounds)
+            : Localization.T("回放 关", "Replay off");
+        var mid = new List<string> { voice, rec, replay };
+        if (f.WebdavEnabled) mid.Add("webdav " + OnOff(true));
+        mid.Add(f.Language);
+        rows.Add(BannerRow.Packed(string.Join(", ", mid)));
+
+        rows.Add(BannerRow.Packed(CompactDanger(f)));
+
+        string? beta = CompactBeta(f);
+        if (beta != null)
+            rows.Add(BannerRow.Packed(beta));
+
+        return rows;
+    }
+
+    private static string CompactTls(BannerFacts f)
+    {
+        if (f.TlsMode == "off")
+            return "TLS off";
+        return "TLS " + f.TlsMode + (f.TlsHasCertificate
+            ? Localization.T(" (自签证书)", " (self-signed certificate)")
+            : Localization.T(" (证书不可用)", " (certificate unavailable)"));
+    }
+
+    private static string CompactDanger(BannerFacts f)
+    {
+        if (!f.DangerEnabled)
+            return Localization.T("危险区 关", "Danger off");
+
+        var on = new List<string>();
+        if (f.DangerFiles) on.Add("files");
+        if (f.DangerTerminal) on.Add("terminal");
+        if (f.DangerRecordings) on.Add("recordings");
+        if (f.DangerPlugins) on.Add("plugins");
+        if (f.DangerReplays) on.Add("replays");
+        string subs = on.Count == 0
+            ? Localization.T("子开关均关", "all sub-switches off")
+            : string.Join("/", on);
+        return Localization.F("危险区 开 (root+TLS) {0}", "Danger on (root+TLS) {0}", subs);
+    }
+
+    /// <summary>无内测功能时返回 null（默认模式不占一行）。</summary>
+    private static string? CompactBeta(BannerFacts f)
+    {
+        var beta = new List<string>();
+        if (f.BetaAdaptedActions) beta.Add("adapted_actions");
+        if (f.BetaFileRootWs)
+            beta.Add(f.FileRootConfigured ? "file_root_ws" : Localization.T("file_root_ws(空)", "file_root_ws(empty)"));
+        if (f.ReplayEnabled) beta.Add("round_replay");
+        if (beta.Count == 0)
+            return null;
+        return Localization.F("内测 勿用于公网: {0}", "Beta (testing only): {0}", string.Join(", ", beta));
+    }
+
+    public static List<BannerRow> DetailedRows(BannerFacts f)
     {
         var rows = new List<BannerRow>();
 
@@ -339,6 +447,9 @@ public static class StartupBannerContent
 
         rows.Add(new BannerRow(Localization.T("其它", "Other"),
             Localization.F("webdav {0}, 语言 {1}", "webdav {0}, language {1}", OnOff(f.WebdavEnabled), f.Language)));
+
+        rows.Add(new BannerRow("API Key",
+            Localization.F("{0} 把, {1}", "{0} keys, {1}", f.ApiKeyCount, f.ApiKeyPath)));
 
         // —— 开发者模式：完整细节 ——
         rows.Add(new BannerRow(Localization.T("配置目录", "Config"), f.ConfigDir, developerOnly: true));

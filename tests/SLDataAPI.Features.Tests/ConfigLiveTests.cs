@@ -185,4 +185,72 @@ public class ConfigLiveTests
                 Assert.False(ConfigReloadDiff.RestartOnly.Contains(key), $"{key} 应当热生效");
         }
     }
+
+    [Fact]
+    public void Clone_IsIndependentCopy()
+    {
+        var src = new Config { HttpPort = 18081, PushIntervalSeconds = 8, DangerZoneEnabled = true };
+        Config copy = ConfigReloadDiff.Clone(src);
+        Assert.NotSame(src, copy);
+        Assert.Equal(18081, copy.HttpPort);
+        Assert.Equal(8, copy.PushIntervalSeconds);
+        Assert.True(copy.DangerZoneEnabled);
+        src.HttpPort = 1;
+        src.DangerZoneEnabled = false;
+        Assert.Equal(18081, copy.HttpPort);
+        Assert.True(copy.DangerZoneEnabled);
+    }
+
+    [Fact]
+    public void Diff_RestartOnly_RevertingToStartup_IsNotWarned()
+    {
+        var startup = new Config { PushIntervalSeconds = 8, HttpPort = 8081 };
+        var changed = ConfigReloadDiff.Clone(startup);
+        changed.PushIntervalSeconds = 9;
+        changed.DangerZoneEnabled = true;
+
+        ConfigReloadResult r1 = ConfigReloadDiff.Compare(startup, changed, startup);
+        Assert.Equal(new[] { "danger_zone_enabled" }, r1.Applied.ToArray());
+        Assert.Equal(new[] { "push_interval_seconds" }, r1.RestartRequired.ToArray());
+
+        var reverted = ConfigReloadDiff.Clone(changed);
+        reverted.PushIntervalSeconds = 8;
+        ConfigReloadResult r2 = ConfigReloadDiff.Compare(changed, reverted, startup);
+        Assert.Empty(r2.Applied);
+        Assert.Empty(r2.RestartRequired);
+        Assert.False(r2.HasChanges);
+    }
+
+    [Fact]
+    public void Diff_RestartOnly_StillDifferentFromStartup_IsWarned()
+    {
+        var startup = new Config { HttpPort = 8081 };
+        var mid = ConfigReloadDiff.Clone(startup);
+        mid.HttpPort = 8082;
+        var later = ConfigReloadDiff.Clone(mid);
+        later.HttpPort = 8083;
+
+        Assert.Equal(new[] { "http_port" }, ConfigReloadDiff.Compare(startup, mid, startup).RestartRequired.ToArray());
+        Assert.Equal(new[] { "http_port" }, ConfigReloadDiff.Compare(mid, later, startup).RestartRequired.ToArray());
+    }
+
+    [Fact]
+    public void Capture_StoresStartupSnapshot()
+    {
+        var cfg = new Config { ControlTransport = "ws", PushIntervalSeconds = 8 };
+        RuntimeSettings.Capture(cfg);
+        try
+        {
+            Assert.True(RuntimeSettings.IsWsTransport);
+            Assert.NotNull(RuntimeSettings.Startup);
+            Assert.NotSame(cfg, RuntimeSettings.Startup);
+            Assert.Equal(8, RuntimeSettings.Startup!.PushIntervalSeconds);
+            cfg.PushIntervalSeconds = 99;
+            Assert.Equal(8, RuntimeSettings.Startup.PushIntervalSeconds);
+        }
+        finally
+        {
+            RuntimeSettings.Capture(new Config());
+        }
+    }
 }

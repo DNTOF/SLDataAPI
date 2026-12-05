@@ -58,6 +58,8 @@ public class StartupBannerTests : IDisposable
         ControlLogPath = LongDir + @"\control_log.json",
         DangerAuditPath = LongDir + @"\danger-audit.log",
         TerminalAuditPath = LongDir + @"\terminal-audit.log",
+        ApiKeyCount = 2,
+        ApiKeyPath = LongDir + @"\apikey.config",
         TerminalShell = "",
         TerminalEncoding = "auto",
         TerminalMaxSessions = 2,
@@ -141,7 +143,7 @@ public class StartupBannerTests : IDisposable
     public void Render_EveryLine_HasSameDisplayWidth_AndIsFramed(bool dev)
     {
         List<string> lines = StartupBannerContent.Render(Facts(dev));
-        Assert.True(lines.Count >= 8);
+        Assert.True(lines.Count >= (dev ? 16 : 6), "line count="+lines.Count);
         Assert.All(lines, l => Assert.Equal(StartupBanner.TotalWidth, StartupBanner.DisplayWidth(l)));
 
         string border = new string('=', StartupBanner.TotalWidth);
@@ -180,13 +182,13 @@ public class StartupBannerTests : IDisposable
 
         Assert.Contains("TLS", all);
         Assert.Contains("optional (自签证书)", all);
-        Assert.Contains("18081", all);
+        Assert.Contains("18081/ws", all);
         Assert.Contains("18082", all);
-        Assert.Contains("ws 模式", all);
-        Assert.Contains("files 开", all);
-        Assert.Contains("terminal 开", all);
-        Assert.Contains("replays 开", all);
+        Assert.Contains("files/terminal/recordings/plugins/replays", all);
         Assert.Contains("round_replay", all);
+        Assert.Contains("API Key 2把", all);
+        Assert.Contains("勿用于公网", all);
+        Assert.True(lines.Count <= 8, "default banner should stay compact, got " + lines.Count);
     }
 
     [Fact]
@@ -196,6 +198,8 @@ public class StartupBannerTests : IDisposable
         string all = string.Join("\n", lines);
 
         Assert.Contains("[developer_mode]", all);
+        Assert.Contains("API Key", all);
+        Assert.Contains("apikey.config", all);
 
         // 取出"SHA-256"行及其续行，拼回后必须等于完整指纹
         Assert.Equal(Fingerprint, ReadValue(lines, "SHA-256"));
@@ -205,6 +209,7 @@ public class StartupBannerTests : IDisposable
         Assert.Contains("并发 2", all);
         Assert.Contains("8388608B", all);
         Assert.DoesNotContain("…", all);
+        Assert.True(lines.Count > 16, "developer banner should keep the full detailed block");
     }
 
     [Fact]
@@ -221,8 +226,8 @@ public class StartupBannerTests : IDisposable
         BannerFacts f = Facts(false);
         f.DangerEnabled = false;
         string all = string.Join("\n", StartupBannerContent.Render(f));
-        Assert.Contains("危险区", all);
-        Assert.DoesNotContain("files 开", all);
+        Assert.Contains("危险区 关", all);
+        Assert.DoesNotContain("files/", all);
         Assert.DoesNotContain("recordings", all);
     }
 
@@ -238,18 +243,19 @@ public class StartupBannerTests : IDisposable
         f.TlsMode = "off";
         f.TlsHasCertificate = false;
         string all = string.Join("\n", StartupBannerContent.Render(f));
-        Assert.Contains("内测", all);
-        Assert.Contains("无", all);
-        Assert.Contains("TLS", all);
+        Assert.DoesNotContain("内测", all);
+        Assert.DoesNotContain("round_replay", all);
+        Assert.Contains("TLS off", all);
         Assert.DoesNotContain("自签", all);
         Assert.DoesNotContain("18082", all);
+        Assert.Contains("语音 关", all);
     }
 
     [Fact]
     public void Render_FileRootEmpty_IsExplained_WhenBetaFileRootWsOn()
     {
         string all = string.Join("\n", StartupBannerContent.Render(Facts(false)));
-        Assert.Contains("file_root_ws(file_root 为空)", all);
+        Assert.Contains("file_root_ws(空)", all);
     }
 
     [Fact]
@@ -260,12 +266,15 @@ public class StartupBannerTests : IDisposable
         List<string> en = StartupBannerContent.Render(Facts(false));
         Localization.SetLanguage("zh-CN");
 
-        Assert.Equal(zh.Count, en.Count);
         Assert.All(en, l => Assert.Equal(StartupBanner.TotalWidth, StartupBanner.DisplayWidth(l)));
+        Assert.True(zh.Count <= 8);
+        Assert.True(en.Count <= 9);
         string all = string.Join("\n", en);
         Assert.Contains("self-signed certificate", all);
+        Assert.Contains("testing only", all);
         Assert.DoesNotContain("自签", all);
         Assert.DoesNotContain("端口", all);
+        Assert.DoesNotContain("危险区", all);
     }
 
     [Fact]

@@ -491,7 +491,8 @@ public static class ApiKeyService
         }
 
         RebuildIndexUnlocked();
-        Log.Info($"[SLDataAPI] apikey.config 已加载：{_keys.Count} 把 Key" + (LogNoiseService.DeveloperMode ? $"，路径 {_path}" : ""));
+        if (LogNoiseService.DeveloperMode)
+            Log.Info($"[SLDataAPI] apikey.config 已加载：{_keys.Count} 把 Key，路径 {_path}");
     }
 
     private static List<RootKeyRecordInfo> BuildRootSnapshotsUnlocked() =>

@@ -150,6 +150,12 @@ public static partial class ControlController
                 "/control/danger/recordings/timeline" => DangerRecordingsAction(body, "timeline"),
                 "/control/danger/recordings/read_chunk" => DangerRecordingsAction(body, "read_chunk"),
                 "/control/danger/recordings/stream" => (405, Json(false, Localization.T("Method Not Allowed（该端点仅支持原生 TLS HTTP GET / HEAD 字节流）", "Method Not Allowed (this endpoint only supports native TLS HTTP GET / HEAD streaming)"), code: Localization.CodeMethodNotAllowed)),
+                "/control/danger/plugins/upload_chunk" => DangerPluginsAction(body, "upload_chunk", actor, remoteAddress),
+                "/control/danger/plugins/upload_status" => DangerPluginsAction(body, "upload_status", actor, remoteAddress),
+                "/control/danger/plugins/upload_abort" => DangerPluginsAction(body, "upload_abort", actor, remoteAddress),
+                "/control/danger/plugins/inspect" => DangerPluginsAction(body, "inspect", actor, remoteAddress),
+                "/control/danger/plugins/install" => DangerPluginsAction(body, "install", actor, remoteAddress),
+                "/control/danger/plugins/restart" => DangerPluginsAction(body, "restart", actor, remoteAddress),
                 // [内测] beta_file_root_ws：分块读写 + stat（HTTP / WS call 共用）
                 "/control/files/stat" => FilesBetaAction(body, "stat", actor),
                 "/control/files/read_chunk" => FilesBetaAction(body, "read_chunk", actor),
@@ -1678,7 +1684,7 @@ public static partial class ControlController
             isRoot = RootKeyPolicy.IsRootTemplate(tmpl);
 
         DangerLimits limits = cfg != null
-            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes, cfg.DangerRecordingChunkBytes)
+            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes, cfg.DangerRecordingChunkBytes, cfg.DangerPluginMaxBytes)
             : DangerLimits.Default;
 
         return (200, Json(true, "ok", new
@@ -1698,6 +1704,7 @@ public static partial class ControlController
                 chunk_bytes = limits.MaxChunkBytes,
                 body_bytes = limits.MaxBodyBytes,
                 recording_chunk_bytes = limits.RecordingChunkBytes,
+                plugin_max_bytes = limits.PluginMaxBytes,
             },
         }));
     }
@@ -1816,6 +1823,235 @@ public static partial class ControlController
         }
 
         return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
+    }
+
+    // ------------------------------------------------------------------
+    // /control/danger/plugins/* —— 危险区插件上传 / 检查 / 安装 / 确认重启（仅 root + 原生 TLS + danger_plugins_enabled）
+    // ------------------------------------------------------------------
+    private static (int, string) DangerPluginsAction(string body, string kind, string? actor, string? remoteAddress)
+    {
+        JObject req;
+        try
+        {
+            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
+        }
+        catch
+        {
+            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
+                code: Localization.CodeBadRequest));
+        }
+
+        if (kind == "restart")
+        {
+            string? confirm = req["confirm"]?.Type == JTokenType.String ? req["confirm"]!.Value<string>() : null;
+            if (!PluginInspector.IsRestartConfirmed(confirm))
+            {
+                return (400, Json(false,
+                    PluginInspector.RestartConfirmationRequiredMessage(),
+                    new { code = Localization.CodeRestartConfirmationRequired },
+                    code: Localization.CodeRestartConfirmationRequired));
+            }
+
+            SchedulePluginServerRestart("manual", PluginInspector.RestartDelaySeconds, actor, remoteAddress);
+            return (200, Json(true,
+                Localization.F("已计划在 {0} 秒后重启服务器", "Server restart scheduled in {0} seconds", PluginInspector.RestartDelaySeconds),
+                new
+                {
+                    restart_scheduled = true,
+                    restart_in_seconds = PluginInspector.RestartDelaySeconds,
+                }));
+        }
+
+        var cfg = Plugin.Instance?.Config;
+        DangerLimits limits = cfg != null
+            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes, cfg.DangerRecordingChunkBytes, cfg.DangerPluginMaxBytes)
+            : DangerLimits.Default;
+        string stagingDir = PluginInspector.ResolveStagingDir(ApiKeyService.ConfigDirectory);
+
+        PluginOperationResult res;
+        switch (kind)
+        {
+            case "upload_chunk":
+            {
+                long offset;
+                bool finalChunk;
+                try
+                {
+                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
+                        ? req["offset"]!.Value<long>()
+                        : 0L;
+                    finalChunk = req["final"]?.Value<bool?>() ?? false;
+                }
+                catch
+                {
+                    return (400, Json(false, Localization.T("offset 或 final 参数格式非法", "Invalid offset or final parameter"),
+                        code: Localization.CodeBadRequest));
+                }
+
+                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
+                    ? req["data_base64"]!.Value<string>()
+                    : null;
+
+                res = PluginInspector.UploadChunk(
+                    stagingDir,
+                    req["upload_id"]?.ToString(),
+                    offset,
+                    dataB64,
+                    finalChunk,
+                    req["sha256"]?.ToString(),
+                    limits);
+                break;
+            }
+
+            case "upload_status":
+                res = PluginInspector.UploadStatus(stagingDir, req["upload_id"]?.ToString());
+                break;
+
+            case "upload_abort":
+                res = PluginInspector.UploadAbort(stagingDir, req["upload_id"]?.ToString());
+                break;
+
+            case "inspect":
+            {
+                string? selfPath = Plugin.Instance?.FilePath;
+                string? labApiDir = string.IsNullOrWhiteSpace(selfPath) ? null : Path.GetDirectoryName(selfPath);
+                string? exiledDir = ExiledInterop.GetPluginsDirectory();
+                res = PluginInspector.InspectStaged(
+                    stagingDir,
+                    req["upload_id"]?.ToString(),
+                    req["target"]?.ToString(),
+                    labApiDir,
+                    exiledDir,
+                    selfPath);
+                break;
+            }
+
+            case "install":
+            {
+                bool overwrite;
+                bool restart;
+                try
+                {
+                    overwrite = req["overwrite"]?.Value<bool?>() ?? false;
+                    restart = req["restart"]?.Value<bool?>() ?? false;
+                }
+                catch
+                {
+                    return (400, Json(false, Localization.T("overwrite 或 restart 参数格式非法", "Invalid overwrite or restart parameter"),
+                        code: Localization.CodeBadRequest));
+                }
+
+                string? confirm = req["confirm"]?.Type == JTokenType.String ? req["confirm"]!.Value<string>() : null;
+                string? expectedSha256 = req["expected_sha256"]?.Type == JTokenType.String
+                    ? req["expected_sha256"]!.Value<string>()
+                    : null;
+
+                string? selfPath = Plugin.Instance?.FilePath;
+                string? labApiDir = string.IsNullOrWhiteSpace(selfPath) ? null : Path.GetDirectoryName(selfPath);
+                string? exiledDir = ExiledInterop.GetPluginsDirectory();
+
+                res = PluginInspector.InstallStaged(
+                    stagingDir,
+                    req["upload_id"]?.ToString(),
+                    req["target"]?.ToString(),
+                    overwrite,
+                    expectedSha256,
+                    restart,
+                    confirm,
+                    labApiDir,
+                    exiledDir,
+                    selfPath);
+
+                if (res.Success && res.Install != null)
+                {
+                    DangerAuditService.Record(
+                        keyId: actor,
+                        ip: remoteAddress,
+                        endpoint: PluginInspector.AuditEndpointInstall,
+                        body: PluginInspector.BuildInstallAuditBody(res.Install),
+                        success: true,
+                        status: 200,
+                        message: res.Message);
+
+                    Log.Warn($"[SLDataAPI][DangerPlugins] 已安装插件 {res.Install.Name} v{res.Install.Version} -> {res.Install.TargetPath} (sha256={res.Install.Sha256}, replaced={res.Install.Replaced}, by={TerminalRedactor.SanitizeKeyId(actor)})。");
+
+                    if (res.Install.RestartScheduled)
+                    {
+                        SchedulePluginServerRestart(
+                            "plugin_install",
+                            PluginInspector.RestartDelaySeconds,
+                            actor,
+                            remoteAddress,
+                            res.Install.UploadId,
+                            res.Install.Name);
+                    }
+                }
+                break;
+            }
+
+            default:
+                return (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
+        }
+
+        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
+    }
+
+    private static void SchedulePluginServerRestart(
+        string reason,
+        int delaySeconds,
+        string? actor,
+        string? remoteAddress,
+        string? uploadId = null,
+        string? pluginName = null)
+    {
+        string byKeyId = TerminalRedactor.SanitizeKeyId(actor);
+        try
+        {
+            WsControlService.BroadcastServerRestartScheduled(
+                PluginInspector.BuildRestartScheduledEventData(reason, delaySeconds, byKeyId));
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"[SLDataAPI][DangerPlugins] 广播 server.restart_scheduled 异常（忽略）: {ex.Message}");
+        }
+
+        Log.Warn($"[SLDataAPI][DangerPlugins] 已由 {byKeyId} 计划在 {delaySeconds} 秒后重启服务器（原因: {reason}）。");
+
+        DangerAuditService.Record(
+            keyId: actor,
+            ip: remoteAddress,
+            endpoint: PluginInspector.AuditEndpointRestart,
+            body: PluginInspector.BuildRestartAuditBody(reason, delaySeconds, byKeyId, uploadId, pluginName),
+            success: true,
+            status: 200,
+            message: Localization.F("已计划在 {0} 秒后重启服务器", "Server restart scheduled in {0} seconds", delaySeconds));
+
+        Action triggerRestart = () =>
+        {
+            try
+            {
+                Log.Warn($"[SLDataAPI][DangerPlugins] 正在执行计划的服务器重启（原因: {reason}，触发者: {byKeyId}）...");
+                Server.Restart();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SLDataAPI][DangerPlugins] 执行计划的服务器重启失败: {ex}");
+            }
+        };
+
+        try
+        {
+            MEC.Timing.CallDelayed((float)delaySeconds, triggerRestart);
+        }
+        catch
+        {
+            System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(delaySeconds)).ContinueWith(_ =>
+            {
+                MainThreadExecutor.RunOnMainThread(triggerRestart, out var err);
+                if (err != null)
+                    Log.Error($"[SLDataAPI][DangerPlugins] 派发主线程重启失败: {err}");
+            });
+        }
     }
 
     // ------------------------------------------------------------------

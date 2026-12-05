@@ -339,6 +339,16 @@ public static class Localization
     public const string CodeLogsTooManyFiles = "logs_too_many_files";
     public const string CodeLogsFileTooLarge = "logs_file_too_large";
     public const string CodeDangerAuditWriteFailed = "danger_audit_write_failed";
+    public const string CodePluginTooLarge = "plugin_too_large";
+    public const string CodePluginNotStaged = "plugin_not_staged";
+    public const string CodePluginInvalidAssembly = "plugin_invalid_assembly";
+    public const string CodePluginSelfOverwriteForbidden = "plugin_self_overwrite_forbidden";
+    public const string CodeExiledNotInstalled = "exiled_not_installed";
+    public const string CodePluginFrameworkUnknown = "plugin_framework_unknown";
+    public const string CodePluginInvalidName = "plugin_invalid_name";
+    public const string CodePluginTargetUnavailable = "plugin_target_unavailable";
+    public const string CodePluginSha256Mismatch = "plugin_sha256_mismatch";
+    public const string CodeRestartConfirmationRequired = "restart_confirmation_required";
 
     /// <summary>
     /// 当调用点没有显式 code 时，按状态码 + 文本推断一个稳定的 snake_case 错误码。

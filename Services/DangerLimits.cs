@@ -15,6 +15,7 @@ namespace SLDataAPI.Services;
 ///   - <c>danger_max_chunk_bytes</c>：默认 4 MiB（4194304），钳制 1 KiB..64 MiB（1024..67108864）
 ///   - <c>danger_max_body_bytes</c>：默认 16 MiB（16777216），钳制 64 KiB..512 MiB（65536..536870912）
 ///   - <c>danger_recording_chunk_bytes</c>：默认 4 MiB（4194304），钳制 64 KiB..16 MiB（65536..16777216）
+///   - <c>danger_plugin_max_bytes</c>：默认 16 MiB（16777216），钳制 64 KiB..64 MiB（65536..67108864）
 /// </summary>
 public sealed class DangerLimits
 {
@@ -34,6 +35,10 @@ public sealed class DangerLimits
     public const int MinRecordingChunkBytes = 65_536;             // 64 KiB
     public const int MaxRecordingChunkBytes = 16_777_216;         // 16 MiB
 
+    public const int DefaultPluginMaxBytes = 16_777_216;          // 16 MiB
+    public const int MinPluginMaxBytes = 65_536;                  // 64 KiB
+    public const int MaxPluginMaxBytes = 67_108_864;              // 64 MiB
+
     public const int DefaultReadChunkCap = 1_048_576;             // 1 MiB
     public const int StandardHttpBodyLimitBytes = 65_536;         // 64 KiB
 
@@ -41,12 +46,14 @@ public sealed class DangerLimits
         DefaultMaxWholeFileBytes,
         DefaultMaxChunkBytes,
         DefaultMaxBodyBytes,
-        DefaultRecordingChunkBytes);
+        DefaultRecordingChunkBytes,
+        DefaultPluginMaxBytes);
 
     public int MaxWholeFileBytes { get; }
     public int MaxChunkBytes { get; }
     public int MaxBodyBytes { get; }
     public int RecordingChunkBytes { get; }
+    public int PluginMaxBytes { get; }
 
     /// <summary><c>read_chunk</c> 省略 <c>length</c> 时的默认读取长度：<c>min(chunk_cap, 1048576)</c>。</summary>
     public int DefaultReadChunkLength => Math.Min(MaxChunkBytes, DefaultReadChunkCap);
@@ -58,12 +65,14 @@ public sealed class DangerLimits
         long maxWholeFileBytes,
         long maxChunkBytes,
         long maxBodyBytes,
-        long recordingChunkBytes = DefaultRecordingChunkBytes)
+        long recordingChunkBytes = DefaultRecordingChunkBytes,
+        long pluginMaxBytes = DefaultPluginMaxBytes)
     {
         MaxWholeFileBytes = ClampWholeFileBytes(maxWholeFileBytes);
         MaxChunkBytes = ClampChunkBytes(maxChunkBytes);
         MaxBodyBytes = ClampBodyBytes(maxBodyBytes);
         RecordingChunkBytes = ClampRecordingChunkBytes(recordingChunkBytes);
+        PluginMaxBytes = ClampPluginMaxBytes(pluginMaxBytes);
     }
 
     public static int ClampWholeFileBytes(long value)
@@ -98,14 +107,23 @@ public sealed class DangerLimits
         return (int)value;
     }
 
-    /// <summary>判断路径是否为允许使用 <c>danger_max_body_bytes</c> 的危险区文件写入端点。</summary>
+    public static int ClampPluginMaxBytes(long value)
+    {
+        if (value <= 0) return DefaultPluginMaxBytes;
+        if (value < MinPluginMaxBytes) return MinPluginMaxBytes;
+        if (value > MaxPluginMaxBytes) return MaxPluginMaxBytes;
+        return (int)value;
+    }
+
+    /// <summary>判断路径是否为允许使用 <c>danger_max_body_bytes</c> 的危险区大请求体上传端点。</summary>
     public static bool IsLargeBodyDangerPath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
             return false;
         string p = path!.Trim();
         return string.Equals(p, "/control/danger/files/write", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(p, "/control/danger/files/write_chunk", StringComparison.OrdinalIgnoreCase);
+               string.Equals(p, "/control/danger/files/write_chunk", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(p, "/control/danger/plugins/upload_chunk", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

@@ -211,6 +211,17 @@ public static class WsControlService
             s.PushLogUsageWarning(data);
     }
 
+    /// <summary>
+    /// 向所有已鉴权连接的 /ws/control 会话广播服务器计划重启事件（<c>server.restart_scheduled</c>，不依赖 subscribe_events，线程安全）。
+    /// </summary>
+    public static void BroadcastServerRestartScheduled(JObject data)
+    {
+        Session[] snapshot;
+        lock (RegistryLock) snapshot = Sessions.ToArray();
+        foreach (var s in snapshot)
+            s.PushSystemEvent(PluginInspector.WsEventRestartScheduled, data);
+    }
+
     /// <summary>插件停用时由 Plugin.Disable 调用：停清扫器并断开全部会话。</summary>
     public static void ShutdownAll()
     {
@@ -330,6 +341,13 @@ public static class WsControlService
             if (_closed || !_principal.Allows("/control/logs/status", wantWrite: false))
                 return;
             SendEventFrame(LogUsagePolicy.WsEventName, data);
+        }
+
+        /// <summary>向该会话推送系统级事件（如 server.restart_scheduled，不要求 subscribe_events）。</summary>
+        public void PushSystemEvent(string eventType, JObject data)
+        {
+            if (_closed) return;
+            SendEventFrame(eventType, data);
         }
 
         private void SendEventFrame(string eventType, JObject data)

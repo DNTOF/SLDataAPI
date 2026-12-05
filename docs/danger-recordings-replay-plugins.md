@@ -19,12 +19,12 @@
 | 路径前缀 / Path Prefix | `DangerFeature` | 配置子开关（默认 `false`） | 关闭时响应（需 1–4 均通过） | `/control/danger/status` 有效位 | 当前状态 / Status |
 |---|---|---|---|---|---|
 | `/control/danger/recordings/*` | `Recordings` | `danger_recordings_enabled` | `404` `danger_recordings_disabled` | `recordings_enabled` | 本节已实现 / Implemented below |
-| `/control/danger/plugins/*` | `Plugins` | `danger_plugins_enabled` | `404` `danger_plugins_disabled` | `plugins_enabled` | 门控就绪，端点后续补充 / Gate live; endpoints added later |
+| `/control/danger/plugins/*` | `Plugins` | `danger_plugins_enabled` | `404` `danger_plugins_disabled` | `plugins_enabled` | 本节已实现 / Implemented below |
 | `/control/danger/replays/*` | `Replays` | `danger_replays_enabled` | `404` `danger_replays_disabled` | `replays_enabled` | 门控就绪，端点后续补充 / Gate live; endpoints added later |
 
-> 说明：`files/*` 与 `terminal/*` 分别由 `danger_files_enabled`（`404 danger_files_disabled`）与 `danger_terminal_enabled`（`404 danger_terminal_disabled`）控制；`audit/*` 仅受总开关 `danger_zone_enabled` 控制。`/control/danger/status` 对任意有效 API Key 可调用（绕过 ACL 与危险区门控，不写审计），返回 `enabled`、`files_enabled`、`terminal_enabled`、`recordings_enabled`、`plugins_enabled`、`replays_enabled`（均已与总开关合并）、`native_tls`、`root_key_exists`、`caller_is_root` 以及 `limits: { whole_file_bytes, chunk_bytes, body_bytes, recording_chunk_bytes }`。
+> 说明：`files/*` 与 `terminal/*` 分别由 `danger_files_enabled`（`404 danger_files_disabled`）与 `danger_terminal_enabled`（`404 danger_terminal_disabled`）控制；`audit/*` 仅受总开关 `danger_zone_enabled` 控制。`/control/danger/status` 对任意有效 API Key 可调用（绕过 ACL 与危险区门控，不写审计），返回 `enabled`、`files_enabled`、`terminal_enabled`、`recordings_enabled`、`plugins_enabled`、`replays_enabled`（均已与总开关合并）、`native_tls`、`root_key_exists`、`caller_is_root` 以及 `limits: { whole_file_bytes, chunk_bytes, body_bytes, recording_chunk_bytes, plugin_max_bytes }`。
 >
-> *English*: Sub-switches only take effect when `danger_zone_enabled: true`. `POST /control/danger/status` reports effective flags (`master && flag`) plus `limits.recording_chunk_bytes`. For `/control/danger/plugins/*` and `/control/danger/replays/*`, unknown paths currently fall through to `404 not_found` only **after** passing the gate.
+> *English*: Sub-switches only take effect when `danger_zone_enabled: true`. `POST /control/danger/status` reports effective flags (`master && flag`) plus `limits.recording_chunk_bytes` and `limits.plugin_max_bytes`. For `/control/danger/replays/*`, unknown paths currently fall through to `404 not_found` only **after** passing the gate.
 
 ---
 
@@ -236,11 +236,214 @@
 
 ## 3. 危险区插件管理 / Danger-Zone Plugins (`/control/danger/plugins/*`)
 
-*将在后续章节补充 / Added in a later section.*
+### 3.1 策略与安全边界 / Policy & Security Boundaries
 
-当前版本已启用子开关门控 `danger_plugins_enabled`（默认 `false`，关闭返回 `404 danger_plugins_disabled`）；开启后，尚未实现的子路径在通过门控后回落到常规 `404 not_found`。
+- **任意 DLL 策略**：允许 `root` 安装任意合法 .NET 程序集 DLL（不强制要求强名称签名；`strong_name` 仅作信息展示，永不阻断安装），安装第三方 DLL 的风险由 `root` 持有者自行承担。
+- **全链路审计**：所有调用均写入 `danger-audit.log`（`upload_chunk` 的 `data_base64` 折叠为 `<base64 N chars>`），且每次成功安装与计划重启还会额外写入带完整 `sha256` 的显式审计记录（`plugin_install` / `plugin_restart`）。
+- **无自动重启**：新安装的 DLL 仅在游戏服务器重启后生效，**插件绝不会自动重启服务器**；仅当调用方显式传 `confirm: "RESTART"` 时才会在广播 WS 事件后延迟约 5 秒调用主线程 `Server.Restart()`。
+- **禁止自覆盖**：程序集名称等于 `SLDataAPI`（不区分大小写）、目标文件名等于 `SLDataAPI.dll` 或目标路径指向自身插件 DLL 时一律阻断（`403 plugin_self_overwrite_forbidden`）。
+- **固定暂存目录**：暂存目录固定为 `<configDir>/danger-plugin-staging/`（按需创建），暂存文件路径永远为 `<staging>/<upload_id>.dll`（客户端绝不传入文件路径）。该目录已注册至 `AuditFileGuard` 对全部非 `root` 路径受保护（`403 forbidden`）；`sldataapi factory-reset` 会清空暂存目录，但绝不触碰 LabAPI / EXILED 目录中已安装的插件。
 
-*English*: Added in a later section. The `danger_plugins_enabled` sub-switch gate (`404 danger_plugins_disabled`) is already active; when enabled, unimplemented paths under `/control/danger/plugins/*` currently return `404 not_found` after the gate.
+*English*: Any valid .NET assembly DLL may be installed by `root` (no signature requirement; `strong_name` is informational only and never blocks). Installing plugins is `root`'s sole responsibility. Every install records an explicit danger-audit entry including `sha256`. Installed DLLs take effect only after a server restart, and the server **never** restarts automatically. Self-overwrite (`SLDataAPI` / `SLDataAPI.dll`) is always forbidden (`403 plugin_self_overwrite_forbidden`). Staged files always live at `<configDir>/danger-plugin-staging/<upload_id>.dll` (directory created on demand; client never supplies a path), protected from non-root endpoints via `AuditFileGuard`, and wiped by `factory-reset` without touching installed LabAPI/EXILED plugins.
+
+### 3.2 相关配置 / Configuration
+
+| 配置键 (`config.yml`) | 默认值 | 说明 / Description |
+|---|---|---|
+| `danger_zone_enabled` | `false` | 危险区总开关 / Master danger-zone switch |
+| `danger_plugins_enabled` | `false` | 危险区插件管理子开关（关闭返回 `404 danger_plugins_disabled`）/ Plugins sub-switch |
+| `danger_plugin_max_bytes` | `16777216` | 单个插件 DLL 上传总字节数上限（16 MiB；`≤0` 取默认，钳制 `65536..67108864`；超限 `413 plugin_too_large`）/ Max total plugin DLL upload size (clamped 64 KiB..64 MiB) |
+| `danger_max_chunk_bytes` | `4194304` | 单块解码字节上限（4 MiB；超限 `413 danger_chunk_too_large`）/ Single chunk cap |
+| `danger_max_body_bytes` | `16777216` | HTTP 请求体大小上限（适用于 `plugins/upload_chunk` 与 `files/write*`；超限 `413 payload_too_large`；WS `call` 通道仍为 `256 KiB`，建议单块 `≤ ~180 KiB`）/ HTTP body cap for `upload_chunk` |
+| `danger_upload_part_max_age_hours` | `24` | 遗弃 `.sldpart` 与过期暂存 `.dll` 的自动清理保留小时数（`≤0` 取 `24`，钳制 `1..8760`）/ Max age in hours for auto-cleaning abandoned `.sldpart` and completed staged `.dll` files |
+
+### 3.3 `POST /control/danger/plugins/upload_chunk`
+
+支持 HTTP POST 与 `/ws/control` `call` 信封。复用 `DangerFileService.WriteChunkUpload`，目标路径固定为 `<configDir>/danger-plugin-staging/<upload_id>.dll`（`overwrite: true`）。
+
+**请求体 / Request body**
+
+```json
+{
+  "upload_id": "plugin_upload_001",
+  "offset": 0,
+  "data_base64": "TVqQAAMAAAAEAAAA...",
+  "final": false,
+  "sha256": "optional-until-final-true-64-hex"
+}
+```
+
+- `upload_id`：必须匹配 `[A-Za-z0-9_-]{8,64}`（否则 `400 bad_request`）。
+- `offset`：非负整数，必须严格等于当前 `.sldpart` 字节数，否则 `409 danger_upload_offset_mismatch`（`data: { code, expected_offset, received_bytes }`）。
+- `final`：可选布尔（默认 `false`）；为 `true` 时必须提供 64 位十六进制 `sha256`（不一致 → `422 danger_upload_checksum_mismatch` 并删除 part）。
+- 总大小上限：若 `offset + decoded.Length > danger_plugin_max_bytes`，返回 `413 plugin_too_large`（`data: { "code": "plugin_too_large", "limit_bytes": 16777216 }`），**保留已有 `.sldpart`** 以便客户端调用 `upload_abort` 清理。
+
+**响应 `data` / Response `data`**（与 `files/write_chunk` 上传模式一致）
+
+- 非最终块：`{ "path", "upload_id", "offset", "written", "next_offset", "received_bytes", "completed": false }`
+- 最终块（`final: true`）：`{ "path", "upload_id", "size", "total_bytes", "sha256", "completed": true }`
+
+### 3.4 `POST /control/danger/plugins/upload_status` 与 `upload_abort`
+
+- **`POST /control/danger/plugins/upload_status`**
+  - 请求体：`{ "upload_id": "plugin_upload_001" }`
+  - 响应 `data`：`{ "path": "<staging>/<upload_id>.dll", "upload_id": "...", "exists": false, "received_bytes": 0, "staged": true }`（`exists` / `received_bytes` 反映进行中的 `.sldpart`，`staged` 表示已完成的暂存 `.dll` 是否存在）。
+- **`POST /control/danger/plugins/upload_abort`**
+  - 请求体：`{ "upload_id": "plugin_upload_001" }`
+  - 响应 `data`：`{ "path": "<staging>/<upload_id>.dll", "upload_id": "...", "deleted": true }`（同时删除进行中的 `.sldpart` 与已完成的暂存 `.dll`，并从上传索引移除）。
+
+### 3.5 `POST /control/danger/plugins/inspect`
+
+干跑检查暂存 DLL（仅用 `AssemblyName.GetAssemblyName`、字节启发式扫描与 `StrongNameVerifier` 磁盘验签，**绝不加载或执行 DLL**）。
+
+**请求体 / Request body**
+
+```json
+{
+  "upload_id": "plugin_upload_001",
+  "target": "labapi"
+}
+```
+
+- `target`：可选，`"labapi"` 或 `"exiled"`，用于覆盖自动框架识别（非法值返回 `400 invalid_argument`）。
+
+**框架启发式与目标规则 / Framework Heuristic & Target Rules**
+
+- **字节扫描（ASCII 区分大小写）**：文件字节包含 `"Exiled.API"` → `framework: "exiled"`；否则包含 `"LabApi"` → `framework: "labapi"`；否则 `framework: "unknown"`。
+- **目标框架 `target`**：若请求指定 `target` 则采用覆盖值；否则若 `framework` 为 `labapi` / `exiled` 则沿用之；否则为 `null`（阻断项 `plugin_framework_unknown`）。
+- **目标目录 `target_dir`**：`labapi` = `Plugin.Instance.FilePath` 所在目录（与 `SLDataAPI.dll` 同目录；不存在则阻断 `plugin_target_unavailable`）；`exiled` = 反射读取 `Exiled.API.Features.Paths.Plugins`（未加载 EXILED 时 `exiled_installed: false`，阻断 `exiled_not_installed`）。
+- **目标文件名 `file_name`**：校验程序集名仅含 `[A-Za-z0-9._-]`（禁首尾 `.`、禁 `..`、最长 128 字符），生成 `<assembly_name>.dll`；不合法时 `file_name: null` 并加入阻断项 `plugin_invalid_name`。
+- **强名称字段 `strong_name`**：无公钥令牌 → `"unsigned"`；有公钥令牌 → 调用 `StrongNameVerifier.VerifyFile` 得到 `"verified"` | `"invalid"` | `"unavailable"`。**仅作信息展示，永不产生阻断项**。
+
+**响应 `data` / Response `data`**
+
+```json
+{
+  "upload_id": "plugin_upload_001",
+  "file_name": "ExamplePlugin.dll",
+  "size_bytes": 49152,
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "assembly_name": "ExamplePlugin",
+  "version": "1.2.0.0",
+  "public_key_token": null,
+  "strong_name": "unsigned",
+  "framework": "labapi",
+  "target": "labapi",
+  "target_dir": "C:\\...\\LabAPI\\plugins\\7777",
+  "target_path": "C:\\...\\LabAPI\\plugins\\7777\\ExamplePlugin.dll",
+  "exists": false,
+  "overwrite_required": false,
+  "existing_sha256": null,
+  "exiled_installed": false,
+  "self_overwrite": false,
+  "installable": true,
+  "blockers": [],
+  "restart_needed": true
+}
+```
+
+### 3.6 `POST /control/danger/plugins/install`
+
+**请求体 / Request body**
+
+```json
+{
+  "upload_id": "plugin_upload_001",
+  "target": "labapi",
+  "overwrite": false,
+  "expected_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "restart": false,
+  "confirm": "RESTART"
+}
+```
+
+**执行顺序 / Validation & Install Order**
+
+1. 重新执行 `inspect`（未暂存 → `404 plugin_not_staged`；非法程序集 → `422 plugin_invalid_assembly`）；若存在任何阻断项则中止并返回对应状态码与 `data: { "code": "...", "inspect": { ... } }`：
+   - `plugin_self_overwrite_forbidden` → `403`
+   - `exiled_not_installed` → `409`
+   - `plugin_framework_unknown` / `plugin_invalid_name` → `422`
+   - `plugin_target_unavailable` → `503`
+2. 若提供了 `expected_sha256` 且与暂存 DLL 的 `sha256` 不一致 → `409 plugin_sha256_mismatch`（`data: { code, expected, actual }`）。
+3. 若目标文件已存在且 `overwrite != true` → `409 conflict`（`data: { "code": "conflict", "inspect": { ... } }`）。
+4. 若 `restart == true` 但 `confirm` 未与 `"RESTART"` 逐字符精确匹配 → `400 restart_confirmation_required`，**不安装任何文件**（暂存文件保持原样）。
+5. 将暂存 DLL 复制至 `<target_path>.sldtmp`，再用 `File.Replace`（已存在时）或 `File.Move`（新建时）原子落位，成功后删除暂存 DLL。
+6. 写入显式危险区审计行 `endpoint: "plugin_install"`（详见 3.8 节）；若已确认重启，先向 `/ws/control` 广播 `server.restart_scheduled`、打 Warn 日志、写入显式审计行 `endpoint: "plugin_restart"`，再调度主线程约 5 秒后调用 `Server.Restart()`，确保 HTTP/WS 响应先送达客户端。
+
+**响应 `data` / Response `data`**
+
+```json
+{
+  "installed": true,
+  "name": "ExamplePlugin",
+  "version": "1.2.0.0",
+  "framework": "labapi",
+  "target": "labapi",
+  "target_path": "C:\\...\\LabAPI\\plugins\\7777\\ExamplePlugin.dll",
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "size_bytes": 49152,
+  "replaced": false,
+  "replaced_sha256": null,
+  "restart_needed": true,
+  "restart_scheduled": false,
+  "restart_in_seconds": null,
+  "note": "插件 DLL 已写入目标目录，重启游戏服务器后生效（服务器不会自动重启，可手动重启或调用 /control/danger/plugins/restart）"
+}
+```
+
+### 3.7 `POST /control/danger/plugins/restart` 与 WS 事件 `server.restart_scheduled`
+
+用于安装完成后由管理端稍后手动触发重启。
+
+- **请求体**：`{ "confirm": "RESTART" }`（必须逐字符精确等于 `"RESTART"`，否则 `400 restart_confirmation_required`）。
+- **响应 `data`**：`{ "restart_scheduled": true, "restart_in_seconds": 5 }`。
+- **WS 事件 `server.restart_scheduled`**（在调度 `Server.Restart()` 前广播给全部已鉴权 `/ws/control` 会话，不依赖 `subscribe_events`）：
+
+```json
+{
+  "type": "event",
+  "event": "server.restart_scheduled",
+  "utc": "2026-12-05T09:30:00.0000000Z",
+  "data": {
+    "reason": "plugin_install",
+    "in_seconds": 5,
+    "by_key_id": "root"
+  },
+  "lang": "zh-CN"
+}
+```
+
+- `reason`：随安装触发为 `"plugin_install"`，独立调用 `/control/danger/plugins/restart` 为 `"manual"`。
+
+### 3.8 显式审计与过期暂存清理 / Explicit Audit & Staged Cleanup
+
+- **常规危险区审计行**：每次调用 `/control/danger/plugins/*` 均记录一行通用 `danger-audit.log` 条目（`upload_chunk` 的 `data_base64` 折叠为 `<base64 N chars>`）。
+- **显式 `plugin_install` 审计行**：每次安装成功后额外写入 `endpoint: "plugin_install"`，其 `body` 为紧凑 JSON（不含任何文件字节）：
+  `{"name","version","framework","target_path","sha256","size_bytes","overwrite","replaced","replaced_sha256","restart_requested","upload_id"}`。
+- **显式 `plugin_restart` 审计行**：每次经 `install`（`restart: true`）或 `restart` 端点成功排程重启时额外写入 `endpoint: "plugin_restart"`，`body` 为 `{"reason","in_seconds","by_key_id",...}`。
+- **过期暂存自动清理**：当 `danger_zone_enabled && (danger_files_enabled || danger_plugins_enabled)` 时，`DangerUploadCleanupService` 在启动与每小时清扫期间，除清扫索引 `.sldpart` 外，还会对 `<configDir>/danger-plugin-staging/` 做**有界非递归**清扫——仅删除直接位于该目录下的过期 `*.dll` 与 `*.sldpart`（超过 `danger_upload_part_max_age_hours`），每删除一个文件写入一条 `key_id: "system"`、`endpoint: "system:upload_part_cleanup"` 的审计记录。
+
+### 3.9 插件端点错误码汇总 / Plugin Error Codes
+
+| HTTP 状态 | `code` | 含义 / Meaning |
+|---|---|---|
+| `400` | `bad_request` / `invalid_argument` | JSON 非法、`upload_id`/`offset`/`target`/`overwrite`/`restart` 非法、`final=true` 缺 `sha256` |
+| `400` | `restart_confirmation_required` | 请求重启时 `confirm` 不等于精确大写 `"RESTART"`（`install` 不会写入任何文件） |
+| `403` | `plugin_self_overwrite_forbidden` | 程序集名等于 `SLDataAPI`、目标文件名等于 `SLDataAPI.dll` 或指向插件自身路径（`data.inspect`） |
+| `404` | `danger_plugins_disabled` | `danger_plugins_enabled: false` |
+| `404` | `plugin_not_staged` | 找不到对应的已完成暂存 `.dll`（`upload_id` 未完成或不存在） |
+| `409` | `danger_upload_offset_mismatch` | `upload_chunk` 偏移不等于当前 `.sldpart` 长度（`data.expected_offset`） |
+| `409` | `exiled_not_installed` | 目标为 `exiled` 但服务器未加载 EXILED（`data.inspect`） |
+| `409` | `plugin_sha256_mismatch` | 暂存 DLL 的 `sha256` 与 `expected_sha256` 不一致（`data.expected` / `data.actual`） |
+| `409` | `conflict` | 目标 DLL 已存在且 `overwrite != true`（`data.inspect`） |
+| `413` | `danger_chunk_too_large` | 单块超过 `danger_max_chunk_bytes`（`data.limit_bytes`） |
+| `413` | `plugin_too_large` | `offset + decoded.Length` 超过 `danger_plugin_max_bytes`（`data.limit_bytes`，保留 part 供 `upload_abort`） |
+| `413` | `payload_too_large` | HTTP 请求体超过 `danger_max_body_bytes`（`upload_chunk`）或 `64 KiB`（其他端点） |
+| `422` | `danger_upload_checksum_mismatch` | `upload_chunk` 最终块整文件 `sha256` 校验失败（part 已丢弃） |
+| `422` | `plugin_invalid_assembly` | `AssemblyName.GetAssemblyName` 失败，非合法 .NET 程序集 |
+| `422` | `plugin_framework_unknown` | 无法自动识别框架且未显式传入 `target`（`data.inspect`） |
+| `422` | `plugin_invalid_name` | 程序集名称不满足 `[A-Za-z0-9._-]` 安全规则（`data.inspect`） |
+| `503` | `plugin_target_unavailable` | 目标插件目录（如 LabAPI 插件目录）不可用（`data.inspect`） |
 
 ---
 

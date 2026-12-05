@@ -352,6 +352,12 @@ public class Config
     public long DangerRecordingChunkBytes { get; set; } = 4194304L;
 
     /// <summary>
+    /// 危险区插件分块上传（<c>/control/danger/plugins/upload_chunk</c>）允许的单个插件 DLL 最大总字节数，
+    /// 默认 16777216（16 MiB；≤0 取默认值，钳制范围 65536..67108864）。超出返回 413 <c>plugin_too_large</c>。
+    /// </summary>
+    public long DangerPluginMaxBytes { get; set; } = 16777216L;
+
+    /// <summary>
     /// 危险区可续传分块上传遗弃的 <c>.sldpart</c> 临时文件最大保留小时数（按最后写入时间判定），
     /// 默认 24（≤0 取默认值，钳制范围 1..8760）。仅追踪并清理本插件在 <c>danger-upload-index.json</c> 中登记的 part 文件。
     /// </summary>

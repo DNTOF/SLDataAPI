@@ -155,7 +155,8 @@ public sealed class DangerAuditStore
 
         bool isDangerFileWrite =
             string.Equals(ep, "/control/danger/files/write", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(ep, "/control/danger/files/write_chunk", StringComparison.OrdinalIgnoreCase);
+            string.Equals(ep, "/control/danger/files/write_chunk", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ep, "/control/danger/plugins/upload_chunk", StringComparison.OrdinalIgnoreCase);
 
         try
         {

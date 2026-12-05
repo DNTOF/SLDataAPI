@@ -24,6 +24,7 @@ public sealed class DangerLimitsTests : IDisposable
         Assert.Equal(4_194_304L, cfg.DangerMaxChunkBytes);
         Assert.Equal(16_777_216L, cfg.DangerMaxBodyBytes);
         Assert.Equal(4_194_304L, cfg.DangerRecordingChunkBytes);
+        Assert.Equal(16_777_216L, cfg.DangerPluginMaxBytes);
         Assert.False(cfg.DangerRecordingsEnabled);
         Assert.False(cfg.DangerPluginsEnabled);
         Assert.False(cfg.DangerReplaysEnabled);
@@ -82,6 +83,19 @@ public sealed class DangerLimitsTests : IDisposable
         Assert.Equal(expected, DangerLimits.ClampRecordingChunkBytes(configured));
     }
 
+    [Theory]
+    [InlineData(0, 16_777_216)]
+    [InlineData(-1, 16_777_216)]
+    [InlineData(1024, 65_536)]
+    [InlineData(65_536, 65_536)]
+    [InlineData(8_388_608, 8_388_608)]
+    [InlineData(67_108_864, 67_108_864)]
+    [InlineData(200_000_000, 67_108_864)]
+    public void ClampPluginMaxBytes_RespectsDefaultsAndBounds(long configured, int expected)
+    {
+        Assert.Equal(expected, DangerLimits.ClampPluginMaxBytes(configured));
+    }
+
     [Fact]
     public void DefaultReadChunkLength_IsMinOfChunkCapAndOneMiB()
     {
@@ -133,10 +147,15 @@ public sealed class DangerLimitsTests : IDisposable
         Assert.True(DangerLimits.IsLargeBodyDangerPath("/control/danger/files/write"));
         Assert.True(DangerLimits.IsLargeBodyDangerPath("/control/danger/files/write_chunk"));
         Assert.True(DangerLimits.IsLargeBodyDangerPath("/CONTROL/DANGER/FILES/WRITE"));
+        Assert.True(DangerLimits.IsLargeBodyDangerPath("/control/danger/plugins/upload_chunk"));
+        Assert.True(DangerLimits.IsLargeBodyDangerPath("/CONTROL/DANGER/PLUGINS/UPLOAD_CHUNK"));
 
         Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/files/read"));
         Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/files/read_chunk"));
         Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/files/list"));
+        Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/plugins/inspect"));
+        Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/plugins/install"));
+        Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/plugins/restart"));
         Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/terminal/exec"));
         Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/danger/audit/query"));
         Assert.False(DangerLimits.IsLargeBodyDangerPath("/control/files/write"));

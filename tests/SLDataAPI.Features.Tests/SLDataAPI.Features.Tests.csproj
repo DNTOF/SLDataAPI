@@ -48,5 +48,8 @@
     <Compile Include="..\..\Voice\PreviewMixWriter.cs" Link="PreviewMixWriter.cs" />
     <Compile Include="..\..\Voice\RecordingCatalog.cs" Link="RecordingCatalog.cs" />
     <Compile Include="..\..\Services\HttpRange.cs" Link="HttpRange.cs" />
+    <Compile Include="..\..\Services\UpdateCheckLogic.cs" Link="UpdateCheckLogic.cs" />
+    <Compile Include="..\..\Services\StrongNameVerifier.cs" Link="StrongNameVerifier.cs" />
+    <Compile Include="..\..\Services\PluginInspector.cs" Link="PluginInspector.cs" />
   </ItemGroup>
 </Project>

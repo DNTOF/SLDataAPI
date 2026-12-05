@@ -263,4 +263,60 @@ public class FactoryResetPlanTests : IDisposable
         Assert.True(File.Exists(replayFile));
         Assert.True(File.Exists(customRecording));
     }
+
+    [Fact]
+    public void ScanAndExecute_WipesDangerPluginStagingDir_NeverTouchesInstalledLabApiOrExiledPlugins()
+    {
+        string cfgDir = Path.Combine(_tempRoot, "configs", "7777", "SLDataAPI");
+        string stagingDir = PluginInspector.ResolveStagingDir(cfgDir);
+        string voiceDir = Path.Combine(_tempRoot, "SLDataAPI", "VoiceRecords");
+        string labApiPluginsDir = Path.Combine(_tempRoot, "LabAPI", "plugins", "7777");
+        string exiledPluginsDir = Path.Combine(_tempRoot, "EXILED", "Plugins");
+
+        Directory.CreateDirectory(cfgDir);
+        Directory.CreateDirectory(stagingDir);
+        Directory.CreateDirectory(voiceDir);
+        Directory.CreateDirectory(labApiPluginsDir);
+        Directory.CreateDirectory(exiledPluginsDir);
+
+        string stagedDll = Path.Combine(stagingDir, "upload_0001.dll");
+        string stagedPart = Path.Combine(stagingDir, "upload_0002.dll.upload_0002.sldpart");
+        string dangerAudit = Path.Combine(cfgDir, "danger-audit.log");
+        string installedLabPlugin = Path.Combine(labApiPluginsDir, "InstalledLab.dll");
+        string installedExiledPlugin = Path.Combine(exiledPluginsDir, "InstalledExiled.dll");
+        string voiceZip = Path.Combine(voiceDir, "voice_round_1_20261205_120000.zip");
+
+        File.WriteAllBytes(stagedDll, new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(stagedPart, new byte[] { 4, 5, 6 });
+        File.WriteAllText(dangerAudit, "{\"endpoint\":\"plugin_install\"}\n");
+        File.WriteAllBytes(installedLabPlugin, new byte[] { 7, 8, 9 });
+        File.WriteAllBytes(installedExiledPlugin, new byte[] { 10, 11, 12 });
+        File.WriteAllBytes(voiceZip, new byte[] { 13, 14, 15 });
+
+        // Simulate FactoryResetCommand: only user data dirs (VoiceRecords) are passed as protectedUserDataDirectories,
+        // NOT danger-plugin-staging even though AuditFileGuard protects it from non-root paths.
+        var plan = FactoryResetPlan.ScanDirectories(
+            directories: new[] { cfgDir },
+            protectedAuditPaths: new[] { dangerAudit },
+            pluginConfigPath: Path.Combine(cfgDir, "config.yml"),
+            protectedUserDataDirectories: new[] { voiceDir });
+
+        Assert.Contains(Path.GetFullPath(stagedDll), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(stagedPart), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(stagingDir), plan.DeleteDirectories);
+        Assert.DoesNotContain(Path.GetFullPath(dangerAudit), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(installedLabPlugin), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(installedExiledPlugin), plan.DeleteFiles);
+
+        Assert.True(FactoryResetPlan.ExecutePlan(plan, out _, out var failed));
+        Assert.Empty(failed);
+
+        Assert.False(File.Exists(stagedDll));
+        Assert.False(File.Exists(stagedPart));
+        Assert.False(Directory.Exists(stagingDir));
+        Assert.True(File.Exists(dangerAudit));
+        Assert.True(File.Exists(installedLabPlugin));
+        Assert.True(File.Exists(installedExiledPlugin));
+        Assert.True(File.Exists(voiceZip));
+    }
 }

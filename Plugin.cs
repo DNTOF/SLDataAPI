@@ -132,7 +132,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 危险区独立审计日志（JSON Lines，默认 <configDir>/danger-audit.log）
         DangerAuditService.Init(Config, reportConfigDir);
 
-        // 危险区可续传分块上传遗弃 .sldpart 索引与自动清理（仅在 danger_zone_enabled && danger_files_enabled 时启用）
+        // 危险区可续传分块上传遗弃 .sldpart 索引与插件暂存目录自动清理（danger_zone_enabled && (danger_files_enabled || danger_plugins_enabled)）
         DangerUploadCleanupService.Init(Config, reportConfigDir);
 
         // 语音录音取证配置：先于文件守卫注册与 HTTP 启动，保证录音目录自首包起即受非 root 守卫保护
@@ -143,7 +143,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             Config.VoicePreviewEnabled,
             Config.VoicePreviewMaxMinutes);
 
-        // 注册全部审计文件路径及受保护录音目录至文件守卫（尊重自定义路径）
+        // 注册全部审计文件路径及受保护目录（录音目录 + 危险区插件暂存目录）至文件守卫（尊重自定义路径；不主动创建目录）
         AuditFileGuard.ClearRegisteredPaths();
         AuditFileGuard.RegisterProtectedPaths(new[]
         {
@@ -152,6 +152,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             DangerAuditService.FilePath,
         });
         AuditFileGuard.RegisterProtectedDirectory(VoiceRecorder.EffectiveDir);
+        AuditFileGuard.RegisterProtectedDirectory(PluginInspector.ResolveStagingDir(reportConfigDir));
 
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
         if (dataPlaneOk || Config.ControlEnabled)

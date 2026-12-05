@@ -28,9 +28,19 @@
 
 ---
 
-## 2. 语音录音只读与流式预览 / Voice Recordings (`/control/danger/recordings/*`)
+## 2. 语音录音、按玩家分轨与服务端实时混音 / Voice Recordings (`/control/danger/recordings/*`)
 
-### 2.1 相关配置 / Configuration
+### 2.1 存储布局与相关配置 / Storage Layout & Configuration
+
+自 **2.6.4** 起，录音存储布局改为**按玩家分轨 + 服务端按需混音**，移除了旧版按频道分轨 WAV（`<base>.<Channel>.wav`）与预生成 16 kHz 墙钟预览文件（`<base>.preview.wav` / `.preview.pcm`）及相关配置（`voice_preview_enabled` / `voice_preview_max_minutes`）：
+
+- **玩家原始语音轨**：`<base>.player_<track_id>.wav`（48 kHz / 16-bit / 单声道 PCM WAV，44 字节头于定稿时回填）。每位说话人独立一条音轨，仅包含该说话人按到达顺序连续拼接的原始解码采样（无静默填充、无降采样、无增益），跨频道说话共用同一条音轨，频道信息记录在分段中。
+  - `track_id` 规则：`PlayerId > 0` 时为 `p<PlayerId>`，否则为 `n<netId>`，严格匹配 `^(p[0-9]{1,9}|n[0-9]{1,10})$`。
+- **索引与时间轴 sidecar**：`<base>.speakers.json`（v2，UTF-8 无 BOM），包含音频参数、各音轨摘要与 `sha256`、去重状态快照、说话人分段与墙钟放置锚点 `parts`，以及参与者汇总。
+- **文本时间轴**：`<base>.timeline.log`（TSV），`说话开始` 行新增音轨文件名列，`文件采样号` 指向该说话人音轨 WAV 内的采样偏移。
+- **定稿归档与散件策略**：后台定稿依次回填各音轨 WAV 头、计算各音轨 `sha256`、写出 `<base>.speakers.json` 与 `<base>.timeline.log`，经 `<base>.zip.sldtmp` 打包后原子改名为 `<base>.zip`（zip 内含全部玩家音轨 WAV、`timeline.log` 与 `speakers.json`）。打包完成后仅删除散件 `timeline.log`，**散件玩家音轨 WAV 与 `speakers.json` 保留在 zip 同目录**以支持随机读取与实时混音；WebDAV 回调仍只上传 `.zip`。
+- **保留策略**：`voice_record_max_rounds` 按局基础名分组，一并清理整局的全部文件（`.zip`、`.zip.sldtmp`、`.player_<track_id>.wav`、`.speakers.json`、`.timeline.log` 以及遗留旧版频道 WAV）。
+- **旧版 2.6.3 归档兼容**：目录中历史遗留的 2.6.3 频道分轨 `.zip` 仍可在 `list` 中列出（`layout: "legacy_channels"`、`mix_available: false`、`tracks: []`），且 `.zip` 可经 `read_chunk` / `stream` 正常下载；对其调用 `timeline` 返回 `404 recording_speakers_missing`，调用 `mix` 返回 `409 recording_mix_unavailable`，调用 `track` 返回 `404 recording_track_not_found`。
 
 | 配置键 (`config.yml`) | 默认值 | 说明 / Description |
 |---|---|---|
@@ -38,19 +48,127 @@
 | `danger_recordings_enabled` | `false` | 危险区录音子开关 / Recordings sub-switch |
 | `danger_recording_chunk_bytes` | `4194304` | `recordings/read_chunk` 单块最大原始字节数（4 MiB；`≤0` 取默认，钳制 `65536..16777216`）。不受 `danger_max_whole_file_bytes` 整文件上限约束 / Max chunk bytes for `recordings/read_chunk` (clamped 64 KiB..16 MiB; no whole-file cap applies) |
 | `voice_enabled` / `voice_record_enabled` | `false` / `false` | 需两者同时开启才会产生新录音；只读 API 仍可读取历史已定稿录音 / Both required to record new rounds; read API can still serve existing finalized rounds |
+| `voice_record_max_rounds` | `10` | 最多保留局数（`≤0` 不清理），按局基础名整组清理 / Max rounds kept (`<=0` disables cleanup), grouped by round base name |
 | `voice_record_dir` | `""` | 录音目录；空 = `%AppData%/SCP Secret Laboratory/SLDataAPI/VoiceRecords` |
-| `voice_preview_enabled` | `true` | 是否产出 `<base>.preview.wav`（16 kHz / 16-bit / 单声道墙钟预览混音） |
-| `voice_preview_max_minutes` | `90` | 单局预览最大时长（分钟，钳制 `1..600`） |
 
-### 2.2 录音 ID、目录边界与定稿语义 / ID Rules, Containment & Finalization
+*English*: Recordings now store one speech-only 48 kHz / 16-bit / mono PCM WAV per speaker (`<base>.player_<track_id>.wav`, where `track_id` matches `^(p[0-9]{1,9}|n[0-9]{1,10})$`), alongside `<base>.speakers.json` (v2, UTF-8 no BOM) and `<base>.zip` (built via `<base>.zip.sldtmp` atomic rename, containing all player tracks, `timeline.log`, and `speakers.json`). Loose player tracks and `speakers.json` stay next to the zip for random-access streaming and on-the-fly mixing, while loose `timeline.log` is removed after zipping. Legacy 2.6.3 channel-split zips remain listable and downloadable with `layout: "legacy_channels"` and `mix_available: false`. Per-channel WAVs and pre-generated preview (`voice_preview_enabled` / `voice_preview_max_minutes`) have been removed.
+
+### 2.2 录音 ID、音轨 ID、目录边界与定稿语义 / ID Rules, Containment & Finalization
 
 - **录音 ID 格式**：必须严格匹配 `^voice_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$`，不接受任何其他字符、前后空白、扩展名或路径分隔符；非法值一律返回 `400` `invalid_recording_id`。
-- **目录限制**：客户端永远不能传入文件路径；服务端仅通过 `Path.Combine(recordDir, RecordingFiles.XxxFileName(id))` 拼接目标文件名，并做规范化完整路径前缀边界校验，确保绝对无法逃出录音目录。
-- **定稿状态**：仅当 `<id>.zip` 存在时 `finalized` 为 `true`。正在录制或打包中的当前回合（来自 `VoiceRecorder.CurrentRoundBase`）以及目录内仅有散件而无 `.zip` 的回合在 `list` 中以 `finalized: false`、`sha256: null`、`preview_available: false`、`preview: null`、`files: []` 列出；对其调用 `timeline`、`read_chunk` 或 `stream` 一律返回 `409` `recording_not_finalized`。
+- **音轨 ID 格式**：`track_id` 必须严格匹配 `^(p[0-9]{1,9}|n[0-9]{1,10})$`；缺失或格式非法返回 `400` `invalid_argument`，合法但不存在于该局则返回 `404` `recording_track_not_found`。
+- **目录限制**：客户端永远不能传入文件路径；服务端仅按固定模板在配置的录音目录内拼接文件名，并做完整规范化路径前缀边界校验，确保绝对无法越出录音目录。
+- **定稿状态**：仅当 `<id>.zip` 存在时 `finalized` 为 `true`。正在录制或打包中（含 `.zip.sldtmp`）的回合及目录内仅有散件而无 `.zip` 的回合在 `list` 中以 `finalized: false`、`layout: null`、`sha256: null`、`mix_available: false`、`tracks: []`、`files: { "zip": null, "speakers": null }` 列出；对其调用 `timeline`、`read_chunk` 或 `stream` 一律返回 `409` `recording_not_finalized`。
 
-*English*: Recording IDs must match `^voice_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$` verbatim (otherwise `400 invalid_recording_id`). Client paths are never accepted; files are resolved strictly under the configured recording directory with full-path prefix verification. A round is `finalized: true` iff `<id>.zip` exists; active or loose-file rounds appear in `list` with `finalized: false`, `sha256: null`, and `preview_available: false`, and return `409 recording_not_finalized` on `timeline`, `read_chunk`, and `stream`.
+### 2.3 `<base>.speakers.json` v2 模式与放置规则 / `speakers.json` v2 Schema & Placement Rule
 
-### 2.3 `POST /control/danger/recordings/list`
+```json
+{
+  "version": 2,
+  "layout": "player_tracks",
+  "round_number": 3,
+  "started_at": "2026-12-05T09:00:00.0000000Z",
+  "timebase": "round_wall_ms",
+  "duration_ms": 185420,
+  "audio": {
+    "sample_rate": 48000,
+    "channels": 1,
+    "bits_per_sample": 16,
+    "format": "wav_pcm_s16le",
+    "data_offset": 44
+  },
+  "tracks": [
+    {
+      "track_id": "p7",
+      "player_id": 7,
+      "userid": "76561198000000007-steam",
+      "nickname": "Alice",
+      "file": "voice_round_3_20261205_170000.player_p7.wav",
+      "samples": 595200,
+      "duration_ms": 12400,
+      "size_bytes": 1190444,
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ],
+  "snapshots": {
+    "s1": {
+      "player_id": 7,
+      "userid": "76561198000000007-steam",
+      "nickname": "Alice",
+      "role_code": "Scientist",
+      "role": "科学家",
+      "team_code": "FoundationForces",
+      "team": "基金会",
+      "zone_code": "LightContainment",
+      "zone": "轻收容区",
+      "room_code": "LczClassDSpawn",
+      "room": "LczClassDSpawn",
+      "health": 100.0,
+      "items": [
+        { "item_code": "KeycardScientist", "item": "科学家门禁卡", "serial": 101 }
+      ]
+    }
+  },
+  "segments": [
+    {
+      "start_ms": 1000,
+      "end_ms": 3500,
+      "player_id": 7,
+      "nickname": "Alice",
+      "userid": "76561198000000007-steam",
+      "track_id": "p7",
+      "channel_code": "Proximity",
+      "snapshot_id": "s1",
+      "sample_offset": 0,
+      "sample_count": 120000,
+      "byte_offset": 44,
+      "byte_length": 240000,
+      "parts": [
+        { "start_ms": 1000, "sample_offset": 0, "sample_count": 120000 }
+      ]
+    }
+  ],
+  "participants": [
+    {
+      "player_id": 7,
+      "userid": "76561198000000007-steam",
+      "nickname": "Alice",
+      "track_id": "p7",
+      "segments": 4,
+      "speaking_ms": 12400
+    }
+  ]
+}
+```
+
+- **时间基准与 `started_at`**：`timebase: "round_wall_ms"`（回合内单调墙钟毫秒），`started_at` 为 ISO-8601 UTC 字符串（`Z` 结尾）。
+- **分段规则（`segments`）**：同一说话人静默间隔超过 `800 ms`、频道切换或状态快照变化（每 `1000 ms` 最多在主线程惰性重评一次，等价快照复用 `s1` / `s2`…）时开启新段；允许不同说话人重叠；按 `start_ms` 升序、再按 `player_id` 升序排列。
+- **段内文件偏移与音频推导时长**：段内样本在所属玩家音轨 WAV 文件内严格连续：`byte_offset = 44 + sample_offset * 2`，`byte_length = sample_count * 2`。单 part 段的 `end_ms = start_ms + round(sample_count * 1000 / 48000)`（由音频采样数推导，不受包到达网络抖动影响）；多 part 段覆盖全部 part 的音频终点。
+- **墙钟对齐放置锚点（`parts`）**：
+  - 首 part 位于段起点；
+  - 当该说话人的回放游标落后回合墙钟 **超过 `100 ms`**（短暂停顿或丢包）或超前墙钟 **超过 `1000 ms`**（网络突发积压）时，重新锚定至当前回合墙钟并开启新 part；常规网络抖动维持在同一 part 内平滑拼接；
+  - 各 part 在音轨文件内严格连续且完全覆盖该段（`sum(part.sample_count) == segment.sample_count`）；
+  - **混音放置规则**：第 `k` 个 part 的样本 `sample_offset + i` 放置在回合全局采样 `round(part.start_ms * 48) + i`。
+
+### 2.4 服务端实时确定性混音与字节/时间映射 / Deterministic On-the-Fly Mix & Byte/Time Mapping
+
+- **确定性 WAV 输出**：48 kHz / 16-bit / 单声道 PCM WAV，覆盖整个回合墙钟时长：
+  - `total_samples = round(duration_ms * 48)`
+  - `total_bytes = 44 + total_samples * 2`
+  - 给定 `(recording, selected tracks)`，每个字节均严格确定；任意拆分的子窗口或奇数偏移 Range 拼接结果与整轨完全一致。
+- **字节 ↔ 时间映射**（对于任意 `b >= 44`）：
+  - 回合采样号 `sample = (b - 44) / 2`
+  - 回合时间毫秒 `t_ms = (b - 44) / 96`（`48000 * 2 / 1000 = 96` 字节/毫秒）
+  - 反向定位字节偏移 `b = 44 + round(t_ms * 48) * 2`
+- **独奏 / 静音筛选（`include` / `exclude`）**：
+  - 先应用 `include`（`track_id` 或正整数 `player_id` 列表；为空或省略表示选中全部音轨），再应用 `exclude`（同格式）；
+  - 未知 ID 会被忽略，并在 `read_chunk`（`file: "mix"`）和带过滤参数的 `timeline` 响应中经 `unknown_ids` 返回；`stream` 端点静默忽略未知 ID；
+  - 筛选结果为空集时返回等长合法静音 WAV。
+- **无状态混音与有界内存**：仅针对请求的采样窗口，从命中的玩家音轨文件按 `FileShare.Read` `seek` 读取所需区间，在 `int32` 中逐样本叠加，再经无状态逐样本软削波（`|x| <= 24576` 严格线性，其上采用平滑 tanh 膝盖渐近趋近 `±32767`，永不整数回绕且与窗口边界无关）。`read_chunk` 与 `stream` 均按 64 KiB 子窗口流式混音，绝不在内存或磁盘物化整局混音；解析后的 `speakers.json` 索引按录音 ID 与 `(length, mtime)` 在内存中缓存。
+
+*English*: On-the-fly mixing generates a deterministic 48 kHz / 16-bit / mono WAV of exact size `44 + round(duration_ms * 48) * 2` bytes. For byte `b >= 44`, round sample is `(b - 44) / 2` and `t_ms = (b - 44) / 96`. Selection applies `include` (empty/absent = all tracks) then `exclude` (accepting `track_id` or `player_id`; empty selection produces a valid silent WAV; unknown IDs are reported in `unknown_ids` on `read_chunk`/`timeline` and silently ignored on `stream`). Samples overlapping the requested window are summed in `int32` and passed through a stateless per-sample soft clipper (linear up to `|x| <= 24576`, smooth tanh knee bounded within `[-32767, 32767]`), streaming in 64 KiB blocks without materializing the full mix in memory or on disk.
+
+### 2.5 `POST /control/danger/recordings/list`
 
 支持 HTTP POST 与 `/ws/control` `call` 信封（随 `control_transport`）。按开始时间最新在前排序。
 
@@ -73,162 +191,186 @@
     {
       "id": "voice_round_3_20261205_170000",
       "round_number": 3,
-      "started_at": "2026-12-05T17:00:00.0000000+08:00",
+      "started_at": "2026-12-05T09:00:00.0000000Z",
       "finalized": true,
+      "layout": "player_tracks",
       "duration_ms": 185420,
-      "size_bytes": 4812340,
+      "size_bytes": 6004626,
       "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      "preview_available": true,
-      "preview": {
-        "format": "wav",
-        "sample_rate": 16000,
-        "channels": 1,
-        "size_bytes": 5933484
-      },
+      "mix_available": true,
       "speakers_available": true,
       "participants": [
         {
           "player_id": 7,
           "userid": "76561198000000007-steam",
           "nickname": "Alice",
+          "track_id": "p7",
           "segments": 4,
           "speaking_ms": 12400
         }
       ],
-      "files": [
-        { "kind": "zip", "size_bytes": 4812340 },
-        { "kind": "preview", "size_bytes": 5933484 },
-        { "kind": "speakers", "size_bytes": 1842 }
-      ]
+      "tracks": [
+        {
+          "track_id": "p7",
+          "player_id": 7,
+          "nickname": "Alice",
+          "samples": 595200,
+          "duration_ms": 12400,
+          "size_bytes": 1190444,
+          "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        }
+      ],
+      "files": {
+        "zip": { "file": "voice_round_3_20261205_170000.zip", "size_bytes": 4812340 },
+        "speakers": { "file": "voice_round_3_20261205_170000.speakers.json", "size_bytes": 1842 }
+      }
     }
   ]
 }
 ```
 
-- `started_at`：从录音 ID 解析的带时区偏移 ISO-8601 字符串。
-- `duration_ms`：取自 `<id>.speakers.json`，无 sidecar 或未定稿时为 `null`。
-- `size_bytes`：已定稿为 `<id>.zip` 大小；未定稿为该局散件文件字节数之和（尚未写入文件时为 `0`）。
-- `sha256`：已定稿 `.zip` 的小写十六进制 SHA-256，在内存中按 `(path, length, mtime)` 缓存并在长度或修改时间变化时自动失效；未定稿为 `null`。
-- `preview_available`：`finalized && preview.wav 存在`；为 `false` 时 `preview` 为 `null`。
-- `participants`：取自 `<id>.speakers.json`，无 sidecar 或未定稿时为 `[]`。
-- `files`：已定稿回合中实际存在的可读产物列表（顺序 `zip` / `preview` / `speakers`）；未定稿为 `[]`。
+- `layout`：已定稿玩家分轨为 `"player_tracks"`，旧版 2.6.3 频道归档为 `"legacy_channels"`，进行中回合为 `null`。
+- `size_bytes`：已定稿为 `.zip` + 同目录全部散件玩家音轨 WAV + `.speakers.json` 字节数之和；未定稿为该局当前散件字节数之和。
+- `sha256`：已定稿 `.zip` 的小写十六进制 SHA-256（按 `(path, length, mtime)` 缓存）；未定稿为 `null`。
+- `mix_available`：`finalized && layout == "player_tracks" && speakers_available`（且 `speakers.json` v2 合法可解析）。
+- `files`：固定对象 `{ "zip": { "file", "size_bytes" } | null, "speakers": { "file", "size_bytes" } | null }`。
 
-### 2.4 `POST /control/danger/recordings/timeline`
+### 2.6 `POST /control/danger/recordings/timeline`
 
 支持 HTTP POST 与 `/ws/control` `call` 信封。
 
 **请求体 / Request body**
 
 ```json
-{ "id": "voice_round_3_20261205_170000" }
+{
+  "id": "voice_round_3_20261205_170000",
+  "include": ["p7"],
+  "exclude": []
+}
 ```
 
-**响应 `data` / Response `data`**：原样返回 `<id>.speakers.json` 对象（见 2.7 节格式说明）。
+- `include` / `exclude`：可选字符串或整数数组；均省略时原样返回 `<id>.speakers.json` 对象；提供任一参数时按选中音轨过滤返回的 `segments` 并附加 `unknown_ids: [...]`。
 
 **错误码**：
-- `400` `invalid_recording_id`：ID 非法
+- `400` `invalid_recording_id` / `invalid_argument`：ID 或 `include`/`exclude` 非法
 - `404` `recording_not_found`：未知回合
 - `409` `recording_not_finalized`：回合进行中或仍在打包
-- `404` `recording_speakers_missing`：回合已定稿但缺少 `<id>.speakers.json`（旧版历史录音）
+- `404` `recording_speakers_missing`：回合已定稿但缺少 `<id>.speakers.json`（含旧版 2.6.3 归档）
 
-### 2.5 `POST /control/danger/recordings/read_chunk`
+### 2.7 `POST /control/danger/recordings/read_chunk`
 
-支持 HTTP POST 与 `/ws/control` `call` 信封。不受整文件上限（`danger_max_whole_file_bytes`）约束，可分块读取任意大小的录音归档与预览文件。
+支持 HTTP POST 与 `/ws/control` `call` 信封。不受整文件上限（`danger_max_whole_file_bytes`）约束。
 
 **请求体 / Request body**
 
 ```json
 {
   "id": "voice_round_3_20261205_170000",
-  "file": "zip",
+  "file": "mix",
+  "include": ["p7", 12],
+  "exclude": ["p999"],
   "offset": 0,
-  "length": 1048576
+  "length": 65536
 }
 ```
 
-- `file`：`"preview"` | `"zip"` | `"speakers"`
-- `offset`：非负整数（省略默认为 `0`）
-- `length`：可选非负整数；省略时默认为 `min(danger_recording_chunk_bytes, 1048576)`；大于 `danger_recording_chunk_bytes` 时返回 `413` `danger_chunk_too_large`（`data: { "code": "danger_chunk_too_large", "limit_bytes": ... }`）
-- 说明：经 `/ws/control` `call` 通道调用时，请控制单块大小以适配 WS 单帧 256 KiB 上限（建议 `≤ ~180 KiB`）；大文件下载或在线播放请优先使用 2.6 节的 HTTP Range 流式端点。
+- `file`：`"mix"` | `"track"` | `"zip"` | `"speakers"`（旧值 `"preview"` 已移除，传入返回 `400 invalid_argument` 并列出有效值）。
+- `track_id`：`file == "track"` 时必填，必须匹配 `^(p[0-9]{1,9}|n[0-9]{1,10})$`。
+- `include` / `exclude`：可选字符串或整数数组（用于 `file == "mix"`）。
+- `offset`：非负整数（省略默认为 `0`）。
+- `length`：可选非负整数；省略时默认为 `min(danger_recording_chunk_bytes, 1048576)`；大于 `danger_recording_chunk_bytes` 时返回 `413` `danger_chunk_too_large`（`data: { "code": "danger_chunk_too_large", "limit_bytes": ... }`）。
+- 经 `/ws/control` `call` 通道调用时，请控制单块大小以适配 WS 单帧 256 KiB 上限（建议 `≤ ~180 KiB`）；大文件下载或在线播放请优先使用 2.8 节 HTTP Range 流式端点。
 
 **响应 `data` / Response `data`**
 
 ```json
 {
   "id": "voice_round_3_20261205_170000",
-  "file": "zip",
+  "file": "mix",
   "offset": 0,
-  "length": 1048576,
-  "next_offset": 1048576,
-  "total_bytes": 4812340,
+  "length": 65536,
+  "next_offset": 65536,
+  "total_bytes": 17800364,
   "eof": false,
-  "data_base64": "UEsDBBQAAAAI...",
-  "content_type": "application/zip"
+  "data_base64": "UklGR...",
+  "content_type": "audio/wav",
+  "unknown_ids": ["p999"]
 }
 ```
 
-- `content_type` 映射：`preview` → `"audio/wav"`，`zip` → `"application/zip"`，`speakers` → `"application/json"`。
+- `content_type` 映射：`mix` / `track` → `"audio/wav"`，`zip` → `"application/zip"`，`speakers` → `"application/json"`。
+- `file == "mix"` 时 `total_bytes` 为确定性 WAV 字节总数且附带 `unknown_ids`；`file == "track"` 时附带 `track_id`。
 - `offset == total_bytes` 返回 `200`（`length: 0`, `eof: true`, `data_base64: ""`）；`offset > total_bytes` 返回 `416` `range_not_satisfiable`。
 
-### 2.6 `GET` / `HEAD /control/danger/recordings/stream?id=<id>&file=preview|zip`
+### 2.8 `GET` / `HEAD /control/danger/recordings/stream`
 
-用于浏览器 / 移动客户端媒体播放器直接拖动播放 `<id>.preview.wav` 以及流式下载 `<id>.zip`。
+查询串格式：`?id=<id>&file=mix|track|zip[&track_id=<track_id>][&include=p1,p2][&exclude=7][&t_ms=<ms>]`
 
-- **忽略 `control_transport`**：即使 `control_transport: ws`，本端点仍直接通过原生 TLS HTTP 端口提供字节流服务（本端点是二进制字节流，而非控制 RPC 调用）。对 `/ws/control` `call` 或 HTTP `POST` 调用本路径返回 `405` `method_not_allowed`。
+用于媒体播放器实时拖动播放服务端混音 WAV、播放/下载单人原始音轨 WAV，或流式下载整局 `.zip`。
+
+- **忽略 `control_transport`**：即使 `control_transport: ws`，本端点仍直接通过原生 TLS HTTP 端口提供字节流服务。对 `/ws/control` `call` 或 HTTP `POST` 调用本路径返回 `405` `method_not_allowed`。
 - **校验顺序**：
   1. `tls_mode: required` 明文拒绝（`426 tls_required`）
   2. `control_enabled: false` → `404 not_found`
   3. **仅从请求头提取 API Key**（`Authorization: Bearer <key>` 或 `X-SLDataAPI-Key`；**绝不从 URL 查询串读取凭据**）→ `401 unauthorized` / `auth_locked`
-  4. `DangerZoneGate.EvaluateForPath`（含全部开关；403 拒绝照常记入 `danger-audit.log`）→ `404 danger_zone_disabled` / `403 danger_zone_tls_required` / `403 danger_zone_root_required` / `404 danger_recordings_disabled`
+  4. `DangerZoneGate.EvaluateForPath`（含全部子开关；403 拒绝照常记入 `danger-audit.log`）→ `404 danger_zone_disabled` / `403 danger_zone_tls_required` / `403 danger_zone_root_required` / `404 danger_recordings_disabled`
   5. HTTP 方法必须为 `GET` 或 `HEAD` → 否则 `405 method_not_allowed`（带 `Allow: GET, HEAD`）
-  6. 校验 `id` 与 `file`（仅允许 `preview` / `zip`，不支持 `speakers`）及录音定稿/存在状态（同 `read_chunk`：`400` / `404` / `409`）
-- **HTTP Range 行为**：
-  - 支持单个字节范围：`bytes=a-b`、`bytes=a-`、`bytes=-n`。
-  - **多范围（如 `bytes=0-10, 20-30`）与未知单位**：不返回 `416`，按契约忽略并返回 `200` 全量。
-  - **无 `Range` 头**：返回 `200 OK` 全量流。
-  - **有效单范围**：返回 `206 Partial Content`，响应头包含 `Content-Range: bytes <start>-<end>/<total>`、`Content-Length`、`Accept-Ranges: bytes`、`Content-Type`（`audio/wav` 或 `application/zip`）、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Content-Disposition`（`zip` 为 `attachment; filename="<id>.zip"`，`preview` 为 `inline`）。
-  - **不可满足或非法范围**（`start > end`、溢出、`start >= total`、`bytes=-0`、或 0 字节文件上的单范围）：返回 `416 Range Not Satisfiable`，携带 `Content-Range: bytes */<total>` 与 JSON 错误体 `code: "range_not_satisfiable"`。
-  - **`HEAD` 请求**：返回相同状态码与响应头，不发送响应体字节。
-- **流式写盘与超时**：从 `FileStream`（`FileShare.Read`）按 64 KiB 块直接流式写出，无整文件内存缓冲；复用现有 30 秒 socket 写超时，防止卡死客户端永久占用工作线程。
-- **Range 审计策略**：媒体播放器拖动播放会产生大量连续 Range 请求，为避免审计日志刷屏，仅在**无 `Range` 头**或**解析后的范围从字节偏移 0 开始**时，为每次 `GET`/`HEAD` 记录**一条** `danger-audit.log` 条目：`endpoint: "/control/danger/recordings/stream"`，`body: {"id":"...","file":"...","range":null|"bytes=0-..."}`。所有 403 门控拒绝（`danger_zone_tls_required` / `danger_zone_root_required`）无论是否携带 Range 均照常审计。
+  6. 校验 `id`、`file`（仅允许 `mix` / `track` / `zip`，拒绝 `preview` 与 `speakers`）、`track_id`（`track` 必填）、`t_ms`（无 `Range` 头时）与录音定稿/布局/文件存在状态
+- **查询参数**：
+  - `include` / `exclude`：逗号分隔的 `track_id` 或 `player_id`（如 `include=p1,p2&exclude=7`），仅用于 `file=mix`；未知 ID 静默忽略。
+  - `t_ms`：可选非负毫秒数，**仅在未携带 `Range` 请求头时生效**（且仅支持 `mix` / `track`，用于 `zip` 返回 `400 invalid_argument`）。响应 `206 Partial Content`，从字节偏移 `44 + round(t_ms * 48) * 2` 开始直至末尾（并输出对应 `Content-Range: bytes <start>-<total-1>/<total>`），方便简单播放器按毫秒定位；起点超出或等于总长度时返回 `416 range_not_satisfiable`（带 `Content-Range: bytes */<total>`）。当请求已携带 `Range` 头时，`t_ms` 被忽略并完全遵循 `Range`。
+- **响应头与 HTTP Range 行为**：
+  - 支持单范围 `bytes=a-b`、`bytes=a-`、`bytes=-n`（含奇数起始偏移）→ `206 Partial Content`；
+  - 多范围（含逗号）与非 `bytes` 单位 → 忽略并返回 `200 OK` 全量；
+  - 无 `Range` 且无 `t_ms` → `200 OK` 全量；
+  - 非法/溢出/不可满足范围 → `416 Range Not Satisfiable`（携带 `Content-Range: bytes */<total>` 与 JSON `code: "range_not_satisfiable"`）；
+  - 统一响应头：`Accept-Ranges: bytes`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Content-Type`（`mix`/`track` 为 `audio/wav`，`zip` 为 `application/zip`）、`Content-Disposition`（`mix` 为 `attachment; filename="<id>.mix.wav"`，`track` 为 `attachment; filename="<id>.player_<track_id>.wav"`，`zip` 为 `attachment; filename="<id>.zip"`）；
+  - `HEAD` 返回相同状态码与响应头，不发送响应体字节；
+  - `mix` 按 64 KiB 窗口实时混音写出，`track`/`zip` 按 64 KiB 块从 `FileStream(FileShare.Read)` 写出，复用 30 秒 socket 写超时。
+- **Range 审计策略**：仅在**无 `Range` 头**（含使用 `t_ms` 跳转）或**解析后的范围从字节偏移 0 开始**时，为每次 `GET`/`HEAD` 记录一条 `danger-audit.log` 条目（`endpoint: "/control/danger/recordings/stream"`）；所有 403 门控拒绝无论是否携带 Range 均照常审计。
 
-*English*: `GET`/`HEAD /control/danger/recordings/stream?id=<id>&file=preview|zip` intentionally ignores `control_transport` (it is a binary byte stream, not a control RPC call). Auth keys are read from headers only (never the query string). Single ranges (`bytes=a-b`, `bytes=a-`, `bytes=-n`) return `206 Partial Content`; multi-range headers (containing `,`) are ignored and served as `200` full; invalid/overflow/unsatisfiable ranges return `416` with `Content-Range: bytes */total` and JSON `range_not_satisfiable`. Data is streamed in 64 KiB chunks from `FileStream` (`FileShare.Read`) with existing socket write timeouts. To prevent media-player Range spam, one danger-audit entry is recorded per GET/HEAD only when there is no `Range` header or the range starts at byte `0` (`endpoint: "/control/danger/recordings/stream"`, `body: {"id","file","range"}`).
+**示例 / Examples**
 
-### 2.7 `<base>.speakers.json` 与 `<base>.preview.wav` 格式说明 / Sidecar & Preview Format
+```bash
+# 1. 下载全员混音 WAV（原生 TLS，仅请求头传 root Key）
+curl -k --header "Authorization: Bearer <root_key>" \
+  "https://<host>:8081/control/danger/recordings/stream?id=voice_round_3_20261205_170000&file=mix" \
+  -o round3.mix.wav
 
-- **时间基准（Timebase）**：`timebase: "round_wall_ms"`（回合内单调墙钟毫秒），与同目录的 `<base>.preview.wav` 严格对齐（`16 kHz / 16-bit / 单声道` PCM WAV，每 3 个 48 kHz 采样取均值降采样、按说话人独立游标写入、重叠音频 int16 饱和叠加、定稿补齐墙钟总时长；`.preview.wav` 位于 `.zip` 同目录且不打入 `.zip`）。
-- **说话人分段（`segments`）**：同一说话人静默超过 `800 ms` 开启新段；**允许不同说话人时间段重叠**；按 `start_ms` 升序、再按 `player_id` 升序排列。每段包含：`start_ms`、`end_ms`、`player_id`、`nickname`、`userid`、`channel_code`、`snapshot_id`（可为 `null`）。所有文本字段均已剥离控制字符。
-- **状态快照（`snapshots`）**：开段时与持续讲话期间每 `1000 ms` 最多在主线程惰性重评一次，若状态变化则在当前时刻切段并开启新段；完全等价的快照复用同一键（`s1`、`s2`…）。每个快照对象包含字段：
-  - `player_id`、`userid`、`nickname`
-  - `role_code`、`role`、`team_code`、`team`
-  - `zone_code`、`zone`、`room_code`、`room`
-  - `health`（规整至 1 位小数）
-  - `items`：`[{ "item_code", "item", "serial" }]`（按 `serial` 升序归一化）
-- **参与者汇总（`participants`）**：`[{ "player_id", "userid", "nickname", "segments", "speaking_ms" }]`。
-- **预览元信息（`preview`）**：启用预览时为 `{ "file": "<base>.preview.wav", "format": "wav", "sample_rate": 16000, "channels": 1 }`；若 `voice_preview_enabled: false` 则为 `null`。
+# 2. 独奏玩家 p7 与 p12，排除玩家 12，从 15 秒处开始流式读取（返回 206，起点字节 44 + 15000*48*2 = 1440044）
+curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
+  "https://<host>:8081/control/danger/recordings/stream?id=voice_round_3_20261205_170000&file=mix&include=p7,p12&exclude=12&t_ms=15000"
 
-### 2.8 错误码汇总 / Error Codes
+# 3. 按字节范围读取单人原始音轨
+curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
+  --header "Range: bytes=0-65535" \
+  "https://<host>:8081/control/danger/recordings/stream?id=voice_round_3_20261205_170000&file=track&track_id=p7"
+```
+
+### 2.9 错误码汇总 / Error Codes
 
 | HTTP 状态 | `code` | 含义 / Meaning |
 |---|---|---|
 | `400` | `invalid_recording_id` | 录音 ID 不匹配 `^voice_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$` |
-| `400` | `invalid_argument` / `bad_request` | `file`、`limit`、`offset`、`length` 或 JSON/查询串格式非法 |
+| `400` | `invalid_argument` / `bad_request` | `file`（含已移除的 `preview`）、`track_id`、`include`/`exclude`、`t_ms`、`limit`、`offset`、`length` 或 JSON/查询串格式非法 |
 | `404` | `danger_recordings_disabled` | `danger_recordings_enabled: false` |
 | `404` | `recording_not_found` | 未知录音回合（无 zip、非当前回合、无散件） |
-| `404` | `recording_speakers_missing` | 回合已定稿但缺少 `<id>.speakers.json`（`timeline`） |
-| `404` | `recording_file_missing` | 回合已定稿但请求的目标文件不存在（`read_chunk` / `stream`） |
+| `404` | `recording_speakers_missing` | 回合已定稿但缺少 `<id>.speakers.json`（`timeline`，含旧版 2.6.3 归档） |
+| `404` | `recording_file_missing` | 回合已定稿但请求的 `zip` 或 `speakers` 文件不存在（`read_chunk` / `stream`） |
+| `404` | `recording_track_not_found` | 回合已定稿但请求的玩家音轨 `track_id` 不存在（含旧版 2.6.3 归档） |
 | `405` | `method_not_allowed` | `stream` 收到非 `GET`/`HEAD` 方法（或经 WS `call` 调用） |
 | `409` | `recording_not_finalized` | 回合正在进行或尚未定稿出 `.zip` |
+| `409` | `recording_mix_unavailable` | 回合已定稿但不可混音（旧版 `legacy_channels` 布局或 `speakers.json` v2 缺失/无效） |
 | `413` | `danger_chunk_too_large` | `read_chunk` 请求的 `length` 超过 `danger_recording_chunk_bytes`（`data.limit_bytes`） |
-| `416` | `range_not_satisfiable` | `read_chunk` 的 `offset > total_bytes`，或 `stream` 的 `Range` 非法/不可满足（带 `Content-Range: bytes */total`） |
+| `416` | `range_not_satisfiable` | `read_chunk` 的 `offset > total_bytes`，或 `stream` 的 `Range`/`t_ms` 非法或超出总长度（带 `Content-Range: bytes */total`） |
 
-### 2.9 隐私与安全说明 / Privacy & Security Notes
+### 2.10 隐私与安全说明 / Privacy & Security Notes
 
 - 语音录音包含玩家真实语音、昵称、Steam/Northwood ID 与局内状态快照，属于敏感个人与取证数据。
 - 开启录音时，插件会在每局开局向在线玩家展示 3 秒录音告知提示；服主亦应在服务器规则中明确公示录音与保留周期（`voice_record_max_rounds`）。
 - 所有非 `root` 文件/日志端点（`/control/files/*`、`/control/logs`）均由 `AuditFileGuard` 强制屏蔽录音目录与 `voice_round_*` / `replay_round_*` 文件；录音 API 严格要求 `danger_zone_enabled` + `danger_recordings_enabled` + SLDataAPI 原生 TLS + 唯一 `root` Key。
-- 流式响应统一携带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`，避免中间层或浏览器磁盘缓存敏感语音；每次列表、时间轴、分块与从零开始的流式访问均记录至受保护的 `danger-audit.log`。
-- `sldataapi factory-reset` 将录音目录视作用户数据原样保留，如需彻底清除历史录音须由服主在服务器本机或经 `root` 显式清理。
+- 流式响应统一携带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`，避免中间层或浏览器磁盘缓存敏感语音；每次列表、时间轴、分块与无 Range / 从零开始的流式访问均记录至受保护的 `danger-audit.log`。
+- `sldataapi factory-reset` 将录音目录（含散件音轨、`speakers.json` 与 `.zip`）视作用户数据原样保留，如需彻底清除历史录音须由服主在服务器本机或经 `root` 显式清理。
 
 *English*: Voice recordings contain player audio, identifiers, and gameplay snapshots. Enable only after notifying players (an in-game hint is displayed at round start) and configure retention via `voice_record_max_rounds`. All non-root endpoints are blocked by `AuditFileGuard`; recording endpoints require `root` + native TLS + `danger_recordings_enabled`, emit `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and log access to `danger-audit.log`. `sldataapi factory-reset` keeps recordings untouched as user data.
 

@@ -1787,7 +1787,14 @@ public static partial class ControlController
             case "timeline":
             {
                 string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
-                res = catalog.GetTimeline(id, currentRound);
+                if (!TryParseTrackSelectorArray(req["include"], out List<string>? include) ||
+                    !TryParseTrackSelectorArray(req["exclude"], out List<string>? exclude))
+                {
+                    return (400, Json(false,
+                        Localization.T("无效的 include 或 exclude 参数（需为字符串或整数数组）", "Invalid include or exclude parameter (must be an array of strings or integers)"),
+                        code: Localization.CodeInvalidArgument));
+                }
+                res = catalog.GetTimeline(id, include, exclude, currentRound);
                 break;
             }
 
@@ -1795,6 +1802,24 @@ public static partial class ControlController
             {
                 string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
                 string? file = req["file"]?.Type == JTokenType.String ? req["file"]!.Value<string>() : null;
+                string? trackId = null;
+                if (req["track_id"] != null && req["track_id"]!.Type != JTokenType.Null)
+                {
+                    if (req["track_id"]!.Type != JTokenType.String)
+                    {
+                        return (400, Json(false,
+                            Localization.T("缺少或无效的 track_id 参数（需匹配 p<PlayerId> 或 n<netId>）", "Missing or invalid track_id parameter (must match p<PlayerId> or n<netId>)"),
+                            code: Localization.CodeInvalidArgument));
+                    }
+                    trackId = req["track_id"]!.Value<string>();
+                }
+                if (!TryParseTrackSelectorArray(req["include"], out List<string>? include) ||
+                    !TryParseTrackSelectorArray(req["exclude"], out List<string>? exclude))
+                {
+                    return (400, Json(false,
+                        Localization.T("无效的 include 或 exclude 参数（需为字符串或整数数组）", "Invalid include or exclude parameter (must be an array of strings or integers)"),
+                        code: Localization.CodeInvalidArgument));
+                }
                 long offset;
                 int? length = null;
                 try
@@ -1814,7 +1839,7 @@ public static partial class ControlController
                 int cap = cfg != null
                     ? DangerLimits.ClampRecordingChunkBytes(cfg.DangerRecordingChunkBytes)
                     : DangerLimits.DefaultRecordingChunkBytes;
-                res = catalog.ReadChunk(id, file, offset, length, cap, currentRound);
+                res = catalog.ReadChunk(id, file, offset, length, cap, trackId, include, exclude, currentRound);
                 break;
             }
 
@@ -1823,6 +1848,36 @@ public static partial class ControlController
         }
 
         return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
+    }
+
+    private static bool TryParseTrackSelectorArray(JToken? token, out List<string>? selectors)
+    {
+        selectors = null;
+        if (token == null || token.Type == JTokenType.Null)
+            return true;
+        if (token is not JArray arr)
+            return false;
+
+        var list = new List<string>(arr.Count);
+        for (int i = 0; i < arr.Count; i++)
+        {
+            JToken item = arr[i];
+            if (item.Type == JTokenType.String)
+            {
+                list.Add(item.Value<string>() ?? "");
+            }
+            else if (item.Type == JTokenType.Integer)
+            {
+                try { list.Add(item.Value<long>().ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+                catch { return false; }
+            }
+            else
+            {
+                return false;
+            }
+        }
+        selectors = list;
+        return true;
     }
 
     // ------------------------------------------------------------------

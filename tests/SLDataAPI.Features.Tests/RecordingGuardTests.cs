@@ -33,8 +33,8 @@ public sealed class RecordingGuardTests : IDisposable
 
     [Theory]
     [InlineData("voice_round_1_20261205_120000.zip", true)]
-    [InlineData("voice_round_1_20261205_120000.preview.wav", true)]
-    [InlineData("voice_round_1_20261205_120000.preview.pcm", true)]
+    [InlineData("voice_round_1_20261205_120000.player_p7.wav", true)]
+    [InlineData("voice_round_1_20261205_120000.player_n42.wav", true)]
     [InlineData("voice_round_1_20261205_120000.speakers.json", true)]
     [InlineData("voice_round_1_20261205_120000.timeline.log", true)]
     [InlineData("voice_round_1_20261205_120000.Proximity.wav", true)]
@@ -113,7 +113,7 @@ public sealed class RecordingGuardTests : IDisposable
             Path.Combine(voiceDir, "arbitrary.txt"),
             Path.Combine(voiceDir, "sub", "data.json"),
             Path.Combine(_tempDir, "voice_round_5_20261205_120000.speakers.json"),
-            Path.Combine(_tempDir, "voice_round_5_20261205_120000.preview.wav"),
+            Path.Combine(_tempDir, "voice_round_5_20261205_120000.player_p7.wav"),
             Path.Combine(_tempDir, "replay_round_5_20261205_120000.json"),
         };
 
@@ -129,7 +129,7 @@ public sealed class RecordingGuardTests : IDisposable
         string voiceDir = Path.Combine(_tempDir, "VoiceRecords");
         Directory.CreateDirectory(voiceDir);
         string sidecar = Path.Combine(voiceDir, "voice_round_1_20261205_120000.speakers.json");
-        File.WriteAllText(sidecar, "{\"version\":1}");
+        File.WriteAllText(sidecar, "{\"version\":2}");
 
         AuditFileGuard.RegisterProtectedDirectory(voiceDir);
 
@@ -145,6 +145,6 @@ public sealed class RecordingGuardTests : IDisposable
         Assert.Equal(200, read.Status);
         var readObj = JObject.FromObject(read.Data!);
         string decoded = Encoding.UTF8.GetString(Convert.FromBase64String((string)readObj["data_base64"]!));
-        Assert.Contains("\"version\":1", decoded);
+        Assert.Contains("\"version\":2", decoded);
     }
 }

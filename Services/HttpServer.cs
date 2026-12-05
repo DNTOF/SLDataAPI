@@ -626,8 +626,8 @@ public class HttpServer
     private const string RecordingStreamPath = "/control/danger/recordings/stream";
 
     /// <summary>
-    /// 危险区录音流式读取（<c>GET/HEAD /control/danger/recordings/stream?id=&lt;id&gt;&amp;file=preview|zip</c>）。
-    /// 顺序：control_enabled (404) → 仅请求头 API Key (401) → DangerZoneGate (含全部子开关) → GET/HEAD (405) → 参数与录音状态校验 → Range 流式传输。
+    /// 危险区录音流式读取（<c>GET/HEAD /control/danger/recordings/stream?id=&lt;id&gt;&amp;file=mix|track|zip[&amp;track_id=][&amp;include=][&amp;exclude=][&amp;t_ms=]</c>）。
+    /// 顺序：control_enabled (404) → 仅请求头 API Key (401) → DangerZoneGate (含全部子开关) → GET/HEAD (405) → 参数与录音状态校验 → Range/t_ms 流式传输。
     /// 故意忽略 <c>control_transport</c>（字节流端点而非控制面 RPC 调用）。
     /// </summary>
     private bool TryHandleRecordingStream(
@@ -693,7 +693,7 @@ public class HttpServer
                         principal.Id,
                         remoteIp,
                         RecordingStreamPath,
-                        BuildRecordingStreamAuditBody("", "", rangeHeader),
+                        BuildRecordingStreamAuditBody("", "", "", "", "", "", rangeHeader),
                         success: false,
                         status: 405,
                         message: msg405);
@@ -704,10 +704,18 @@ public class HttpServer
 
             string id;
             string file;
+            string trackId;
+            string includeRaw;
+            string excludeRaw;
+            string tMsRaw;
             try
             {
                 id = ExtractQueryValue(query, "id");
                 file = ExtractQueryValue(query, "file");
+                trackId = ExtractQueryValue(query, "track_id");
+                includeRaw = ExtractQueryValue(query, "include");
+                excludeRaw = ExtractQueryValue(query, "exclude");
+                tMsRaw = ExtractQueryValue(query, "t_ms");
             }
             catch (UriFormatException)
             {
@@ -718,7 +726,7 @@ public class HttpServer
                         principal.Id,
                         remoteIp,
                         RecordingStreamPath,
-                        BuildRecordingStreamAuditBody("", "", rangeHeader),
+                        BuildRecordingStreamAuditBody("", "", "", "", "", "", rangeHeader),
                         success: false,
                         status: 400,
                         message: badQueryMsg);
@@ -727,8 +735,38 @@ public class HttpServer
                 return true;
             }
 
+            bool hasRangeHeader = !string.IsNullOrWhiteSpace(rangeHeader);
+            bool useTimeSeek = false;
+            double timeSeekMs = 0.0;
+            if (!hasRangeHeader && !string.IsNullOrWhiteSpace(tMsRaw))
+            {
+                if (!HttpRange.TryParseTimeSeekMs(tMsRaw, out timeSeekMs))
+                {
+                    string badTMsMsg = Localization.T("无效的 t_ms 参数（需为非负数值）", "Invalid t_ms parameter (must be a non-negative number)");
+                    DangerAuditService.Record(
+                        principal.Id,
+                        remoteIp,
+                        RecordingStreamPath,
+                        BuildRecordingStreamAuditBody(id, file, trackId, includeRaw, excludeRaw, tMsRaw, rangeHeader),
+                        success: false,
+                        status: 400,
+                        message: badTMsMsg);
+                    SendJson(stream, 400, Err(badTMsMsg, Localization.CodeInvalidArgument), omitBody: isHead);
+                    return true;
+                }
+                useTimeSeek = true;
+            }
+
             var catalog = ControlController.GetRecordingCatalog();
-            var resolved = catalog.ResolveFileForStream(id, file, SLDataAPI.Voice.VoiceRecorder.CurrentRoundBase);
+            var includeList = SLDataAPI.Voice.RecordingMixer.ParseCsvSelectors(includeRaw);
+            var excludeList = SLDataAPI.Voice.RecordingMixer.ParseCsvSelectors(excludeRaw);
+            var resolved = catalog.ResolveFileForStream(
+                id,
+                file,
+                trackId,
+                includeList,
+                excludeList,
+                SLDataAPI.Voice.VoiceRecorder.CurrentRoundBase);
             if (!resolved.Success)
             {
                 if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
@@ -737,7 +775,7 @@ public class HttpServer
                         principal.Id,
                         remoteIp,
                         RecordingStreamPath,
-                        BuildRecordingStreamAuditBody(id, file, rangeHeader),
+                        BuildRecordingStreamAuditBody(id, file, trackId, includeRaw, excludeRaw, tMsRaw, rangeHeader),
                         success: false,
                         status: resolved.ErrorStatus,
                         message: resolved.ErrorMessage);
@@ -750,6 +788,73 @@ public class HttpServer
                 return true;
             }
 
+            if (useTimeSeek && resolved.FileKind == SLDataAPI.Voice.RecordingCatalog.KindZip)
+            {
+                string badTMsZipMsg = Localization.T("t_ms 参数不支持用于 zip 文件", "The t_ms parameter is not supported for zip files");
+                DangerAuditService.Record(
+                    principal.Id,
+                    remoteIp,
+                    RecordingStreamPath,
+                    BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, resolved.TrackId, includeRaw, excludeRaw, tMsRaw, rangeHeader),
+                    success: false,
+                    status: 400,
+                    message: badTMsZipMsg);
+                SendJson(stream, 400, Err(badTMsZipMsg, Localization.CodeInvalidArgument), omitBody: isHead);
+                return true;
+            }
+
+            string auditBody = BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, resolved.TrackId, includeRaw, excludeRaw, tMsRaw, rangeHeader);
+
+            if (resolved.IsMix)
+            {
+                var mixPlan = resolved.MixPlan!;
+                long totalLength = mixPlan.TotalBytes;
+                HttpRangeSelection selection = useTimeSeek
+                    ? HttpRange.SelectForWavTimeSeek(timeSeekMs, totalLength)
+                    : HttpRange.Select(rangeHeader, totalLength);
+
+                if (selection.Status == 416)
+                {
+                    SendRecordingRangeNotSatisfiable(stream, principal.Id, remoteIp, auditBody, selection, totalLength, isHead);
+                    return true;
+                }
+
+                if (selection.ShouldAudit)
+                {
+                    DangerAuditService.Record(
+                        principal.Id,
+                        remoteIp,
+                        RecordingStreamPath,
+                        auditBody,
+                        success: true,
+                        status: selection.Status,
+                        message: "ok");
+                }
+
+                WriteRecordingStreamHeaders(stream, resolved, selection);
+
+                if (!isHead && selection.Length > 0)
+                {
+                    using var mixSession = catalog.OpenMixSession(resolved.Id, mixPlan);
+                    byte[] block = new byte[65536];
+                    long cursor = selection.Start;
+                    long remaining = selection.Length;
+                    while (remaining > 0)
+                    {
+                        int want = (int)Math.Min(block.Length, remaining);
+                        int produced = mixSession.ReadBytes(cursor, block, 0, want);
+                        if (produced <= 0)
+                            break;
+                        stream.Write(block, 0, produced);
+                        cursor += produced;
+                        remaining -= produced;
+                    }
+                }
+
+                stream.Flush();
+                return true;
+            }
+
             FileStream? fs = null;
             try
             {
@@ -757,14 +862,18 @@ public class HttpServer
             }
             catch (FileNotFoundException)
             {
-                string missingMsg = Localization.F("录音文件不存在（{0}）: {1}", "Recording file not found ({0}): {1}", resolved.FileKind, resolved.Id);
+                bool isTrack = resolved.FileKind == SLDataAPI.Voice.RecordingCatalog.KindTrack;
+                string missingCode = isTrack ? Localization.CodeRecordingTrackNotFound : Localization.CodeRecordingFileMissing;
+                string missingMsg = isTrack
+                    ? Localization.F("找不到指定音轨（{0}）: {1}", "Recording track not found ({0}): {1}", resolved.TrackId, resolved.Id)
+                    : Localization.F("录音文件不存在（{0}）: {1}", "Recording file not found ({0}): {1}", resolved.FileKind, resolved.Id);
                 if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
                 {
                     DangerAuditService.Record(
                         principal.Id,
                         remoteIp,
                         RecordingStreamPath,
-                        BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, rangeHeader),
+                        auditBody,
                         success: false,
                         status: 404,
                         message: missingMsg);
@@ -772,7 +881,7 @@ public class HttpServer
                 SendJson(
                     stream,
                     404,
-                    Err(missingMsg, Localization.CodeRecordingFileMissing, new { code = Localization.CodeRecordingFileMissing }),
+                    Err(missingMsg, missingCode, new { code = missingCode }),
                     omitBody: isHead);
                 return true;
             }
@@ -785,7 +894,7 @@ public class HttpServer
                         principal.Id,
                         remoteIp,
                         RecordingStreamPath,
-                        BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, rangeHeader),
+                        auditBody,
                         success: false,
                         status: 500,
                         message: Localization.InternalError);
@@ -797,34 +906,13 @@ public class HttpServer
             using (fs)
             {
                 long totalLength = fs.Length;
-                HttpRangeSelection selection = HttpRange.Select(rangeHeader, totalLength);
+                HttpRangeSelection selection = useTimeSeek
+                    ? HttpRange.SelectForWavTimeSeek(timeSeekMs, totalLength)
+                    : HttpRange.Select(rangeHeader, totalLength);
 
                 if (selection.Status == 416)
                 {
-                    string msg416 = Localization.F("请求的字节范围超出文件大小（总计 {0} 字节）", "Requested byte range exceeds file size (total {0} bytes)", totalLength);
-                    if (selection.ShouldAudit)
-                    {
-                        DangerAuditService.Record(
-                            principal.Id,
-                            remoteIp,
-                            RecordingStreamPath,
-                            BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, rangeHeader),
-                            success: false,
-                            status: 416,
-                            message: msg416);
-                    }
-
-                    string extra416 =
-                        $"Content-Range: {selection.ContentRangeHeader}\r\n" +
-                        "Accept-Ranges: bytes\r\n" +
-                        "Cache-Control: no-store\r\n" +
-                        "X-Content-Type-Options: nosniff\r\n";
-                    SendJson(
-                        stream,
-                        416,
-                        Err(msg416, Localization.CodeRangeNotSatisfiable, new { code = Localization.CodeRangeNotSatisfiable, total_bytes = totalLength }),
-                        extraHeaders: extra416,
-                        omitBody: isHead);
+                    SendRecordingRangeNotSatisfiable(stream, principal.Id, remoteIp, auditBody, selection, totalLength, isHead);
                     return true;
                 }
 
@@ -835,35 +923,13 @@ public class HttpServer
                         principal.Id,
                         remoteIp,
                         RecordingStreamPath,
-                        BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, rangeHeader),
+                        auditBody,
                         success: true,
                         status: selection.Status,
                         message: "ok");
                 }
 
-                // 复用既有 30s 写超时，防止卡死客户端永久占用工作线程
-                try
-                {
-                    if (stream.CanTimeout)
-                        stream.WriteTimeout = 30000;
-                }
-                catch { /* 仍受底层 Socket.SendTimeout 约束 */ }
-
-                var sb = new StringBuilder();
-                sb.Append("HTTP/1.1 ").Append(selection.Status).Append(' ').Append(ReasonPhrase(selection.Status)).Append("\r\n");
-                sb.Append("Content-Type: ").Append(resolved.ContentType).Append("\r\n");
-                if (selection.ContentRangeHeader != null)
-                    sb.Append("Content-Range: ").Append(selection.ContentRangeHeader).Append("\r\n");
-                sb.Append("Content-Length: ").Append(selection.Length).Append("\r\n");
-                sb.Append("Accept-Ranges: bytes\r\n");
-                sb.Append("Cache-Control: no-store\r\n");
-                sb.Append("X-Content-Type-Options: nosniff\r\n");
-                sb.Append("Content-Disposition: ").Append(resolved.ContentDisposition).Append("\r\n");
-                sb.Append("Connection: close\r\n");
-                sb.Append("\r\n");
-
-                byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
-                stream.Write(headerBytes, 0, headerBytes.Length);
+                WriteRecordingStreamHeaders(stream, resolved, selection);
 
                 if (!isHead && selection.Length > 0)
                 {
@@ -892,7 +958,79 @@ public class HttpServer
         }
     }
 
-    private static string BuildRecordingStreamAuditBody(string? id, string? file, string? rangeHeader)
+    private static void SendRecordingRangeNotSatisfiable(
+        Stream stream,
+        string actorKeyId,
+        string remoteIp,
+        string auditBody,
+        HttpRangeSelection selection,
+        long totalLength,
+        bool isHead)
+    {
+        string msg416 = Localization.F("请求的字节范围超出文件大小（总计 {0} 字节）", "Requested byte range exceeds file size (total {0} bytes)", totalLength);
+        if (selection.ShouldAudit)
+        {
+            DangerAuditService.Record(
+                actorKeyId,
+                remoteIp,
+                RecordingStreamPath,
+                auditBody,
+                success: false,
+                status: 416,
+                message: msg416);
+        }
+
+        string extra416 =
+            $"Content-Range: {selection.ContentRangeHeader}\r\n" +
+            "Accept-Ranges: bytes\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n";
+        SendJson(
+            stream,
+            416,
+            Err(msg416, Localization.CodeRangeNotSatisfiable, new { code = Localization.CodeRangeNotSatisfiable, total_bytes = totalLength }),
+            extraHeaders: extra416,
+            omitBody: isHead);
+    }
+
+    private static void WriteRecordingStreamHeaders(
+        Stream stream,
+        SLDataAPI.Voice.RecordingFileResolution resolved,
+        HttpRangeSelection selection)
+    {
+        // 复用既有 30s 写超时，防止卡死客户端永久占用工作线程
+        try
+        {
+            if (stream.CanTimeout)
+                stream.WriteTimeout = 30000;
+        }
+        catch { /* 仍受底层 Socket.SendTimeout 约束 */ }
+
+        var sb = new StringBuilder();
+        sb.Append("HTTP/1.1 ").Append(selection.Status).Append(' ').Append(ReasonPhrase(selection.Status)).Append("\r\n");
+        sb.Append("Content-Type: ").Append(resolved.ContentType).Append("\r\n");
+        if (selection.ContentRangeHeader != null)
+            sb.Append("Content-Range: ").Append(selection.ContentRangeHeader).Append("\r\n");
+        sb.Append("Content-Length: ").Append(selection.Length).Append("\r\n");
+        sb.Append("Accept-Ranges: bytes\r\n");
+        sb.Append("Cache-Control: no-store\r\n");
+        sb.Append("X-Content-Type-Options: nosniff\r\n");
+        sb.Append("Content-Disposition: ").Append(resolved.ContentDisposition).Append("\r\n");
+        sb.Append("Connection: close\r\n");
+        sb.Append("\r\n");
+
+        byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
+        stream.Write(headerBytes, 0, headerBytes.Length);
+    }
+
+    private static string BuildRecordingStreamAuditBody(
+        string? id,
+        string? file,
+        string? trackId,
+        string? include,
+        string? exclude,
+        string? tMs,
+        string? rangeHeader)
     {
         var obj = new Newtonsoft.Json.Linq.JObject
         {
@@ -902,6 +1040,14 @@ public class HttpServer
                 ? Newtonsoft.Json.Linq.JValue.CreateNull()
                 : new Newtonsoft.Json.Linq.JValue(rangeHeader!.Trim()),
         };
+        if (!string.IsNullOrWhiteSpace(trackId))
+            obj["track_id"] = trackId!.Trim();
+        if (!string.IsNullOrWhiteSpace(include))
+            obj["include"] = include!.Trim();
+        if (!string.IsNullOrWhiteSpace(exclude))
+            obj["exclude"] = exclude!.Trim();
+        if (!string.IsNullOrWhiteSpace(tMs))
+            obj["t_ms"] = tMs!.Trim();
         return obj.ToString(Newtonsoft.Json.Formatting.None);
     }
 

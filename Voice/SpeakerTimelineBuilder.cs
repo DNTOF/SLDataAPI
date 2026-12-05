@@ -209,46 +209,128 @@ public sealed class SpeakerSnapshot : IEquatable<SpeakerSnapshot>
     }
 }
 
+/// <summary>定稿后的单条玩家音轨元信息（供 speakers.json v2 的 tracks 数组使用）。</summary>
+public sealed class SpeakerTrackMeta
+{
+    public string TrackId { get; }
+    public int PlayerId { get; }
+    public string UserId { get; }
+    public string Nickname { get; }
+    public string File { get; }
+    public long Samples { get; }
+    public long DurationMs { get; }
+    public long SizeBytes { get; }
+    public string Sha256 { get; }
+
+    public SpeakerTrackMeta(
+        string trackId,
+        int playerId,
+        string? userId,
+        string? nickname,
+        string? file,
+        long samples,
+        long sizeBytes,
+        string? sha256)
+    {
+        TrackId = SpeakerTimelineBuilder.CleanField(trackId);
+        PlayerId = playerId;
+        UserId = SpeakerTimelineBuilder.CleanField(userId);
+        Nickname = SpeakerTimelineBuilder.CleanField(nickname);
+        File = SpeakerTimelineBuilder.CleanField(file);
+        Samples = samples < 0 ? 0L : samples;
+        DurationMs = SpeakerTimelineBuilder.SamplesToMs(Samples);
+        SizeBytes = sizeBytes < 0 ? 0L : sizeBytes;
+        Sha256 = SpeakerTimelineBuilder.CleanField(sha256);
+    }
+
+    public JObject ToJObject() => new JObject
+    {
+        ["track_id"] = TrackId,
+        ["player_id"] = PlayerId,
+        ["userid"] = UserId,
+        ["nickname"] = Nickname,
+        ["file"] = File,
+        ["samples"] = Samples,
+        ["duration_ms"] = DurationMs,
+        ["size_bytes"] = SizeBytes,
+        ["sha256"] = Sha256,
+    };
+}
+
 /// <summary>
-/// 说话人分段与状态快照 sidecar 构筑器（纯逻辑，仅依赖 BCL + Newtonsoft，主线程独占调用，可供单元测试直接链接）。
+/// 说话人分段、音轨放置锚点与状态快照索引构筑器（speakers.json v2，纯逻辑，仅依赖 BCL + Newtonsoft，可供单元测试直接链接）。
 ///
-/// 时间基准为回合内单调墙钟毫秒（round_wall_ms）。
-/// 每位说话人（netId）在静默间隔超过 800 ms 时开启新分段；分段开启期间每 1000 ms 最多重评一次快照，
-/// 若快照变化则在当前时刻切段并开启新段。完全等价的快照复用同一个快照 id（s1, s2, ...）。
+/// 设计要点：
+///   - 时间基准为回合内单调墙钟毫秒（round_wall_ms），采样率 48 kHz / 16-bit / 单声道（data_offset = 44）；
+///   - 每位说话人独占一条按到达顺序连续拼接的原始语音 WAV（&lt;base&gt;.player_&lt;track_id&gt;.wav），跨频道共用同一条音轨；
+///   - 同一说话人在静默间隔 &gt; 800 ms、频道切换、或快照变化（每 1000 ms 最多重评一次）时开启新分段；允许不同说话人重叠；
+///   - 段内样本在音轨文件内严格连续：byte_offset = 44 + sample_offset * 2，byte_length = sample_count * 2；
+///   - parts 为墙钟对齐放置锚点：首 part 位于段起点；当说话人回放游标落后墙钟 &gt; 100 ms 或超前墙钟 &gt; 1000 ms 时
+///     重锚至当前墙钟并开启新 part；混音器按 round(part.start_ms * 48) + i 放置采样，各 part 在文件内连续且之和等于段 sample_count。
 /// </summary>
 public sealed class SpeakerTimelineBuilder
 {
-    public const int FormatVersion = 1;
+    public const int FormatVersion = 2;
+    public const string LayoutName = "player_tracks";
     public const string TimebaseName = "round_wall_ms";
+    public const int SampleRate = 48000;
+    public const int Channels = 1;
+    public const int BitsPerSample = 16;
+    public const int BytesPerSample = 2;
+    public const string AudioFormatName = "wav_pcm_s16le";
+    public const int WavDataOffset = 44;
+
     public const double BurstGapMs = 800.0;
     public const double SnapshotIntervalMs = 1000.0;
+    public const double DriftBehindReanchorMs = 100.0;
+    public const double DriftAheadReanchorMs = 1000.0;
 
     private readonly Dictionary<uint, OpenSegment> _open = new Dictionary<uint, OpenSegment>();
     private readonly List<ClosedSegment> _segments = new List<ClosedSegment>();
     private readonly Dictionary<SpeakerSnapshot, string> _snapshotToId = new Dictionary<SpeakerSnapshot, string>();
     private readonly List<(string Id, SpeakerSnapshot Snapshot)> _snapshotsOrdered = new List<(string, SpeakerSnapshot)>();
 
+    private sealed class PartRecord
+    {
+        public long StartMs;
+        public long SampleOffset;
+        public long SampleCount;
+
+        public double EndMsDouble => StartMs + SampleCount * 1000.0 / SampleRate;
+        public long EndMsRounded => StartMs + SamplesToMs(SampleCount);
+    }
+
     private sealed class OpenSegment
     {
-        public double StartMs;
-        public double EndMs;
+        public long StartMs;
+        public double LastPacketEndMs;
         public int PlayerId;
+        public string TrackId = "";
         public string Nickname = "";
         public string UserId = "";
         public string ChannelCode = "";
         public string? SnapshotId;
         public double LastSnapshotEvalMs;
+        public long SampleOffset;
+        public long SampleCount;
+        public readonly List<PartRecord> Parts = new List<PartRecord>();
+
+        public double CurrentCursorMs => Parts.Count > 0 ? Parts[Parts.Count - 1].EndMsDouble : StartMs;
     }
 
     private sealed class ClosedSegment
     {
-        public double StartMs;
-        public double EndMs;
+        public long StartMs;
+        public long EndMs;
         public int PlayerId;
+        public string TrackId = "";
         public string Nickname = "";
         public string UserId = "";
         public string ChannelCode = "";
         public string? SnapshotId;
+        public long SampleOffset;
+        public long SampleCount;
+        public List<PartRecord> Parts = new List<PartRecord>();
         public int Sequence;
     }
 
@@ -257,8 +339,10 @@ public sealed class SpeakerTimelineBuilder
         public int PlayerId;
         public string UserId = "";
         public string Nickname = "";
+        public string TrackId = "";
         public int Segments;
         public long SpeakingMs;
+        public long MaxSampleEnd;
     }
 
     /// <summary>清洗文本字段：剥离所有控制字符（含 \r / \n / \t / \0 / 0x00..0x1F / 0x7F..0x9F）。</summary>
@@ -277,9 +361,19 @@ public sealed class SpeakerTimelineBuilder
         return sb.ToString();
     }
 
+    /// <summary>48 kHz 采样数换算为四舍五入整数毫秒。</summary>
+    public static long SamplesToMs(long samples) =>
+        samples <= 0L ? 0L : (long)Math.Round(samples * 1000.0 / SampleRate, MidpointRounding.AwayFromZero);
+
+    /// <summary>判定说话人回放游标与回合墙钟之差是否触发 part 重锚（落后 &gt; 100 ms 或超前 &gt; 1000 ms）。</summary>
+    public static bool ShouldReanchor(double cursorMs, double wallMs) =>
+        (wallMs - cursorMs) > DriftBehindReanchorMs || (cursorMs - wallMs) > DriftAheadReanchorMs;
+
     /// <summary>
-    /// 收到说话人一帧音频（主线程调用）。
-    /// 无打开段或距上帧结束超过 800 ms 时开启新段；段内每 1000 ms 最多重评一次快照，变化则于 nowMs 切段。
+    /// 收到说话人一帧已成功入队的音频（主线程调用）。
+    /// 无打开段、样本不连续或距上帧结束超过 800 ms 时开启新段；
+    /// 频道切换或每 1000 ms 快照重评变化时切段并延续游标（超漂移阈值则重锚）；
+    /// 段内按 100 ms 落后 / 1000 ms 超前规则维护 wall-clock 放置锚点 parts。
     /// </summary>
     public void OnFrame(
         uint netId,
@@ -288,37 +382,63 @@ public sealed class SpeakerTimelineBuilder
         string? userid,
         string? channelCode,
         double nowMs,
-        double frameMs,
-        Func<SpeakerSnapshot?>? snapshotProvider)
+        long sampleOffset,
+        int sampleCount,
+        Func<SpeakerSnapshot?>? snapshotProvider,
+        string? trackId = null)
     {
+        if (sampleCount <= 0)
+            return;
+
         double clampedNow = nowMs < 0.0 || double.IsNaN(nowMs) || double.IsInfinity(nowMs) ? 0.0 : nowMs;
-        double clampedFrame = frameMs < 0.0 || double.IsNaN(frameMs) || double.IsInfinity(frameMs) ? 0.0 : frameMs;
+        long clampedOffset = sampleOffset < 0L ? 0L : sampleOffset;
+        double frameMs = sampleCount * 1000.0 / SampleRate;
         string cleanNick = CleanField(nickname);
         string cleanUser = CleanField(userid);
         string cleanChannel = CleanField(channelCode);
+        string resolvedTrackId = !string.IsNullOrEmpty(trackId) && RecordingFiles.IsValidTrackId(trackId)
+            ? trackId!
+            : RecordingFiles.FormatTrackId(playerId, netId);
 
         if (!_open.TryGetValue(netId, out OpenSegment? cur))
         {
-            OpenNew(netId, playerId, cleanNick, cleanUser, cleanChannel, clampedNow, clampedFrame,
+            OpenNew(
+                netId, playerId, resolvedTrackId, cleanNick, cleanUser, cleanChannel,
+                RoundMs(clampedNow), clampedNow + frameMs, clampedOffset, sampleCount,
                 EvalSnapshotId(snapshotProvider), clampedNow);
             return;
         }
 
-        // 距上一帧结束超过 800 ms：先以原段末（last frame time + frameMs）收尾旧段，再开新段
-        if (clampedNow - cur.EndMs > BurstGapMs)
+        // 防御：音轨切换或样本偏移不连续时必须收尾旧段再开新段，保证段内样本严格连续
+        if (!string.Equals(cur.TrackId, resolvedTrackId, StringComparison.Ordinal) ||
+            clampedOffset != cur.SampleOffset + cur.SampleCount)
         {
-            FinalizeSegment(cur, cur.EndMs);
+            FinalizeSegment(cur);
             _open.Remove(netId);
-            OpenNew(netId, playerId, cleanNick, cleanUser, cleanChannel, clampedNow, clampedFrame,
+            OpenNew(
+                netId, playerId, resolvedTrackId, cleanNick, cleanUser, cleanChannel,
+                RoundMs(clampedNow), clampedNow + frameMs, clampedOffset, sampleCount,
                 EvalSnapshotId(snapshotProvider), clampedNow);
             return;
         }
 
-        // 同一突发内频道切换：收尾旧段并开新段（仍遵守 1000 ms 快照重评节流）
+        // 距上一帧结束超过 800 ms：先收尾旧段，再按当前墙钟开新段
+        if (clampedNow - cur.LastPacketEndMs > BurstGapMs)
+        {
+            FinalizeSegment(cur);
+            _open.Remove(netId);
+            OpenNew(
+                netId, playerId, resolvedTrackId, cleanNick, cleanUser, cleanChannel,
+                RoundMs(clampedNow), clampedNow + frameMs, clampedOffset, sampleCount,
+                EvalSnapshotId(snapshotProvider), clampedNow);
+            return;
+        }
+
+        // 同一突发内频道切换：收尾旧段并开新段（仍遵守 1000 ms 快照重评节流；未超漂移阈值则无缝衔接游标）
         if (!string.Equals(cur.ChannelCode, cleanChannel, StringComparison.Ordinal))
         {
-            double splitEnd = Math.Max(cur.StartMs, Math.Min(cur.EndMs, clampedNow));
-            FinalizeSegment(cur, splitEnd);
+            double prevCursorMs = cur.CurrentCursorMs;
+            FinalizeSegment(cur);
             _open.Remove(netId);
 
             string? nextSnapId = cur.SnapshotId;
@@ -329,22 +449,29 @@ public sealed class SpeakerTimelineBuilder
                 nextEvalMs = clampedNow;
             }
 
-            OpenNew(netId, playerId, cleanNick, cleanUser, cleanChannel, clampedNow, clampedFrame,
+            long nextStartMs = ComputeContinuationStartMs(prevCursorMs, clampedNow);
+            OpenNew(
+                netId, playerId, resolvedTrackId, cleanNick, cleanUser, cleanChannel,
+                nextStartMs, clampedNow + frameMs, clampedOffset, sampleCount,
                 nextSnapId, nextEvalMs);
             return;
         }
 
-        // 持续讲话：每 1000 ms 最多重评一次快照；不同则在 nowMs 切段并开新段
+        // 持续讲话：每 1000 ms 最多重评一次快照；不同则切段并开新段（未超漂移阈值则无缝衔接游标）
         if (clampedNow - cur.LastSnapshotEvalMs >= SnapshotIntervalMs)
         {
             string? newSnapId = EvalSnapshotId(snapshotProvider);
             cur.LastSnapshotEvalMs = clampedNow;
             if (!string.Equals(newSnapId, cur.SnapshotId, StringComparison.Ordinal))
             {
-                double splitEnd = Math.Max(cur.StartMs, clampedNow);
-                FinalizeSegment(cur, splitEnd);
+                double prevCursorMs = cur.CurrentCursorMs;
+                FinalizeSegment(cur);
                 _open.Remove(netId);
-                OpenNew(netId, playerId, cleanNick, cleanUser, cleanChannel, clampedNow, clampedFrame,
+
+                long nextStartMs = ComputeContinuationStartMs(prevCursorMs, clampedNow);
+                OpenNew(
+                    netId, playerId, resolvedTrackId, cleanNick, cleanUser, cleanChannel,
+                    nextStartMs, clampedNow + frameMs, clampedOffset, sampleCount,
                     newSnapId, clampedNow);
                 return;
             }
@@ -353,17 +480,35 @@ public sealed class SpeakerTimelineBuilder
         cur.PlayerId = playerId;
         if (cleanNick.Length > 0) cur.Nickname = cleanNick;
         if (cleanUser.Length > 0) cur.UserId = cleanUser;
-        double candidateEnd = clampedNow + clampedFrame;
-        if (candidateEnd > cur.EndMs)
-            cur.EndMs = candidateEnd;
+
+        // 墙钟对齐放置锚点：回放游标漂移超出阈值（落后 > 100 ms 或超前 > 1000 ms）时开启新 part
+        double cursorMs = cur.CurrentCursorMs;
+        if (ShouldReanchor(cursorMs, clampedNow))
+        {
+            cur.Parts.Add(new PartRecord
+            {
+                StartMs = RoundMs(clampedNow),
+                SampleOffset = clampedOffset,
+                SampleCount = sampleCount,
+            });
+        }
+        else
+        {
+            cur.Parts[cur.Parts.Count - 1].SampleCount += sampleCount;
+        }
+
+        cur.SampleCount += sampleCount;
+        double candidateEnd = clampedNow + frameMs;
+        if (candidateEnd > cur.LastPacketEndMs)
+            cur.LastPacketEndMs = candidateEnd;
     }
 
-    /// <summary>说话人静默超时或离开：关闭其打开段（段末 = 最后一帧时间 + frameMs）。</summary>
+    /// <summary>说话人静默超时或离开：关闭其打开段。</summary>
     public void OnSpeakerGone(uint netId, double nowMs)
     {
         if (_open.TryGetValue(netId, out OpenSegment? cur))
         {
-            FinalizeSegment(cur, cur.EndMs);
+            FinalizeSegment(cur);
             _open.Remove(netId);
         }
     }
@@ -374,40 +519,23 @@ public sealed class SpeakerTimelineBuilder
         if (_open.Count == 0)
             return;
         foreach (OpenSegment cur in _open.Values)
-            FinalizeSegment(cur, cur.EndMs);
+            FinalizeSegment(cur);
         _open.Clear();
     }
 
     /// <summary>
-    /// 序列化为 sidecar JSON（version 1，round_wall_ms 时间基准）。
-    /// 当 previewFileName 为空或 sampleRate &lt;= 0 时，preview 字段输出 null。
+    /// 序列化为 speakers.json v2（layout = player_tracks，started_at 为 ISO-8601 UTC，round_wall_ms 时间基准）。
+    /// 若调用方未传入 finalized tracks（例如纯内存单测），将从已记录分段自动推导音轨元信息。
     /// </summary>
     public JObject ToJObject(
-        int sampleRate,
         long durationMs,
         int roundNumber,
-        DateTime roundStartLocal,
-        string? previewFileName = null)
+        DateTime roundStart,
+        IReadOnlyList<SpeakerTrackMeta>? finalizedTracks = null,
+        string? roundBase = null)
     {
         long safeDuration = Math.Max(0L, durationMs);
-        string startedAt = FormatIso8601WithOffset(roundStartLocal);
-
-        JToken previewToken;
-        string cleanPreviewFile = CleanField(previewFileName);
-        if (sampleRate > 0 && cleanPreviewFile.Length > 0)
-        {
-            previewToken = new JObject
-            {
-                ["file"] = cleanPreviewFile,
-                ["format"] = "wav",
-                ["sample_rate"] = sampleRate,
-                ["channels"] = 1,
-            };
-        }
-        else
-        {
-            previewToken = JValue.CreateNull();
-        }
+        string startedAtUtc = FormatIso8601Utc(roundStart);
 
         var snapshotsObj = new JObject();
         for (int i = 0; i < _snapshotsOrdered.Count; i++)
@@ -416,34 +544,37 @@ public sealed class SpeakerTimelineBuilder
             snapshotsObj[entry.Id] = entry.Snapshot.ToJObject();
         }
 
-        // 先按 start_ms、再按 player_id 排序（允许重叠）
-        var roundedSegments = _segments
-            .Select(seg =>
-            {
-                long start = Math.Max(0L, (long)Math.Round(seg.StartMs, MidpointRounding.AwayFromZero));
-                long end = Math.Max(start, (long)Math.Round(seg.EndMs, MidpointRounding.AwayFromZero));
-                return new
-                {
-                    StartMs = start,
-                    EndMs = end,
-                    seg.PlayerId,
-                    seg.Nickname,
-                    seg.UserId,
-                    seg.ChannelCode,
-                    seg.SnapshotId,
-                    seg.Sequence,
-                };
-            })
+        // 先按 start_ms、再按 player_id、再按 sequence 排序（允许不同说话人重叠）
+        var orderedSegments = _segments
             .OrderBy(s => s.StartMs)
             .ThenBy(s => s.PlayerId)
             .ThenBy(s => s.Sequence)
             .ToList();
 
+        long maxAudioEndMs = 0L;
         var segmentsArr = new JArray();
-        var participantMap = new Dictionary<(int PlayerId, string UserId), ParticipantAccumulator>();
+        var participantMap = new Dictionary<string, ParticipantAccumulator>(StringComparer.Ordinal);
 
-        foreach (var seg in roundedSegments)
+        foreach (ClosedSegment seg in orderedSegments)
         {
+            if (seg.EndMs > maxAudioEndMs)
+                maxAudioEndMs = seg.EndMs;
+
+            var partsArr = new JArray();
+            for (int i = 0; i < seg.Parts.Count; i++)
+            {
+                PartRecord p = seg.Parts[i];
+                partsArr.Add(new JObject
+                {
+                    ["start_ms"] = p.StartMs,
+                    ["sample_offset"] = p.SampleOffset,
+                    ["sample_count"] = p.SampleCount,
+                });
+            }
+
+            long byteOffset = WavDataOffset + seg.SampleOffset * BytesPerSample;
+            long byteLength = seg.SampleCount * BytesPerSample;
+
             segmentsArr.Add(new JObject
             {
                 ["start_ms"] = seg.StartMs,
@@ -451,53 +582,111 @@ public sealed class SpeakerTimelineBuilder
                 ["player_id"] = seg.PlayerId,
                 ["nickname"] = seg.Nickname,
                 ["userid"] = seg.UserId,
+                ["track_id"] = seg.TrackId,
                 ["channel_code"] = seg.ChannelCode,
                 ["snapshot_id"] = seg.SnapshotId != null ? (JToken)new JValue(seg.SnapshotId) : JValue.CreateNull(),
+                ["sample_offset"] = seg.SampleOffset,
+                ["sample_count"] = seg.SampleCount,
+                ["byte_offset"] = byteOffset,
+                ["byte_length"] = byteLength,
+                ["parts"] = partsArr,
             });
 
-            var key = (seg.PlayerId, seg.UserId);
-            if (!participantMap.TryGetValue(key, out ParticipantAccumulator? acc))
+            if (!participantMap.TryGetValue(seg.TrackId, out ParticipantAccumulator? acc))
             {
                 acc = new ParticipantAccumulator
                 {
                     PlayerId = seg.PlayerId,
                     UserId = seg.UserId,
                     Nickname = seg.Nickname,
+                    TrackId = seg.TrackId,
                 };
-                participantMap[key] = acc;
+                participantMap[seg.TrackId] = acc;
             }
-            else if (seg.Nickname.Length > 0)
+            else
             {
-                acc.Nickname = seg.Nickname;
+                if (seg.Nickname.Length > 0) acc.Nickname = seg.Nickname;
+                if (seg.UserId.Length > 0) acc.UserId = seg.UserId;
+                if (seg.PlayerId > 0) acc.PlayerId = seg.PlayerId;
             }
 
             acc.Segments++;
-            acc.SpeakingMs += Math.Max(0L, seg.EndMs - seg.StartMs);
+            acc.SpeakingMs += SamplesToMs(seg.SampleCount);
+            long sampleEnd = seg.SampleOffset + seg.SampleCount;
+            if (sampleEnd > acc.MaxSampleEnd)
+                acc.MaxSampleEnd = sampleEnd;
+        }
+
+        if (maxAudioEndMs > safeDuration)
+            safeDuration = maxAudioEndMs;
+
+        var tracksArr = new JArray();
+        if (finalizedTracks != null)
+        {
+            foreach (SpeakerTrackMeta track in finalizedTracks
+                         .OrderBy(t => t.PlayerId)
+                         .ThenBy(t => t.TrackId, StringComparer.Ordinal))
+            {
+                tracksArr.Add(track.ToJObject());
+            }
+        }
+        else
+        {
+            foreach (ParticipantAccumulator acc in participantMap.Values
+                         .OrderBy(p => p.PlayerId)
+                         .ThenBy(p => p.TrackId, StringComparer.Ordinal))
+            {
+                string fileName = !string.IsNullOrEmpty(roundBase)
+                    ? RecordingFiles.TrackFileName(roundBase!, acc.TrackId)
+                    : "player_" + acc.TrackId + RecordingFiles.WavSuffix;
+                var synthesized = new SpeakerTrackMeta(
+                    acc.TrackId,
+                    acc.PlayerId,
+                    acc.UserId,
+                    acc.Nickname,
+                    fileName,
+                    acc.MaxSampleEnd,
+                    WavDataOffset + acc.MaxSampleEnd * BytesPerSample,
+                    "");
+                tracksArr.Add(synthesized.ToJObject());
+            }
         }
 
         var participantsArr = new JArray();
         foreach (ParticipantAccumulator acc in participantMap.Values
                      .OrderBy(p => p.PlayerId)
-                     .ThenBy(p => p.UserId, StringComparer.Ordinal))
+                     .ThenBy(p => p.TrackId, StringComparer.Ordinal))
         {
             participantsArr.Add(new JObject
             {
                 ["player_id"] = acc.PlayerId,
                 ["userid"] = acc.UserId,
                 ["nickname"] = acc.Nickname,
+                ["track_id"] = acc.TrackId,
                 ["segments"] = acc.Segments,
                 ["speaking_ms"] = acc.SpeakingMs,
             });
         }
 
+        var audioObj = new JObject
+        {
+            ["sample_rate"] = SampleRate,
+            ["channels"] = Channels,
+            ["bits_per_sample"] = BitsPerSample,
+            ["format"] = AudioFormatName,
+            ["data_offset"] = WavDataOffset,
+        };
+
         return new JObject
         {
             ["version"] = FormatVersion,
+            ["layout"] = LayoutName,
             ["round_number"] = roundNumber,
-            ["started_at"] = startedAt,
+            ["started_at"] = startedAtUtc,
             ["timebase"] = TimebaseName,
             ["duration_ms"] = safeDuration,
-            ["preview"] = previewToken,
+            ["audio"] = audioObj,
+            ["tracks"] = tracksArr,
             ["snapshots"] = snapshotsObj,
             ["segments"] = segmentsArr,
             ["participants"] = participantsArr,
@@ -507,39 +696,70 @@ public sealed class SpeakerTimelineBuilder
     private void OpenNew(
         uint netId,
         int playerId,
+        string trackId,
         string cleanNick,
         string cleanUser,
         string cleanChannel,
-        double startMs,
-        double frameMs,
+        long startMs,
+        double lastPacketEndMs,
+        long sampleOffset,
+        int sampleCount,
         string? snapshotId,
         double lastEvalMs)
     {
-        _open[netId] = new OpenSegment
+        var seg = new OpenSegment
         {
             StartMs = startMs,
-            EndMs = startMs + frameMs,
+            LastPacketEndMs = lastPacketEndMs,
             PlayerId = playerId,
+            TrackId = trackId,
             Nickname = cleanNick,
             UserId = cleanUser,
             ChannelCode = cleanChannel,
             SnapshotId = snapshotId,
             LastSnapshotEvalMs = lastEvalMs,
+            SampleOffset = sampleOffset,
+            SampleCount = sampleCount,
         };
+        seg.Parts.Add(new PartRecord
+        {
+            StartMs = startMs,
+            SampleOffset = sampleOffset,
+            SampleCount = sampleCount,
+        });
+        _open[netId] = seg;
     }
 
-    private void FinalizeSegment(OpenSegment seg, double endMs)
+    private void FinalizeSegment(OpenSegment seg)
     {
-        double clampedEnd = Math.Max(seg.StartMs, endMs);
+        long endMs = seg.StartMs;
+        if (seg.Parts.Count == 1)
+        {
+            endMs = seg.StartMs + SamplesToMs(seg.SampleCount);
+        }
+        else
+        {
+            for (int i = 0; i < seg.Parts.Count; i++)
+            {
+                long partEnd = seg.Parts[i].EndMsRounded;
+                if (partEnd > endMs)
+                    endMs = partEnd;
+            }
+        }
+
         _segments.Add(new ClosedSegment
         {
             StartMs = seg.StartMs,
-            EndMs = clampedEnd,
+            EndMs = Math.Max(seg.StartMs, endMs),
             PlayerId = seg.PlayerId,
+            TrackId = seg.TrackId,
             Nickname = seg.Nickname,
             UserId = seg.UserId,
             ChannelCode = seg.ChannelCode,
             SnapshotId = seg.SnapshotId,
+            SampleOffset = seg.SampleOffset,
+            SampleCount = seg.SampleCount,
+            Parts = new List<PartRecord>(seg.Parts),
             Sequence = _segments.Count,
         });
     }
@@ -565,18 +785,21 @@ public sealed class SpeakerTimelineBuilder
         return id;
     }
 
-    private static string FormatIso8601WithOffset(DateTime dt)
+    private static long ComputeContinuationStartMs(double prevCursorMs, double wallMs) =>
+        ShouldReanchor(prevCursorMs, wallMs) ? RoundMs(wallMs) : RoundMs(prevCursorMs);
+
+    private static long RoundMs(double ms) =>
+        Math.Max(0L, (long)Math.Round(ms, MidpointRounding.AwayFromZero));
+
+    public static string FormatIso8601Utc(DateTime dt)
     {
-        DateTimeOffset dto;
+        DateTime utc;
         if (dt.Kind == DateTimeKind.Utc)
-        {
-            dto = new DateTimeOffset(dt, TimeSpan.Zero);
-        }
+            utc = dt;
+        else if (dt.Kind == DateTimeKind.Local)
+            utc = dt.ToUniversalTime();
         else
-        {
-            try { dto = new DateTimeOffset(dt); }
-            catch (ArgumentOutOfRangeException) { dto = new DateTimeOffset(dt, TimeSpan.Zero); }
-        }
-        return dto.ToString("o", CultureInfo.InvariantCulture);
+            utc = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+        return utc.ToString("o", CultureInfo.InvariantCulture);
     }
 }

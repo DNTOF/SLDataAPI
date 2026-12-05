@@ -119,15 +119,15 @@ public class Config
     //    v2.5.3 时间轴按频道对齐，代号 Bay of Pigs Invasion / Apollo 11's Tapes；v2.5.3-Patch 稳定性加固，代号 FI-STM） ==================
 
     /// <summary>
-    /// 是否自动保存每局游戏的语音录音：一条混合音轨（WAV 48kHz/16bit/单声道）
-    /// + 一份时间轴日志（谁在什么时候说了多久，含 steamid/角色/频道）。
+    /// 是否自动保存每局游戏的语音录音：按说话人分轨的原始语音 WAV（48kHz/16bit/单声道，&lt;base&gt;.player_&lt;track_id&gt;.wav）
+    /// + 说话人时间轴与状态快照索引（&lt;base&gt;.speakers.json）+ 时间轴日志（&lt;base&gt;.timeline.log）。
     /// 用于游戏不公平问题的取证。需要 voice_enabled=true（复用语音解码管线）。
     /// </summary>
     public bool VoiceRecordEnabled { get; set; } = false;
 
     /// <summary>
-    /// 最多保留多少局游戏的录音（按最近时间排序，超出自动删除最旧的 wav+时间轴）。
-    /// 0 或负数 = 不清理（注意磁盘占用）。参考占用：约 5.5MB/分钟/局。
+    /// 最多保留多少局游戏的录音（按最近时间排序，超出自动删除最旧的整局文件）。
+    /// 0 或负数 = 不清理（注意磁盘占用）。
     /// </summary>
     public int VoiceRecordMaxRounds { get; set; } = 10;
 
@@ -136,18 +136,6 @@ public class Config
     /// %AppData%/SCP Secret Laboratory/SLDataAPI/VoiceRecords。
     /// </summary>
     public string VoiceRecordDir { get; set; } = "";
-
-    /// <summary>
-    /// 是否同时生成与回合墙钟对齐的 16 kHz 单声道预览混音（&lt;base&gt;.preview.wav，存于 zip 同目录，不打入 zip）。
-    /// 默认开启；关闭时不生成预览文件，且 &lt;base&gt;.speakers.json 中 preview 字段为 null。
-    /// </summary>
-    public bool VoicePreviewEnabled { get; set; } = true;
-
-    /// <summary>
-    /// 单局墙钟预览混音的最大时长（分钟），默认 90（≤0 取 90，钳制范围 1..600）。
-    /// 超过上限后停止写入预览混音（仅告警一次），原始分轨 WAV、时间轴、speakers.json 与 zip 不受影响。
-    /// </summary>
-    public int VoicePreviewMaxMinutes { get; set; } = 90;
 
     // ================== 语音 zip WebDAV 自动上传（v2.6.0 PEAK，默认关闭；仅 https://） ==================
 

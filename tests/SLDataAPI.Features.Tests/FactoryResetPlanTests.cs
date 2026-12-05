@@ -227,12 +227,13 @@ public class FactoryResetPlanTests : IDisposable
         string configYml = Path.Combine(cfgDir, "config.yml");
         string stateFile = Path.Combine(sharedDataDir, "extra_state.json");
         string voiceZip = Path.Combine(voiceDir, "voice_round_1_20261205_120000.zip");
-        string voicePreview = Path.Combine(voiceDir, "voice_round_1_20261205_120000.preview.wav");
+        string voiceTrack = Path.Combine(voiceDir, "voice_round_1_20261205_120000.player_p7.wav");
+        string voiceTrackNet = Path.Combine(voiceDir, "voice_round_1_20261205_120000.player_n42.wav");
         string voiceSidecar = Path.Combine(voiceDir, "voice_round_1_20261205_120000.speakers.json");
         string replayFile = Path.Combine(replayDir, "replay_round_1_20261205_120000.json");
         string customRecording = Path.Combine(customVoiceDir, "custom_note.txt");
 
-        foreach (string f in new[] { configYml, stateFile, voiceZip, voicePreview, voiceSidecar, replayFile, customRecording })
+        foreach (string f in new[] { configYml, stateFile, voiceZip, voiceTrack, voiceTrackNet, voiceSidecar, replayFile, customRecording })
             File.WriteAllText(f, "data-" + Path.GetFileName(f));
 
         // Even when sharedDataDir (containing VoiceRecords/Replays) and cfgDir (containing customVoiceDir) are scanned,
@@ -246,7 +247,8 @@ public class FactoryResetPlanTests : IDisposable
         Assert.Contains(Path.GetFullPath(configYml), plan.DeleteFiles);
         Assert.Contains(Path.GetFullPath(stateFile), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(voiceZip), plan.DeleteFiles);
-        Assert.DoesNotContain(Path.GetFullPath(voicePreview), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(voiceTrack), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(voiceTrackNet), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(voiceSidecar), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(replayFile), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(customRecording), plan.DeleteFiles);
@@ -258,7 +260,8 @@ public class FactoryResetPlanTests : IDisposable
         Assert.False(File.Exists(configYml));
         Assert.False(File.Exists(stateFile));
         Assert.True(File.Exists(voiceZip));
-        Assert.True(File.Exists(voicePreview));
+        Assert.True(File.Exists(voiceTrack));
+        Assert.True(File.Exists(voiceTrackNet));
         Assert.True(File.Exists(voiceSidecar));
         Assert.True(File.Exists(replayFile));
         Assert.True(File.Exists(customRecording));

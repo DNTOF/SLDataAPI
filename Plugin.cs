@@ -110,7 +110,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             $"{(dataPlaneOk ? "" : "（数据口已关闭）")}，" +
             $"control={(Config.ControlEnabled ? $"{Config.ControlTransport} 模式，API Key 鉴权" : "关闭")}，" +
             $"voice={(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}，" +
-            $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局，预览={(Config.VoicePreviewEnabled ? $"开/{PreviewMixWriter.NormalizeMaxMinutes(Config.VoicePreviewMaxMinutes)}m" : "关")})" : "关")}，" +
+            $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局，按玩家分轨)" : "关")}，" +
             $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，" +
             $"danger_zone={(Config.DangerZoneEnabled ? $"开(仅 root Key + 原生 TLS；files={(Config.DangerFilesEnabled ? "开" : "关")}，terminal={(Config.DangerTerminalEnabled ? "开" : "关")}，recordings={(Config.DangerRecordingsEnabled ? "开" : "关")}，plugins={(Config.DangerPluginsEnabled ? "开" : "关")}，replays={(Config.DangerReplaysEnabled ? "开" : "关")})" : "关")}，language={Localization.Language}。");
 
@@ -139,9 +139,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         VoiceRecorder.Configure(
             Config.VoiceRecordEnabled,
             Config.VoiceRecordMaxRounds,
-            Config.VoiceRecordDir,
-            Config.VoicePreviewEnabled,
-            Config.VoicePreviewMaxMinutes);
+            Config.VoiceRecordDir);
 
         // 注册全部审计文件路径及受保护目录（录音目录 + 危险区插件暂存目录）至文件守卫（尊重自定义路径；不主动创建目录）
         AuditFileGuard.ClearRegisteredPaths();

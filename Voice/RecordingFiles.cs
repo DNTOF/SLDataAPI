@@ -4,7 +4,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace SLDataAPI.Voice;
 
@@ -12,12 +14,12 @@ namespace SLDataAPI.Voice;
 /// 语音录音文件名与保留分组纯逻辑辅助（仅依赖 BCL，可供单元测试直接链接）。
 ///
 /// 一局录音在同一目录下可能产出以下同组文件（共享基础名 &lt;base&gt; = voice_round_&lt;n&gt;_&lt;yyyyMMdd_HHmmss&gt;）：
-///   - &lt;base&gt;.zip                  取证归档包（含各频道 48kHz WAV、timeline.log 与 speakers.json 副本）
-///   - &lt;base&gt;.timeline.log         散件时间轴（定稿打包前/失败兜底时存在）
-///   - &lt;base&gt;.&lt;Channel&gt;.wav        散件频道分轨 WAV（定稿打包前/失败兜底时存在）
-///   - &lt;base&gt;.preview.wav          16kHz 单声道墙钟预览混音（与 zip 同目录，不打入 zip）
-///   - &lt;base&gt;.preview.pcm          预览混音临时原始 PCM（定稿完成后删除，失败兜底时由清理回收）
-///   - &lt;base&gt;.speakers.json        说话人分段与状态快照 sidecar（与 zip 同目录，同时 zip 内有一份副本）
+///   - &lt;base&gt;.zip                       取证归档包（含全部玩家音轨 WAV、timeline.log 与 speakers.json）
+///   - &lt;base&gt;.zip.sldtmp                zip 打包临时文件（写完后原子改名为 .zip）
+///   - &lt;base&gt;.player_&lt;track_id&gt;.wav     按说话人分轨的 48 kHz / 16-bit / 单声道原始语音 WAV（定稿后保留在 zip 同目录供流式读取与实时混音）
+///   - &lt;base&gt;.speakers.json             说话人分段、音轨索引与状态快照 sidecar（v2，定稿后保留在 zip 同目录）
+///   - &lt;base&gt;.timeline.log              散件时间轴（定稿打包前/失败兜底时存在，打包成功后删除散件）
+///   - &lt;base&gt;.&lt;Channel&gt;.wav             旧版 2.6.3 遗留频道分轨 WAV（保留分组仍可识别清理）
 /// </summary>
 public static class RecordingFiles
 {
@@ -25,17 +27,38 @@ public static class RecordingFiles
     public const string ReplayRoundPrefix = "replay_round_";
 
     public const string ZipSuffix = ".zip";
+
     /// <summary>zip 打包临时文件后缀：写完后原子改名为 .zip，保证 zip 存在即完整（列表/下载据此判定定稿）。</summary>
     public const string ZipTempSuffix = ".zip.sldtmp";
+
     public const string TimelineSuffix = ".timeline.log";
-    public const string PreviewSuffix = ".preview.wav";
-    public const string PreviewTempSuffix = ".preview.pcm";
     public const string SpeakersSuffix = ".speakers.json";
     public const string WavSuffix = ".wav";
 
-    public static string PreviewFileName(string roundBase) => (roundBase ?? "") + PreviewSuffix;
+    public const string PlayerTrackSegmentPrefix = ".player_";
+    public const string MixDownloadSuffix = ".mix.wav";
 
-    public static string PreviewTempFileName(string roundBase) => (roundBase ?? "") + PreviewTempSuffix;
+    private static readonly Regex TrackIdRegex = new Regex(
+        @"\A(p[0-9]{1,9}|n[0-9]{1,10})\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>校验 track_id 是否严格匹配 <c>^(p[0-9]{1,9}|n[0-9]{1,10})$</c>。</summary>
+    public static bool IsValidTrackId(string? trackId) =>
+        !string.IsNullOrEmpty(trackId) && TrackIdRegex.IsMatch(trackId!);
+
+    /// <summary>
+    /// 按玩家 ID 与 netId 生成规范 track_id：PlayerId &gt; 0 时为 <c>p&lt;PlayerId&gt;</c>，否则为 <c>n&lt;netId&gt;</c>。
+    /// </summary>
+    public static string FormatTrackId(int playerId, uint netId) =>
+        playerId > 0 && playerId <= 999999999
+            ? "p" + playerId.ToString(CultureInfo.InvariantCulture)
+            : "n" + netId.ToString(CultureInfo.InvariantCulture);
+
+    public static string TrackFileName(string roundBase, string trackId) =>
+        (roundBase ?? "") + PlayerTrackSegmentPrefix + (trackId ?? "") + WavSuffix;
+
+    public static string MixDownloadFileName(string roundBase) =>
+        (roundBase ?? "") + MixDownloadSuffix;
 
     public static string SpeakersFileName(string roundBase) => (roundBase ?? "") + SpeakersSuffix;
 
@@ -44,8 +67,40 @@ public static class RecordingFiles
     public static string TimelineFileName(string roundBase) => (roundBase ?? "") + TimelineSuffix;
 
     /// <summary>
+    /// 识别并解析按玩家分轨 WAV 文件名（<c>&lt;base&gt;.player_&lt;track_id&gt;.wav</c>）。
+    /// 成功时返回局基础名与规范小写的 <c>track_id</c>；非玩家分轨文件（如旧版频道 WAV）返回 false。
+    /// </summary>
+    public static bool TryParsePlayerTrackFileName(string? fileName, out string roundBase, out string trackId)
+    {
+        roundBase = "";
+        trackId = "";
+
+        string name = ExtractFileName(fileName);
+        if (!EndsWithIgnoreCase(name, WavSuffix))
+            return false;
+
+        string stem = name.Substring(0, name.Length - WavSuffix.Length);
+        int dot = stem.LastIndexOf('.');
+        if (dot <= 0)
+            return false;
+
+        string segment = stem.Substring(dot + 1);
+        const string prefix = "player_";
+        if (segment.Length <= prefix.Length || !segment.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string candidateTrackId = segment.Substring(prefix.Length).ToLowerInvariant();
+        if (!IsValidTrackId(candidateTrackId))
+            return false;
+
+        roundBase = stem.Substring(0, dot);
+        trackId = candidateTrackId;
+        return roundBase.Length > 0;
+    }
+
+    /// <summary>
     /// 把录音文件名（或完整路径）归到局基础名：识别并剥离
-    /// .zip / .timeline.log / .preview.wav / .preview.pcm / .speakers.json / .&lt;Channel&gt;.wav 后缀。
+    /// .zip / .zip.sldtmp / .timeline.log / .speakers.json / .player_&lt;track_id&gt;.wav / .&lt;Channel&gt;.wav 后缀。
     /// </summary>
     public static string RoundBaseOf(string? fileName)
     {
@@ -55,10 +110,6 @@ public static class RecordingFiles
 
         if (EndsWithIgnoreCase(name, TimelineSuffix))
             return name.Substring(0, name.Length - TimelineSuffix.Length);
-        if (EndsWithIgnoreCase(name, PreviewSuffix))
-            return name.Substring(0, name.Length - PreviewSuffix.Length);
-        if (EndsWithIgnoreCase(name, PreviewTempSuffix))
-            return name.Substring(0, name.Length - PreviewTempSuffix.Length);
         if (EndsWithIgnoreCase(name, SpeakersSuffix))
             return name.Substring(0, name.Length - SpeakersSuffix.Length);
         if (EndsWithIgnoreCase(name, ZipSuffix))
@@ -92,8 +143,6 @@ public static class RecordingFiles
             EndsWithIgnoreCase(name, ZipSuffix) ||
             EndsWithIgnoreCase(name, ZipTempSuffix) ||
             EndsWithIgnoreCase(name, TimelineSuffix) ||
-            EndsWithIgnoreCase(name, PreviewSuffix) ||
-            EndsWithIgnoreCase(name, PreviewTempSuffix) ||
             EndsWithIgnoreCase(name, SpeakersSuffix) ||
             EndsWithIgnoreCase(name, WavSuffix);
 

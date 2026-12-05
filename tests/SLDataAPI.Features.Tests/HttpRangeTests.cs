@@ -137,4 +137,58 @@ public sealed class HttpRangeTests
     {
         Assert.Equal(expected, HttpRange.ShouldAuditPreRangeError(header));
     }
+
+    [Theory]
+    [InlineData("0", true, 0.0)]
+    [InlineData("5000", true, 5000.0)]
+    [InlineData("1234.5", true, 1234.5)]
+    [InlineData("  250  ", true, 250.0)]
+    [InlineData("", false, 0.0)]
+    [InlineData(null, false, 0.0)]
+    [InlineData("-1", false, 0.0)]
+    [InlineData("+10", false, 0.0)]
+    [InlineData("1e5", false, 0.0)]
+    [InlineData("NaN", false, 0.0)]
+    [InlineData("Infinity", false, 0.0)]
+    [InlineData("abc", false, 0.0)]
+    public void TryParseTimeSeekMs_ValidatesNonNegativeDecimalMilliseconds(string? raw, bool expectedOk, double expectedMs)
+    {
+        bool ok = HttpRange.TryParseTimeSeekMs(raw, out double actual);
+        Assert.Equal(expectedOk, ok);
+        if (expectedOk)
+            Assert.Equal(expectedMs, actual, precision: 6);
+    }
+
+    [Fact]
+    public void SelectForWavTimeSeek_MapsMsTo48kWavByteOffsetAndAlwaysAudits()
+    {
+        // 10s WAV = 44 + 480000 * 2 = 960044 bytes
+        long total = 44L + 10_000L * 48L * 2L;
+
+        HttpRangeSelection atZero = HttpRange.SelectForWavTimeSeek(0.0, total);
+        Assert.Equal(206, atZero.Status);
+        Assert.Equal(44L, atZero.Start);
+        Assert.Equal(total - 44L, atZero.Length);
+        Assert.Equal($"bytes 44-{total - 1}/{total}", atZero.ContentRangeHeader);
+        Assert.True(atZero.ShouldAudit);
+
+        HttpRangeSelection atMid = HttpRange.SelectForWavTimeSeek(5000.0, total);
+        Assert.Equal(206, atMid.Status);
+        Assert.Equal(44L + 240_000L * 2L, atMid.Start);
+        Assert.Equal(480_000L, atMid.Length);
+        Assert.Equal($"bytes 480044-{total - 1}/{total}", atMid.ContentRangeHeader);
+        Assert.True(atMid.ShouldAudit);
+
+        // At exact end -> 416
+        HttpRangeSelection atEnd = HttpRange.SelectForWavTimeSeek(10000.0, total);
+        Assert.Equal(416, atEnd.Status);
+        Assert.Equal($"bytes */{total}", atEnd.ContentRangeHeader);
+        Assert.True(atEnd.ShouldAudit);
+
+        // Empty 44-byte WAV at t=0 -> 416
+        HttpRangeSelection emptyWav = HttpRange.SelectForWavTimeSeek(0.0, 44L);
+        Assert.Equal(416, emptyWav.Status);
+        Assert.Equal("bytes */44", emptyWav.ContentRangeHeader);
+        Assert.True(emptyWav.ShouldAudit);
+    }
 }

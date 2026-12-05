@@ -45,7 +45,7 @@
     <Compile Include="..\..\Services\LogUsagePolicy.cs" Link="LogUsagePolicy.cs" />
     <Compile Include="..\..\Voice\RecordingFiles.cs" Link="RecordingFiles.cs" />
     <Compile Include="..\..\Voice\SpeakerTimelineBuilder.cs" Link="SpeakerTimelineBuilder.cs" />
-    <Compile Include="..\..\Voice\PreviewMixWriter.cs" Link="PreviewMixWriter.cs" />
+    <Compile Include="..\..\Voice\RecordingMixer.cs" Link="RecordingMixer.cs" />
     <Compile Include="..\..\Voice\RecordingCatalog.cs" Link="RecordingCatalog.cs" />
     <Compile Include="..\..\Services\HttpRange.cs" Link="HttpRange.cs" />
     <Compile Include="..\..\Services\UpdateCheckLogic.cs" Link="UpdateCheckLogic.cs" />

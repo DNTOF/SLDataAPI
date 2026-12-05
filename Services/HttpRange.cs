@@ -214,6 +214,69 @@ public static class HttpRange
     public static bool ShouldAuditPreRangeError(string? rangeHeader) =>
         Parse(rangeHeader).StartsAtZero;
 
+    /// <summary>
+    /// 解析流式时间跳转参数 <c>t_ms</c>（仅接受非负有限十进制数，拒绝负号、科学计数法与 NaN/Infinity）。
+    /// </summary>
+    public static bool TryParseTimeSeekMs(string? rawTMs, out double tMs)
+    {
+        tMs = 0.0;
+        if (string.IsNullOrWhiteSpace(rawTMs))
+            return false;
+
+        string trimmed = rawTMs!.Trim();
+        if (!double.TryParse(
+                trimmed,
+                NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture,
+                out double parsed))
+        {
+            return false;
+        }
+
+        if (double.IsNaN(parsed) || double.IsInfinity(parsed) || parsed < 0.0)
+            return false;
+
+        tMs = parsed;
+        return true;
+    }
+
+    /// <summary>
+    /// 将 48 kHz / 16-bit / 单声道 WAV 的毫秒位置换算为字节偏移：<c>44 + round(t_ms * 48) * 2</c>。
+    /// 超出 <c>long.MaxValue</c> 时饱和为 <c>long.MaxValue</c>（后续判定为 416）。
+    /// </summary>
+    public static bool TryComputeWavByteOffsetForMs(double tMs, out long byteOffset)
+    {
+        byteOffset = 0L;
+        if (double.IsNaN(tMs) || double.IsInfinity(tMs) || tMs < 0.0)
+            return false;
+
+        const double maxSafeMs = (double)(long.MaxValue - 44L) / 96.0;
+        if (tMs >= maxSafeMs)
+        {
+            byteOffset = long.MaxValue;
+            return true;
+        }
+
+        long sample = (long)Math.Round(tMs * 48.0, MidpointRounding.AwayFromZero);
+        byteOffset = 44L + sample * 2L;
+        return true;
+    }
+
+    /// <summary>
+    /// 无 <c>Range</c> 请求头且提供 <c>t_ms</c> 时的 206 范围选择：
+    /// 起点 <c>44 + round(t_ms * 48) * 2</c> 到资源末尾；起点 &gt;= totalLength 返回 416。
+    /// 因无 Range 头，始终计入审计（<c>shouldAudit: true</c>）。
+    /// </summary>
+    public static HttpRangeSelection SelectForWavTimeSeek(double tMs, long totalLength)
+    {
+        long safeTotal = totalLength < 0L ? 0L : totalLength;
+        if (!TryComputeWavByteOffsetForMs(tMs, out long startByte) || safeTotal == 0L || startByte >= safeTotal)
+            return new HttpRangeSelection(416, 0L, 0L, safeTotal, shouldAudit: true);
+
+        long len = safeTotal - startByte;
+        return new HttpRangeSelection(206, startByte, len, safeTotal, shouldAudit: true);
+    }
+
     private static bool TryParseNonNegativeInt64(string text, out long value)
     {
         value = 0L;

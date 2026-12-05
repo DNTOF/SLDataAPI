@@ -30,11 +30,12 @@ public sealed class ApiKeyPrincipal
 {
     public string Id { get; set; } = "";
     public string Template { get; set; } = "";
+    public bool IsRoot => RootKeyPolicy.IsRootTemplate(Template);
     public IReadOnlyDictionary<string, EndpointGrant> Grants { get; set; } =
         new Dictionary<string, EndpointGrant>();
 
     public bool Allows(string path, bool wantWrite) =>
-        EndpointAcl.IsAllowed(Grants, path, wantWrite);
+        IsRoot ? !string.IsNullOrEmpty(path) : EndpointAcl.IsAllowed(Grants, path, wantWrite);
 }
 
 /// <summary>
@@ -191,26 +192,41 @@ public static class ApiKeyService
     }
 
     /// <summary>创建 Key。明文仅通过 out plaintext 返回一次。远程执行上下文一律拒绝（CLI 另要求本地控制台 sender）。</summary>
-    public static bool TryCreate(string id, string template, string? note, out string plaintext, out string error)
+    public static bool TryCreate(string id, string template, string? note, out string plaintext, out string error) =>
+        TryCreate(id, template, note, out plaintext, out error, out _);
+
+    /// <summary>创建普通 Key（duty / admin），同时输出稳定错误码；root 只能通过 <see cref="TryCreateRoot"/> 创建。</summary>
+    public static bool TryCreate(
+        string id, string template, string? note,
+        out string plaintext, out string error, out string errorCode)
     {
         plaintext = "";
         error = "";
+        errorCode = "";
         if (RemoteCommandGuard.RejectIfRemote(out error))
+        {
+            errorCode = RemoteCommandGuard.RemoteDenyCode;
             return false;
+        }
         id = (id ?? "").Trim();
         template = (template ?? "").Trim().ToLowerInvariant();
+
+        if (!RootKeyPolicy.ValidateNormalCreate(id, template, out errorCode, out error))
+            return false;
 
         if (string.IsNullOrEmpty(id) || id.Length > 64 ||
             id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
             id.IndexOf(' ') >= 0)
         {
+            errorCode = Localization.CodeInvalidArgument;
             error = "id 非法（非空、无空格、无路径非法字符、≤64）";
             return false;
         }
 
         if (template is not ("duty" or "admin"))
         {
-            error = "template 仅支持 duty 或 admin";
+            errorCode = Localization.CodeInvalidArgument;
+            error = "template 仅支持 duty 或 admin（root 请使用 sldataapi apikey create-root）";
             return false;
         }
 
@@ -218,6 +234,7 @@ public static class ApiKeyService
         {
             if (_keys.Any(k => string.Equals(k.Id, id, StringComparison.OrdinalIgnoreCase)))
             {
+                errorCode = Localization.CodeConflict;
                 error = $"id 已存在: {id}";
                 return false;
             }
@@ -240,17 +257,67 @@ public static class ApiKeyService
         return true;
     }
 
-    public static bool TryRevoke(string id, out string error)
+    /// <summary>
+    /// 创建唯一 root Key（id 固定为 root，template 固定为 root，前缀 sld_root_）。
+    /// 每台服务器仅允许一把；二次创建返回 code=root_key_exists。远程执行上下文一律拒绝。
+    /// </summary>
+    public static bool TryCreateRoot(
+        string? note, out string plaintext, out string error, out string errorCode)
+    {
+        plaintext = "";
+        error = "";
+        errorCode = "";
+        if (RemoteCommandGuard.RejectIfRemote(out error))
+        {
+            errorCode = RemoteCommandGuard.RemoteDenyCode;
+            return false;
+        }
+
+        lock (Gate)
+        {
+            if (!RootKeyPolicy.ValidateCreateRoot(BuildRootSnapshotsUnlocked(), out errorCode, out error))
+                return false;
+
+            plaintext = RootKeyPolicy.RootKeyPrefix + GenerateSecret(24);
+            var rec = new ApiKeyRecord
+            {
+                Id = RootKeyPolicy.RootKeyId,
+                Template = RootKeyPolicy.RootRole,
+                Fingerprint = EndpointAcl.Fingerprint(plaintext),
+                CreatedAt = DateTime.UtcNow.ToString("o"),
+                Note = note ?? "",
+            };
+            _keys.Add(rec);
+            SaveUnlocked();
+            RebuildIndexUnlocked();
+        }
+
+        return true;
+    }
+
+    public static bool TryRevoke(string id, out string error) =>
+        TryRevoke(id, out error, out _);
+
+    public static bool TryRevoke(string id, out string error, out string errorCode)
     {
         error = "";
+        errorCode = "";
         if (RemoteCommandGuard.RejectIfRemote(out error))
+        {
+            errorCode = RemoteCommandGuard.RemoteDenyCode;
             return false;
+        }
         id = (id ?? "").Trim();
         lock (Gate)
         {
+            var existing = _keys.FirstOrDefault(k => string.Equals(k.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (!RootKeyPolicy.ValidateRevoke(id, existing?.Template, out errorCode, out error))
+                return false;
+
             int n = _keys.RemoveAll(k => string.Equals(k.Id, id, StringComparison.OrdinalIgnoreCase));
             if (n == 0)
             {
+                errorCode = Localization.CodeNotFound;
                 error = $"未找到 id: {id}";
                 return false;
             }
@@ -313,7 +380,7 @@ public static class ApiKeyService
         var sb = new StringBuilder();
         sb.AppendLine("# apikey.config — API Key 与端点权限（SLDataAPI v2.6.0，代号 PEAK）");
         sb.AppendLine("# 密钥明文不会写回此文件；此处只存不可逆指纹 + 权限");
-        sb.AppendLine("# 管理命令：sldataapi apikey create|revoke|list");
+        sb.AppendLine("# 管理命令：sldataapi apikey create|create-root|revoke|list");
         sb.AppendLine();
         sb.AppendLine($"endpoint_catalog_version: {EndpointAcl.CurrentCatalogVersion}");
         sb.AppendLine("endpoint_catalog:");
@@ -387,6 +454,11 @@ public static class ApiKeyService
                 {
                     string name = kv.Key?.ToString() ?? "";
                     if (string.IsNullOrEmpty(name)) continue;
+                    if (!RootKeyPolicy.CanRedefineTemplate(name))
+                    {
+                        Log.Warn("[SLDataAPI] apikey.config 的 templates 中不允许重定义内置模板 root，已忽略。");
+                        continue;
+                    }
                     _templates[name] = kv.Value!;
                 }
             }
@@ -420,14 +492,27 @@ public static class ApiKeyService
         Log.Info($"[SLDataAPI] apikey.config 已加载：{_keys.Count} 把 Key，路径 {_path}");
     }
 
+    private static List<RootKeyRecordInfo> BuildRootSnapshotsUnlocked() =>
+        _keys.Select(k => new RootKeyRecordInfo(k.Id, k.Template, k.Fingerprint)).ToList();
+
     private static void RebuildIndexUnlocked()
     {
         _byFingerprint = new Dictionary<string, ApiKeyPrincipal>(StringComparer.OrdinalIgnoreCase);
-        foreach (var rec in _keys)
+        var evaluation = RootKeyPolicy.EvaluateLoadedRecords(BuildRootSnapshotsUnlocked());
+        if (evaluation.RootIntegrityFailed && !string.IsNullOrEmpty(evaluation.ErrorMessage))
+            Log.Error("[SLDataAPI] " + evaluation.ErrorMessage);
+
+        for (int i = 0; i < _keys.Count; i++)
         {
-            var tmplEndpoints = ResolveTemplateEndpoints(rec.Template);
+            if (!evaluation.IsAuthenticableIndex(i))
+                continue;
+
+            var rec = _keys[i];
+            bool isRoot = RootKeyPolicy.IsRootTemplate(rec.Template);
+            var tmplEndpoints = isRoot ? null : ResolveTemplateEndpoints(rec.Template);
+            var overrides = isRoot ? null : rec.EndpointsOverride;
             var grants = EndpointAcl.MergeEffective(
-                rec.Template, tmplEndpoints, rec.EndpointsOverride, _catalog);
+                rec.Template, tmplEndpoints, overrides, _catalog);
             _byFingerprint[rec.Fingerprint] = new ApiKeyPrincipal
             {
                 Id = rec.Id,
@@ -487,7 +572,8 @@ public static class ApiKeyService
                     ["created_at"] = k.CreatedAt,
                     ["note"] = k.Note ?? "",
                 };
-                if (k.EndpointsOverride != null && k.EndpointsOverride.Count > 0)
+                if (!RootKeyPolicy.IsRootTemplate(k.Template) &&
+                    k.EndpointsOverride != null && k.EndpointsOverride.Count > 0)
                     d["endpoints_override"] = k.EndpointsOverride.ToDictionary(
                         kv => (object)kv.Key, kv => kv.Value);
                 return (object)d;
@@ -527,7 +613,11 @@ public static class ApiKeyService
 
         var outMap = new Dictionary<object, object>();
         foreach (var kv in _templates)
+        {
+            if (!RootKeyPolicy.CanRedefineTemplate(kv.Key))
+                continue;
             outMap[kv.Key] = kv.Value;
+        }
         return outMap;
     }
 

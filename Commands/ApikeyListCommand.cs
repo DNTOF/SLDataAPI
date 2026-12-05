@@ -36,7 +36,8 @@ public sealed class ApikeyListCommand : ICommand
         sb.AppendLine($"共 {list.Count} 把 Key：");
         foreach (var k in list)
         {
-            sb.AppendLine($"- id={k.Id}  template={k.Template}  created={k.CreatedAt}  note={k.Note}");
+            string fpPrefix = RootKeyPolicy.FormatFingerprintPrefix(k.Fingerprint);
+            sb.AppendLine($"- id={k.Id}  template={k.Template}  created={k.CreatedAt}  fp={fpPrefix}  note={k.Note}");
         }
         response = sb.ToString();
         return true;

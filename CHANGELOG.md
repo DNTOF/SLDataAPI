@@ -2,16 +2,42 @@
 
 ## Unreleased
 
-### 远程系统终端（默认关闭，仅限 admin Key）
+### 危险区重构（Danger Zone）、唯一 `root` Key、出厂重置与日志空间告警
 
-- 新增可选的远程系统终端功能（`terminal_enabled: false` 默认关闭；关闭时返回 `404` `service_unavailable`，绝不派生任何子进程）：
-  - 单次执行：`POST /control/terminal/exec`（以及 `control_transport: ws` 下 `/control` / `/ws/control` 的同名 `call`），接收 `command` 与受配置上限钳制的可选 `timeout_seconds`，经配置的 Shell 执行并返回 `stdout`、`stderr`、`exit_code`、`timed_out`、`truncated`、`duration_ms`；超时强制终止整棵子进程树；与交互式 WS 会话共用 `terminal_max_sessions` 总并发进程上限，超限返回 `429` `too_many_requests`（中英文随 `language` 切换）、不派生子进程并写入 `reason: "too_many_requests"` 审计条目
-  - 交互式终端：`WS /control/terminal/ws`（复用既有 `HttpServer` 端口与同端口自签 TLS 嗅探，不新增监听端口），使用标准流重定向的持久 Shell 会话（Windows 默认 `cmd.exe /Q` 或 `powershell -NoLogo -NoProfile`；Linux 优先 `/bin/bash` 否则 `/bin/sh`），支持流式输出 `stdout`/`stderr`、空闲超时（`terminal_idle_timeout_seconds`，默认 300s）、最长会话时长（`terminal_max_session_seconds`，默认 1800s）、总并发上限（`terminal_max_sessions`，默认 2，与 `exec` 共用，超限返回 `429` `too_many_requests`）与单会话输出上限（`terminal_max_output_bytes`，默认 1 MiB；达到上限发送最终截断输出帧后自动终止整棵子进程树，发送 `reason: "output_limit"` 的 `exit` 事件并写入 `reason: "output_limit"`、`truncated: true` 的 `ws_close` 审计记录）；插件卸载时清理全部活跃会话与子进程树
-- 权限硬隔离：仅允许创建时固定为 `admin` 模板的 API Key 访问；`duty` Key 一律返回 `403` `forbidden`（中英文随 `language` 切换），终端端点不加入 `duty` 默认表，且即便手工修改 `apikey.config` 的 `endpoints_override` 或模板也无法向 `duty` Key 放行
-- 终端专用追加式审计日志：默认写入插件配置目录 `terminal-audit.log`（可经 `terminal_audit_log` 自定义路径，JSON Lines 格式），记录每次 `exec`（含超并发上限拒绝）、每次 WS 会话开启/关闭（`ws_open` / `ws_close`）与每行 WS 输入（`ws_input`），包含 UTC 时间、事件类型、`key_id`（仅记 ID，永不写密钥明文）、远端地址、会话 ID、脱敏后命令、退出码、耗时与超时/截断标记；内置纯逻辑脱敏器覆盖 `password=`/`passwd=`/`pwd=`/`token=`/`secret=`/`apikey=`/`api_key=`/`key=`、`--password`/`--token`、PowerShell 单横线命名参数（`-Password`、`-Token`、`-ApiKey`、`-Secret`、`-AccessToken`、`-Credential` 空格与冒号写法，大小写不敏感）、URL userinfo 口令（`scheme://user:***@127.0.0.1`）、curl `-u user:pass` / `--user user:pass`、Windows 工具 `/p:xxx` / `/password:xxx`（大小写不敏感）、`-p x`/`-pxxx`、`Authorization`/`Bearer` 及 `sld_live_`/`sld_duty_` 密钥
-- 远程终端始终只允许普通操作系统用户权限（硬编码，无配置覆盖）：启动终端（exec 与交互式 WS）前检测 SLDataAPI 进程是否以管理员 / root 运行（Linux/Unix：`geteuid`，回退 `id -u`；Windows：令牌提升、`BUILTIN\Administrators`、`SYSTEM` / `LocalService` / `NetworkService`）；若是或检测失败，返回 HTTP `403`，顶层 `code: "terminal_privileged_process"`（中英文），不派生子进程、不尝试降权，写入 `reason: "privileged_process"` 审计记录；`terminal_enabled: true` 且进程为高权限时插件启用输出控制台告警。建议用专用低权限操作系统账户运行服务器
-- 新增提权命令黑名单（尽力而为的纵深防御，不是安全边界）：exec 命令与交互式输入行中以 `sudo` / `sudoedit` / `su` / `doas` / `pkexec` / `runas` / `gsudo` / `gosu` / `run0` 开头（跳过环境变量赋值与 `command` / `exec` / `env` 等前缀）的命令段，以及 `Start-Process ... -Verb RunAs`、`psexec -s` 被拒绝，返回 / 发送 `403` 或 `error` 帧，顶层 `code: "terminal_escalation_blocked"`，审计 `reason: "escalation_blocked"`
-- 新增远程终端配置钳制、权限判定、敏感参数脱敏、超时/空闲/寿命到期、会话并发上限与 UTF-8 输出截断的纯逻辑单元测试，更新中英文 README、SECURITY 与本地控制台提示
+- **远程系统终端（归入危险区，无操作系统权限限制）**：
+  - 新增可选的远程系统终端：单次执行 `POST /control/danger/terminal/exec`（含 `control_transport: ws` 下同名 `call`）与交互式 `WSS GET /control/danger/terminal/ws`（复用既有端口与同端口原生 TLS，不新增监听端口；标准流重定向，非 PTY）
+  - 终端没有独立开关，仅在 `danger_zone_enabled: true` 时存在；**以服务器进程当前的操作系统权限运行，不做权限检测或命令黑名单**（开发期曾尝试的 `terminal_enabled`、`/control/terminal/*`、宿主权限检测与提权命令黑名单均未发布，已移除）
+  - 终端专用追加式 JSONL 审计日志（`terminal-audit.log`，可经 `terminal_audit_log` 自定义）、敏感参数脱敏（含 `sld_live_` / `sld_duty_` / `sld_root_` 密钥）、单次执行超时、空闲 / 最长会话时长、exec 与 WS 共享并发上限（`terminal_max_sessions`，超限 `429 too_many_requests`）与单会话输出上限（`terminal_max_output_bytes`，WS 触顶以 `output_limit` 自动关闭）
+- **新增唯一 `root` 角色与 `root` API Key**：
+  - 模板名固定 `root`、Key id 固定 `root`、前缀 `sld_root_`；只能通过服务器本地控制台 `sldataapi apikey create-root [note]` 创建（与 `apikey` 同级 `ServerConsoleSender` 硬限制，沿用一次性文件交付，绝不回显或写日志）
+  - 每台服务器最多一把 `root` Key，二次创建返回 `root_key_exists`；永久锁定，禁止 `revoke` / 轮换 / 修改（返回 `root_key_locked`）；普通 `create` 拒绝 `template=root` 与占用 `id=root`
+  - `root` 权限固定全开，忽略 `apikey.config` 的 `templates.root` 重定义与 `endpoints_override`，放行所有常规控制面 ACL
+  - 加载 `apikey.config` 发现多条 `root` 记录时 **fail-closed**：所有 `root` 记录均拒绝鉴权，并在错误日志提示执行 `sldataapi factory-reset`；`apikey list` 展示含 `root` 在内的 id、template、created 与指纹前缀
+- **危险区 `/control/danger/*`（默认关闭，仅限 `root` + SLDataAPI 原生 TLS）**：
+  - 新增配置 `danger_zone_enabled`（默认 `false`），替代已移除的 `terminal_enabled`
+  - 全部 `/control/danger/*` 端点使用独立门控 `DangerZoneGate`（绕过常规 `EndpointAcl`，不加入默认目录），严格按序校验：`401 unauthorized` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required`；**仅认可 SLDataAPI 同端口原生 TLS**，忽略 `X-Forwarded-Proto` / `Forwarded` 等任何反向代理头且无配置覆盖
+  - **无沙箱全文件系统**：新增 `POST /control/danger/files/{list,stat,read,read_chunk,write,write_chunk,delete,mkdir,move}`（接受任意绝对路径，相对路径返回 `400 bad_request`，无扩展名白名单与体积上限，目标已存在且未设 `overwrite: true` 返回 `409 conflict`，缺失返回 `404 not_found`，IO 错误返回 `500 internal_error`）；既有受限 `/control/files/*` 保持不变
+  - **终端迁入危险区**：`POST /control/danger/terminal/exec` 与 `WSS GET /control/danger/terminal/ws`（握手顺序：`control_enabled` → `401` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required` → 升级校验 `400` → 并发上限 `429` → 派生子进程 → `101`）
+  - **全量合并审计**：新增 `POST /control/danger/audit/query`（合并 `control_log.json` 与 `terminal-audit.log`，支持 `from`/`to` ISO-8601 UTC 或 unix ms、`key_id`、`endpoint` 精确/末尾 `*` 前缀、`ip`、`source` 与稳定不透明 `cursor` 翻页，最新在前）与 `POST /control/danger/audit/export`（全量导出，最旧在前）；所有危险区调用自身也记入控制审计（对 `data_base64` 与终端命令脱敏）
+- **控制审计变更（`admin` 破坏性变更）**：
+  - `ControlLogEntry` 新增 `ip` 字段，HTTP 与 WS 调用均记录远端 IP
+  - **破坏性变更**：`/control/audit/list` 新增 `data.scope: "self" | "all"`；`duty` 与 `admin` **仅可见自身条目**（`scope: "self"`）且省略 `ip` 字段；仅 `root` 可见全量条目（`scope: "all"`）并包含 `ip` 字段
+- **本地控制台出厂重置**：
+  - 新增 `sldataapi factory-reset` / `sldataapi factory-reset confirm <code> ERASE`（仅限 `ServerConsoleSender`，无 HTTP/WS 端点）：第 1 步列出精确删除/保留清单并签发 120 秒有效 6 位随机码；第 2 步校验通过后清空 SLDataAPI 配置与数据目录（含 `apikey.config`/`root`、自签 TLS 证书与密码、举报、缓存与插件 `config.yml`），**保留**控制与终端审计日志（含自定义 `terminal_audit_log` 路径），随后自动调用 LabAPI `Server.Restart()` 重启服务器
+- **日志空间使用状态与 WS 告警**：
+  - 新增配置 `log_warn_total_bytes`（默认 1 GiB）、`log_warn_file_bytes`（默认 100 MiB）、`log_warn_file_count`（默认 1000），按 `control_audit`、`terminal_audit`、`sldataapi`、`server` 四分类独立评估（严格大于阈值触发，等于阈值不触发）
+  - 新增只读端点 `POST /control/logs/status`（`duty` / `admin` / `root` 默认均可读），返回顶层与 `data` 稳定码 `logs_size_warning` 及分类原因码 `logs_too_large` / `logs_too_many_files` / `logs_file_too_large`
+  - 新增后台周期扫描（60 秒）与 `/ws/control` 事件 `logs.size_warning`：鉴权建连后若 `warning: true` 立即推送一次，之后在状态（`warning` 标志或各分类原因集合）每次变化时（含回落至 `warning: false`）向全部有权读取 `/control/logs/status` 的已连接会话推送
+- 新增 `RootKeyPolicy`、`DangerZoneGate`、`DangerFileService`、`DangerAuditQuery`、`FactoryResetPlan`、`LogUsagePolicy` 纯逻辑单元测试，更新中英文 README 与 SECURITY 文档
+
+### English (Unreleased)
+
+- **Danger zone & remote terminal**: all high-risk features live under `/control/danger/*` behind `danger_zone_enabled` (default `false`), requiring SLDataAPI's native TLS (reverse-proxy TLS headers ignored) and the single `root` key, evaluated in exact order: `401 unauthorized` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required`. New optional remote terminal (`POST /control/danger/terminal/exec`, `WSS /control/danger/terminal/ws`) runs with the server process's OS privileges (no privilege detection or command blocklist) and keeps terminal JSONL audit logging, redaction (including `sld_root_*`), timeouts, shared session caps (`429`) and output byte caps (`output_limit`). The development-only `terminal_enabled` switch and `/control/terminal/*` paths were never released and are gone.
+- **Single locked `root` key**: created only on the local server console via `sldataapi apikey create-root [note]` (`id: root`, `template: root`, prefix `sld_root_`, one-time file delivery). Second creation fails with `root_key_exists`; revoking/modifying/normal-creating fails with `root_key_locked`; passes all normal ACLs ignoring templates and overrides; duplicate root records in `apikey.config` fail closed and log an error telling the operator to run `sldataapi factory-reset`.
+- **Full fileroot & root audit**: added unjailed `/control/danger/files/{list,stat,read,read_chunk,write,write_chunk,delete,mkdir,move}` (absolute paths only, `bad_request` on relative paths, no extension whitelist or size caps) and merged `/control/danger/audit/{query,export}`.
+- **Audit breaking change for `admin`**: control audit now records remote `ip`. `/control/audit/list` now returns `data.scope: "self" | "all"`: `duty` and `admin` see only their own entries (`scope: "self"`) without `ip`; only `root` sees all entries (`scope: "all"`) with `ip`.
+- **Factory reset (local console only)**: added two-step `sldataapi factory-reset` / `sldataapi factory-reset confirm <code> ERASE` (6-char code valid 120s), wiping SLDataAPI state and `config.yml` while keeping control and terminal audit logs, then restarting via LabAPI `Server.Restart()`.
+- **Log usage warning**: added `log_warn_total_bytes`, `log_warn_file_bytes`, `log_warn_file_count`, read-only `POST /control/logs/status` (allowed for `duty`, `admin`, `root`), and `/ws/control` event `logs.size_warning` across `control_audit`, `terminal_audit`, `sldataapi`, and `server` with stable codes `logs_size_warning`, `logs_too_large`, `logs_too_many_files`, `logs_file_too_large`.
 
 ## 2.6.3 Saluton
 

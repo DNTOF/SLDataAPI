@@ -1,0 +1,155 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+using System;
+using System.IO;
+using SLDataAPI.Services;
+using Xunit;
+
+namespace SLDataAPI.Features.Tests;
+
+public class FactoryResetPlanTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public FactoryResetPlanTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), "sld_factory_reset_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try { if (Directory.Exists(_tempRoot)) Directory.Delete(_tempRoot, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public void ScanAndExecute_WipesStateAndConfig_KeepsControlAndTerminalAuditLogs()
+    {
+        string cfgDir = Path.Combine(_tempRoot, "configs", "7777", "SLDataAPI");
+        string dataDir = Path.Combine(_tempRoot, "data", "SLDataAPI");
+        string externalAuditDir = Path.Combine(_tempRoot, "external_audits");
+        Directory.CreateDirectory(cfgDir);
+        Directory.CreateDirectory(Path.Combine(cfgDir, "cache"));
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(externalAuditDir);
+
+        // 待清理文件
+        string configYml = Path.Combine(cfgDir, "config.yml");
+        string apikeyCfg = Path.Combine(cfgDir, "apikey.config");
+        string tlsPfx = Path.Combine(cfgDir, "sld_tls.pfx");
+        string tlsPwd = Path.Combine(cfgDir, "sld_tls.pwd");
+        string reportsJson = Path.Combine(cfgDir, "reports.json");
+        string updateState = Path.Combine(cfgDir, "update_check_state.json");
+        string onceFile = Path.Combine(cfgDir, "apikey_once_root.txt");
+        string cacheFile = Path.Combine(cfgDir, "cache", "session.tmp");
+        string dataState = Path.Combine(dataDir, "extra_state.json");
+
+        // 必须保留的审计文件（控制审计在配置目录内，终端审计同时测试目录内与外部路径）
+        string controlAudit = Path.Combine(cfgDir, "control_log.json");
+        string defaultTermAudit = Path.Combine(cfgDir, "terminal-audit.log");
+        string customTermAudit = Path.Combine(externalAuditDir, "custom-term.jsonl");
+
+        foreach (string f in new[] { configYml, apikeyCfg, tlsPfx, tlsPwd, reportsJson, updateState, onceFile, cacheFile, dataState, controlAudit, defaultTermAudit, customTermAudit })
+            File.WriteAllText(f, "content-" + Path.GetFileName(f));
+
+        var plan = FactoryResetPlan.ScanDirectories(
+            directories: new[] { cfgDir, dataDir },
+            protectedAuditPaths: new[] { controlAudit, customTermAudit },
+            pluginConfigPath: configYml);
+
+        // 校验规划结果
+        Assert.Contains(Path.GetFullPath(configYml), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(apikeyCfg), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(tlsPfx), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(tlsPwd), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(reportsJson), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(updateState), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(onceFile), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(cacheFile), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(dataState), plan.DeleteFiles);
+
+        Assert.DoesNotContain(Path.GetFullPath(controlAudit), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(defaultTermAudit), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(customTermAudit), plan.DeleteFiles);
+
+        Assert.Contains(Path.GetFullPath(controlAudit), plan.KeepFiles);
+        Assert.Contains(Path.GetFullPath(defaultTermAudit), plan.KeepFiles);
+        Assert.Contains(Path.GetFullPath(customTermAudit), plan.KeepFiles);
+
+        // 执行清理
+        Assert.True(FactoryResetPlan.ExecutePlan(plan, out var deleted, out var failed));
+        Assert.Empty(failed);
+        Assert.Equal(9, deleted.Count);
+
+        // 所有配置与状态已清空
+        Assert.False(File.Exists(configYml));
+        Assert.False(File.Exists(apikeyCfg));
+        Assert.False(File.Exists(tlsPfx));
+        Assert.False(File.Exists(tlsPwd));
+        Assert.False(File.Exists(reportsJson));
+        Assert.False(File.Exists(updateState));
+        Assert.False(File.Exists(onceFile));
+        Assert.False(File.Exists(cacheFile));
+        Assert.False(File.Exists(dataState));
+        Assert.False(Directory.Exists(Path.Combine(cfgDir, "cache")));
+
+        // 全部审计文件原封不动保留
+        Assert.True(File.Exists(controlAudit));
+        Assert.True(File.Exists(defaultTermAudit));
+        Assert.True(File.Exists(customTermAudit));
+        Assert.Equal("content-control_log.json", File.ReadAllText(controlAudit));
+        Assert.Equal("content-custom-term.jsonl", File.ReadAllText(customTermAudit));
+    }
+
+    [Fact]
+    public void ConfirmationGate_RejectsMissingWrongKeywordWrongCodeExpiredAndReplay()
+    {
+        DateTime clock = new DateTime(2026, 12, 5, 10, 0, 0, DateTimeKind.Utc);
+        var gate = new FactoryResetConfirmationGate(
+            utcNow: () => clock,
+            codeGenerator: () => "AB34CD");
+
+        // 未签发前拒绝
+        Assert.False(gate.TryConsume("AB34CD", "ERASE", out string c0, out _));
+        Assert.Equal("factory_reset_not_pending", c0);
+
+        // 签发 6 位确认码，有效期 120s
+        var ch = gate.IssueChallenge();
+        Assert.Equal("AB34CD", ch.Code);
+        Assert.Equal(6, ch.Code.Length);
+        Assert.Equal(clock.AddSeconds(120), ch.ExpiresUtc);
+
+        // 关键字大小写不对 -> 拒绝
+        Assert.False(gate.TryConsume("AB34CD", "erase", out string c1, out _));
+        Assert.Equal("factory_reset_invalid_confirm", c1);
+
+        // 确认码错误 -> 拒绝
+        Assert.False(gate.TryConsume("ZZZZZZ", "ERASE", out string c2, out _));
+        Assert.Equal("factory_reset_invalid_code", c2);
+
+        // 恰好 120 秒仍有效并成功消费一次
+        clock = clock.AddSeconds(120);
+        Assert.True(gate.TryConsume("AB34CD", "ERASE", out string cOk, out string errOk), errOk);
+        Assert.Empty(cOk);
+
+        // 一次性：同一确认码禁止重放
+        Assert.False(gate.TryConsume("AB34CD", "ERASE", out string cReplay, out _));
+        Assert.Equal("factory_reset_not_pending", cReplay);
+
+        // 重新签发并超过 120 秒 -> 过期拒绝
+        gate.IssueChallenge();
+        clock = clock.AddSeconds(121);
+        Assert.False(gate.TryConsume("AB34CD", "ERASE", out string cExp, out _));
+        Assert.Equal("factory_reset_expired", cExp);
+    }
+
+    [Fact]
+    public void GeneratedConfirmationCode_IsSixRandomAlphanumericChars()
+    {
+        string code = FactoryResetPlan.GenerateCode();
+        Assert.Equal(6, code.Length);
+        Assert.All(code, ch => Assert.True(char.IsLetterOrDigit(ch)));
+    }
+}

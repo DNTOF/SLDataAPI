@@ -158,7 +158,7 @@ public static class WsControlService
         // 长连接不设接收超时（心跳由协议层 ping/pong + 空闲清扫器负责）
         client.ReceiveTimeout = 0;
 
-        var session = new Session(stream, remoteIp, principal, isTls);
+        var session = new Session(stream, remoteIp, principal, isTls, config);
         int current;
         lock (RegistryLock)
         {
@@ -198,6 +198,17 @@ public static class WsControlService
         lock (RegistryLock) snapshot = Sessions.ToArray();
         foreach (var s in snapshot)
             s.PushEvent(eventType, data);
+    }
+
+    /// <summary>
+    /// 向所有已连接且有权读取 /control/logs/status 的会话推送日志空间告警事件（不依赖 subscribe_events，线程安全）。
+    /// </summary>
+    public static void BroadcastLogUsageWarning(JObject data)
+    {
+        Session[] snapshot;
+        lock (RegistryLock) snapshot = Sessions.ToArray();
+        foreach (var s in snapshot)
+            s.PushLogUsageWarning(data);
     }
 
     /// <summary>插件停用时由 Plugin.Disable 调用：停清扫器并断开全部会话。</summary>
@@ -283,6 +294,7 @@ public static class WsControlService
         private readonly string _remoteIp;
         private readonly ApiKeyPrincipal _principal;
         private readonly bool _isTls;
+        private readonly Config _config;
         private readonly object _sendLock = new();
         private int _pendingCalls;
         private volatile bool _closed;
@@ -290,12 +302,13 @@ public static class WsControlService
         public DateTime LastActivity = DateTime.UtcNow;
         public volatile bool EventsSubscribed; // 是否订阅服务器事件推送（subscribe_events 消息控制）
 
-        public Session(Stream stream, string remoteIp, ApiKeyPrincipal principal, bool isTls)
+        public Session(Stream stream, string remoteIp, ApiKeyPrincipal principal, bool isTls, Config config)
         {
             _isTls = isTls;
             _stream = stream;
             _remoteIp = remoteIp;
             _principal = principal;
+            _config = config;
         }
 
         public void Close()
@@ -308,6 +321,19 @@ public static class WsControlService
         public void PushEvent(string eventType, JObject data)
         {
             if (_closed || !EventsSubscribed) return;
+            SendEventFrame(eventType, data);
+        }
+
+        /// <summary>向有权限读取 /control/logs/status 的会话推送日志空间告警事件（不要求 subscribe_events）。</summary>
+        public void PushLogUsageWarning(JObject data)
+        {
+            if (_closed || !_principal.Allows("/control/logs/status", wantWrite: false))
+                return;
+            SendEventFrame(LogUsagePolicy.WsEventName, data);
+        }
+
+        private void SendEventFrame(string eventType, JObject data)
+        {
             var o = new JObject
             {
                 ["type"] = "event",
@@ -336,6 +362,21 @@ public static class WsControlService
                     : new JValue(TlsCertificateService.Fingerprint),
                 ["lang"] = Localization.Language,
             });
+
+            // 鉴权建连后：若当前处于日志空间告警态且该 Key 有权读取 /control/logs/status，立即推送一次 logs.size_warning
+            try
+            {
+                if (_principal.Allows("/control/logs/status", wantWrite: false))
+                {
+                    var latest = LogUsageService.GetLatestOrScan();
+                    if (latest != null && latest.Warning)
+                        PushLogUsageWarning(latest.ToDataJObject());
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Debug($"[SLDataAPI][WsControl] 建连日志告警推送异常（忽略）: {ex.Message}");
+            }
 
             var fragments = new List<byte>(1024);
             int messageOpcode = -1;
@@ -502,13 +543,17 @@ public static class WsControlService
 
             string bodyJson = msg["body"] == null ? "" : JsonConvert.SerializeObject(msg["body"]);
 
-            if (TerminalAccess.IsTerminalEndpoint(path))
+            if (DangerZoneGate.IsDangerZonePath(path))
             {
-                if (!TerminalAccess.IsAuthorized(_principal.Template, _principal.Grants, path,
-                        out string termErr, out string termCode))
+                DangerZoneDecision gate = DangerZoneGate.Evaluate(
+                    authenticated: true,
+                    dangerZoneEnabled: _config.DangerZoneEnabled,
+                    isNativeTls: _isTls,
+                    isRoot: _principal.IsRoot);
+                if (!gate.Allowed)
                 {
                     WsCallGate.Exit(ref _pendingCalls);
-                    SendResult(reqId, ok: false, status: 403, message: termErr, code: termCode);
+                    SendResult(reqId, ok: false, status: gate.Status, message: gate.Message, code: gate.Code);
                     return;
                 }
             }
@@ -529,7 +574,7 @@ public static class WsControlService
             {
                 try
                 {
-                    var (status, json) = ControlController.Handle(path, bodyJson, _principal.Id, _remoteIp);
+                    var (status, json) = ControlController.Handle(path, bodyJson, _principal.Id, _remoteIp, _isTls);
                     JToken data;
                     try { data = JToken.Parse(json); }
                     catch { data = new JObject(); } // 解析失败兜底为空对象，绝不能是 JValue（索引会抛 InvalidOperationException）

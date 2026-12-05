@@ -13,7 +13,7 @@ namespace SLDataAPI.Services;
 /// 远程终端审计日志的敏感参数脱敏与输入分行缓冲（纯逻辑，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接）。
 ///
 /// 覆盖形态：
-///   - SLDataAPI API Key 明文（<c>sld_live_*</c>、<c>sld_duty_*</c>）
+///   - SLDataAPI API Key 明文（<c>sld_live_*</c>、<c>sld_duty_*</c>、<c>sld_root_*</c>）
 ///   - URL 用户信息口令（<c>scheme://user:password</c> 形式的 URL userinfo，遮盖冒号后的口令段）
 ///   - <c>Authorization</c> 头与 <c>Bearer</c> 令牌
 ///   - JSON 字符串字段（password / passwd / pwd / token / secret / apikey / api_key / key / authorization 等）
@@ -30,7 +30,7 @@ public static class TerminalRedactor
     public const string ApiKeyMask = "sld_***";
 
     private static readonly Regex ApiKeyRegex = new Regex(
-        "sld_(?:live|duty)_[A-Za-z0-9_-]+",
+        "sld_(?:live|duty|root)_[A-Za-z0-9_-]+",
         RegexOptions.Compiled);
 
     // URL userinfo：scheme://user:password\x40host -> scheme://user:***\x40host（严格限制在 authority 段内，不跨越 / ? # 空白或引号）
@@ -149,7 +149,7 @@ public static class TerminalRedactor
     }
 
     /// <summary>
-    /// 净化审计写入的 key_id：只保留 Key 的名称/ID，绝不允许把 sld_live_/sld_duty_ 密钥明文写进审计文件。
+    /// 净化审计写入的 key_id：只保留 Key 的名称/ID，绝不允许把 sld_live_/sld_duty_/sld_root_ 密钥明文写进审计文件。
     /// </summary>
     public static string SanitizeKeyId(string? keyId)
     {

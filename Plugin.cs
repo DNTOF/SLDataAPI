@@ -112,7 +112,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             $"voice={(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}，" +
             $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局)" : "关")}，" +
             $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，" +
-            $"terminal={(Config.TerminalEnabled ? "开(仅 admin Key)" : "关")}，language={Localization.Language}。");
+            $"danger_zone={(Config.DangerZoneEnabled ? "开(仅 root Key + 原生 TLS)" : "关")}，language={Localization.Language}。");
 
         // 插件配置目录（configs/<port>/SLDataAPI/）：TLS 证书、举报、API Key、审计日志共用
         string reportConfigDir = "";
@@ -164,8 +164,11 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
         ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
 
-        // 远程系统终端（默认关闭，仅限 admin API Key；开启时记录专用 JSONL 审计并在控制台告警）
+        // 危险区终端运行时服务（默认关闭，仅限 root Key + 原生 TLS）
         TerminalService.Init(Config, reportConfigDir);
+
+        // 日志空间使用周期监控（每 60s 扫描四分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
+        LogUsageService.Init(Config, reportConfigDir);
 
         // 插件启用时立即采集一次真实数据，并启动定时循环
         DataCollector.InitData(Config.PushIntervalSeconds);
@@ -204,6 +207,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         WsTerminalService.ShutdownAll();
         TerminalService.Shutdown();
+        LogUsageService.Stop();
+        Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
         DataCollector.StopTimer();
         UpdateChecker.Stop();

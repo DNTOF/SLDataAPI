@@ -50,10 +50,26 @@ namespace SLDataAPI.Control;
 /// </summary>
 public static partial class ControlController
 {
-    public static (int status, string json) Handle(string path, string body, string? actor = null, string? remoteAddress = null)
+    public static (int status, string json) Handle(string path, string body, string? actor = null, string? remoteAddress = null, bool isTls = false)
     {
         try
         {
+            // 纵深防御：任何通向危险区路径的调用都再次校验 DangerZoneGate（原生 TLS + danger_zone_enabled + root Key）
+            if (DangerZoneGate.IsDangerZonePath(path))
+            {
+                bool dzEnabled = Plugin.Instance?.Config.DangerZoneEnabled == true;
+                bool isRoot = !string.IsNullOrEmpty(actor) &&
+                              ApiKeyService.TryGetTemplate(actor, out string actorTmpl) &&
+                              RootKeyPolicy.IsRootTemplate(actorTmpl);
+                DangerZoneDecision gate = DangerZoneGate.Evaluate(
+                    authenticated: !string.IsNullOrEmpty(actor),
+                    dangerZoneEnabled: dzEnabled,
+                    isNativeTls: isTls,
+                    isRoot: isRoot);
+                if (!gate.Allowed)
+                    return (gate.Status, Json(false, gate.Message, new { code = gate.Code }, code: gate.Code));
+            }
+
             var (status, json) = path switch
             {
                 // PLAYER
@@ -95,10 +111,23 @@ public static partial class ControlController
                 "/control/files/read" => FilesAction(body, "read"),
                 "/control/files/write" => FilesAction(body, "write"),
                 "/control/logs" => LogsAction(body),
+                "/control/logs/status" => LogsStatusAction(),
                 "/control/reports" => ReportsAction(body),
                 "/control/audit/list" => AuditListAction(body, actor),
-                "/control/terminal/exec" => TerminalExecAction(body, actor, remoteAddress),
-                "/control/terminal/ws" => (400, Json(false, Localization.T("该端点仅支持 WebSocket GET 升级（请连接 /control/terminal/ws）", "This endpoint only supports WebSocket GET upgrade (connect to /control/terminal/ws)"), code: Localization.CodeBadRequest)),
+                // 危险区（仅限 danger_zone_enabled=true + 原生 TLS + root Key）
+                "/control/danger/files/list" => DangerFilesAction(body, "list"),
+                "/control/danger/files/stat" => DangerFilesAction(body, "stat"),
+                "/control/danger/files/read" => DangerFilesAction(body, "read"),
+                "/control/danger/files/read_chunk" => DangerFilesAction(body, "read_chunk"),
+                "/control/danger/files/write" => DangerFilesAction(body, "write"),
+                "/control/danger/files/write_chunk" => DangerFilesAction(body, "write_chunk"),
+                "/control/danger/files/delete" => DangerFilesAction(body, "delete"),
+                "/control/danger/files/mkdir" => DangerFilesAction(body, "mkdir"),
+                "/control/danger/files/move" => DangerFilesAction(body, "move"),
+                "/control/danger/terminal/exec" => TerminalExecAction(body, actor, remoteAddress),
+                "/control/danger/terminal/ws" => (400, Json(false, Localization.T("该端点仅支持 WebSocket GET 升级（请通过原生 TLS 连接 /control/danger/terminal/ws）", "This endpoint only supports WebSocket GET upgrade (connect to /control/danger/terminal/ws over native TLS)"), code: Localization.CodeBadRequest)),
+                "/control/danger/audit/query" => DangerAuditQueryAction(body),
+                "/control/danger/audit/export" => DangerAuditExportAction(),
                 // [内测] beta_file_root_ws：分块读写 + stat（HTTP / WS call 共用）
                 "/control/files/stat" => FilesBetaAction(body, "stat", actor),
                 "/control/files/read_chunk" => FilesBetaAction(body, "read_chunk", actor),
@@ -119,14 +148,13 @@ public static partial class ControlController
             // 统一补齐错误 code（未显式指定时按状态码 + 文案推断），保证所有错误响应都有稳定机器码。
             json = ErrorCodeEnvelope.EnsureErrorCode(status, json);
 
-            // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：只记录主动侵入性操作（排除只读/自动化流程），
-            // 不计 IP，只记时间 + 端点 + 请求体 + 结果。HTTP 与 WS call 通道都汇聚到这里，自动全覆盖
+            // 控制操作审计日志：记录所有主动侵入性操作与全部危险区调用（包含远端 IP；危险区文件 data_base64 与终端命令已脱敏）。
             if (!IsReadOnlyOperation(path, body))
             {
                 bool ok = status >= 200 && status < 300;
                 string msg = "";
                 try { msg = JObject.Parse(json)["message"]?.ToString() ?? ""; } catch { /* 解析失败留空 */ }
-                ControlLogService.Record(path, AuditBody(path, body), ok, msg, actor);
+                ControlLogService.Record(path, AuditBody(path, body), ok, msg, actor, remoteAddress);
             }
 
             return (status, json);
@@ -156,6 +184,7 @@ public static partial class ControlController
                 case "/control/map/seed":
                 case "/control/moderation/ban_list":
                 case "/control/logs":
+                case "/control/logs/status":
                 case "/control/files/list":
                 case "/control/files/read":
                 case "/control/audit/list":
@@ -1258,6 +1287,29 @@ public static partial class ControlController
     }
 
     // ------------------------------------------------------------------
+    // /control/logs/status —— 四分类日志占用状态与告警阈值评估（只读，duty/admin/root 均可读）
+    // ------------------------------------------------------------------
+    private static (int, string) LogsStatusAction()
+    {
+        try
+        {
+            LogUsageStatusReport report = LogUsageService.ScanNow(broadcastIfChanged: true);
+            string json = JsonConvert.SerializeObject(new ControlResponse
+            {
+                success = true,
+                message = "ok",
+                data = report.ToDataJObject(),
+                code = LogUsagePolicy.CodeLogsSizeWarning,
+            });
+            return (200, json);
+        }
+        catch (Exception ex)
+        {
+            return (500, Json(false, ex.Message, code: Localization.CodeInternalError));
+        }
+    }
+
+    // ------------------------------------------------------------------
     // /control/files/{list|read|write} —— 文件管理（受 FileRoot 白名单约束）
     // 纯 IO，直接在当前线程执行，不派发主线程。
     // ------------------------------------------------------------------
@@ -1383,7 +1435,7 @@ public static partial class ControlController
     }
 
     /// <summary>
-    /// 审计落盘前整形：write_chunk 的 base64 块只记长度（否则单条审计可达数百 KB，500 条上限会把 control_log 撑到上百 MB）。
+    /// 审计落盘前整形：write_chunk 的 base64 块与危险区文件的 data_base64 只记长度，危险区终端命令先经 TerminalRedactor 脱敏。
     /// 其余端点原样（ControlLogService 仍会做密钥打码）。
     /// </summary>
     private static string AuditBody(string path, string body)
@@ -1391,7 +1443,7 @@ public static partial class ControlController
         if (string.IsNullOrWhiteSpace(body))
             return body;
 
-        if (path == TerminalAccess.ExecPath)
+        if (string.Equals(path, TerminalAccess.ExecPath, StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -1403,6 +1455,22 @@ public static partial class ControlController
             catch
             {
                 return TerminalRedactor.Redact(body);
+            }
+        }
+
+        if (string.Equals(path, "/control/danger/files/write", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(path, "/control/danger/files/write_chunk", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var o = JObject.Parse(body);
+                if (o["data_base64"] is JValue v && v.Type == JTokenType.String)
+                    o["data_base64"] = $"<base64 {((string?)v)?.Length ?? 0} chars>";
+                return o.ToString(Formatting.None);
+            }
+            catch
+            {
+                return "<unparsable body>";
             }
         }
 
@@ -1422,25 +1490,154 @@ public static partial class ControlController
     }
 
     // ------------------------------------------------------------------
-    // /control/terminal/exec —— 远程系统命令单次执行（默认关闭，仅限 admin Key）
+    // /control/danger/files/* —— 危险区无沙箱全文件系统（仅 root + 原生 TLS）
+    // ------------------------------------------------------------------
+    private static (int, string) DangerFilesAction(string body, string kind)
+    {
+        JObject req;
+        try
+        {
+            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
+        }
+        catch
+        {
+            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
+                code: Localization.CodeBadRequest));
+        }
+
+        DangerFileResult res;
+        switch (kind)
+        {
+            case "list":
+                res = DangerFileService.List(req["path"]?.ToString());
+                break;
+
+            case "stat":
+                res = DangerFileService.Stat(req["path"]?.ToString());
+                break;
+
+            case "read":
+                res = DangerFileService.Read(req["path"]?.ToString());
+                break;
+
+            case "read_chunk":
+            {
+                long offset;
+                int? length = null;
+                try
+                {
+                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
+                        ? req["offset"]!.Value<long>()
+                        : 0L;
+                    if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
+                        length = req["length"]!.Value<int>();
+                }
+                catch
+                {
+                    return (400, Json(false, Localization.T("offset 或 length 参数格式非法", "Invalid offset or length parameter"),
+                        code: Localization.CodeBadRequest));
+                }
+                res = DangerFileService.ReadChunk(req["path"]?.ToString(), offset, length);
+                break;
+            }
+
+            case "write":
+            {
+                bool overwrite = req["overwrite"]?.Value<bool?>() ?? false;
+                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
+                    ? req["data_base64"]!.Value<string>()
+                    : null;
+                res = DangerFileService.Write(req["path"]?.ToString(), dataB64, overwrite);
+                break;
+            }
+
+            case "write_chunk":
+            {
+                long offset;
+                try
+                {
+                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
+                        ? req["offset"]!.Value<long>()
+                        : 0L;
+                }
+                catch
+                {
+                    return (400, Json(false, Localization.T("offset 参数格式非法", "Invalid offset parameter"),
+                        code: Localization.CodeBadRequest));
+                }
+                bool truncate = req["truncate"]?.Value<bool?>() ?? false;
+                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
+                    ? req["data_base64"]!.Value<string>()
+                    : null;
+                res = DangerFileService.WriteChunk(req["path"]?.ToString(), offset, dataB64, truncate);
+                break;
+            }
+
+            case "delete":
+            {
+                bool recursive = req["recursive"]?.Value<bool?>() ?? false;
+                res = DangerFileService.Delete(req["path"]?.ToString(), recursive);
+                break;
+            }
+
+            case "mkdir":
+                res = DangerFileService.Mkdir(req["path"]?.ToString());
+                break;
+
+            case "move":
+            {
+                bool overwrite = req["overwrite"]?.Value<bool?>() ?? false;
+                res = DangerFileService.Move(req["from"]?.ToString(), req["to"]?.ToString(), overwrite);
+                break;
+            }
+
+            default:
+                return (400, Json(false, Localization.T("未知文件操作", "Unknown file operation"), code: Localization.CodeBadRequest));
+        }
+
+        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
+    }
+
+    // ------------------------------------------------------------------
+    // /control/danger/audit/{query|export} —— 危险区全量合并审计检索与导出（仅 root + 原生 TLS）
+    // ------------------------------------------------------------------
+    private static (int, string) DangerAuditQueryAction(string body)
+    {
+        if (!DangerAuditQuery.TryParseQueryFilter(body, out var filter, out string parseErr))
+            return (400, Json(false, parseErr, code: Localization.CodeBadRequest));
+
+        var items = DangerAuditQuery.LoadFromFiles(
+            ControlLogService.FilePath,
+            TerminalService.CurrentSettings.AuditLogPath);
+
+        if (!DangerAuditQuery.TryExecuteQuery(items, filter, out var page, out string queryErr) || page == null)
+            return (400, Json(false, queryErr, code: Localization.CodeBadRequest));
+
+        return (200, Json(true, "ok", page.ToDataJObject()));
+    }
+
+    private static (int, string) DangerAuditExportAction()
+    {
+        var items = DangerAuditQuery.LoadFromFiles(
+            ControlLogService.FilePath,
+            TerminalService.CurrentSettings.AuditLogPath);
+
+        var exported = DangerAuditQuery.ExecuteExport(items, DateTime.UtcNow);
+        return (200, Json(true, "ok", exported.ToDataJObject()));
+    }
+
+    // ------------------------------------------------------------------
+    // /control/danger/terminal/exec —— 危险区远程系统命令单次执行（仅 root + 原生 TLS）
     // ------------------------------------------------------------------
     private static (int, string) TerminalExecAction(string body, string? actor, string? remoteAddress)
     {
-        // 纵深防御：传输层已校验 principal.Template == admin，此处按 actor 再复核一次
-        if (!string.IsNullOrEmpty(actor) &&
-            ApiKeyService.TryGetTemplate(actor, out string tmpl) &&
-            !TerminalAccess.IsAdminTemplate(tmpl))
-        {
-            return (403, Json(false, TerminalAccess.AdminOnlyMessage, code: Localization.CodeForbidden));
-        }
-
         var cfg = Plugin.Instance?.Config;
         TerminalSettings settings = cfg != null ? TerminalService.BuildSettings(cfg) : TerminalService.CurrentSettings;
         if (!settings.Enabled)
         {
-            return (404, Json(false, Localization.TerminalDisabled,
-                new { code = Localization.CodeServiceUnavailable, feature = "terminal" },
-                code: Localization.CodeServiceUnavailable));
+            return (404, Json(false, Localization.DangerZoneDisabled,
+                new { code = Localization.CodeDangerZoneDisabled },
+                code: Localization.CodeDangerZoneDisabled));
         }
 
         TerminalExecRequest? req;
@@ -1500,12 +1697,11 @@ public static partial class ControlController
                     code: Localization.CodeTooManyRequests));
             }
 
-            if (runErrCode == Localization.CodeTerminalPrivilegedProcess ||
-                runErrCode == Localization.CodeTerminalEscalationBlocked)
+            if (runErrCode == Localization.CodeDangerZoneDisabled)
             {
-                return (403, Json(false, runErr,
-                    new { code = runErrCode, feature = "terminal" },
-                    code: runErrCode));
+                return (404, Json(false, runErr,
+                    new { code = Localization.CodeDangerZoneDisabled },
+                    code: Localization.CodeDangerZoneDisabled));
             }
 
             int failStatus = runErrCode == Localization.CodeInvalidArgument ? 400 : 500;
@@ -1662,21 +1858,34 @@ public static partial class ControlController
             if (!string.IsNullOrEmpty(actor))
                 ApiKeyService.TryGetTemplate(actor, out template);
 
-            var raw = ControlLogService.List(limit);
-            var entries = new List<object>(raw.Count);
+            string scope = ControlAuditView.ScopeForViewer(template);
+            bool includeIp = ControlAuditView.CanSeeIp(template);
+
+            // 先按查看者权限过滤（duty / admin 仅看自己，root 看全量），再按新→旧取 limit 条
+            var raw = ControlLogService.LoadAll()
+                .AsEnumerable()
+                .Reverse()
+                .Where(e => ControlAuditView.CanSeeEntry(e.actor, actor, template))
+                .Take(limit)
+                .ToList();
+
+            var entries = new JArray();
             foreach (var e in raw)
             {
-                entries.Add(new
+                var item = new JObject
                 {
-                    e.time,
-                    e.actor,
-                    e.endpoint,
-                    body = ControlAuditView.BodyForViewer(e.body, e.actor, actor, template),
-                    e.success,
-                    e.message,
-                });
+                    ["time"] = e.time,
+                    ["actor"] = e.actor,
+                    ["endpoint"] = e.endpoint,
+                    ["body"] = ControlAuditView.BodyForViewer(e.body, e.actor, actor, template),
+                    ["success"] = e.success,
+                    ["message"] = e.message,
+                };
+                if (includeIp)
+                    item["ip"] = e.ip ?? "";
+                entries.Add(item);
             }
-            return (200, Json(true, "ok", new { count = entries.Count, entries }));
+            return (200, Json(true, "ok", new { scope, count = entries.Count, entries }));
         }
         catch (Exception ex)
         {

@@ -358,7 +358,7 @@ public class DummiesRequest
     public string target { get; set; } = "";
 }
 
-/// <summary>POST /control/terminal/exec —— 远程单次系统命令执行（需 terminal_enabled=true 且仅限 admin Key）。</summary>
+/// <summary>POST /control/danger/terminal/exec —— 危险区远程单次系统命令执行（需 danger_zone_enabled=true、原生 TLS 且仅限 root Key）。</summary>
 public class TerminalExecRequest
 {
     /// <summary>交由配置 Shell 执行的命令文本（必填）。</summary>

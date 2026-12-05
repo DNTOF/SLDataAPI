@@ -224,37 +224,92 @@ public class HttpServer
                             return;
                         }
 
-                        // ---- 读请求体（Content-Length，上限 64KB） ----
-                        int contentLength = 0;
+                        // ---- 读请求体（Content-Length；普通请求上限 64KB，已通过原生 TLS + root 门控的危险区文件写入不受体积上限限制） ----
+                        long contentLength = 0;
                         if (headers.TryGetValue("Content-Length", out var clStr) &&
-                            int.TryParse(clStr, out int cl) && cl > 0)
+                            long.TryParse(clStr, out long cl) && cl > 0)
                             contentLength = cl;
 
+                        bool allowLargeDangerUpload = false;
                         if (contentLength > 65536)
                         {
-                            SendJson(stream, 413, Err(Localization.T("payload too large", "payload too large"), Localization.CodePayloadTooLarge));
-                            return;
+                            bool isDangerFileWrite =
+                                string.Equals(path, "/control/danger/files/write", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(path, "/control/danger/files/write_chunk", StringComparison.OrdinalIgnoreCase);
+
+                            if (!isDangerFileWrite)
+                            {
+                                SendJson(stream, 413, Err(Localization.T("payload too large", "payload too large"), Localization.CodePayloadTooLarge));
+                                return;
+                            }
+
+                            // 仅在危险区文件写入先通过 control_enabled / transport / auth / POST / DangerZoneGate 后才放行大请求体（防止未鉴权内存 DoS）
+                            if (!_config.ControlEnabled)
+                            {
+                                SendJson(stream, 404, Err(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
+                                return;
+                            }
+                            if (string.Equals(_config.ControlTransport, "ws", StringComparison.OrdinalIgnoreCase))
+                            {
+                                SendJson(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
+                                {
+                                    success = false,
+                                    message = Localization.T("控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled"),
+                                    data = new { code = "transport_mismatch", use = "ws" },
+                                    code = "transport_mismatch",
+                                }));
+                                return;
+                            }
+                            string? preKey = SLDataAPI.Auth.ApiKeyService.ExtractKeyFromHeaders(headers);
+                            if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, preKey, out var prePrincipal, out string preErr, out string preCode) || prePrincipal == null)
+                            {
+                                Log.Warn($"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {preErr}");
+                                SendJson(stream, 401, Err(preErr, preCode));
+                                return;
+                            }
+                            if (method != "POST")
+                            {
+                                SendJson(stream, 405, Err(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
+                                return;
+                            }
+                            DangerZoneDecision preGate = DangerZoneGate.Evaluate(
+                                authenticated: true,
+                                dangerZoneEnabled: _config.DangerZoneEnabled,
+                                isNativeTls: isTls,
+                                isRoot: prePrincipal.IsRoot);
+                            if (!preGate.Allowed)
+                            {
+                                SendJson(stream, preGate.Status, Err(preGate.Message, preGate.Code));
+                                return;
+                            }
+                            if (contentLength > int.MaxValue)
+                            {
+                                SendJson(stream, 413, Err(Localization.T("payload too large", "payload too large"), Localization.CodePayloadTooLarge));
+                                return;
+                            }
+                            allowLargeDangerUpload = true;
                         }
 
                         string body = "";
                         if (contentLength > 0)
                         {
                             // 头缓冲里可能已读入了部分 body 前缀，先接上再补读
-                            var bodyBuf = new byte[contentLength];
+                            int bodyLen = (int)contentLength;
+                            var bodyBuf = new byte[bodyLen];
                             int total = 0;
                             int prefixLen = headLen - headEnd;
                             if (prefixLen > 0)
                             {
-                                int copy = Math.Min(prefixLen, contentLength);
+                                int copy = Math.Min(prefixLen, bodyLen);
                                 Array.Copy(headBuf, headEnd, bodyBuf, 0, copy);
                                 total = copy;
                             }
-                            while (total < contentLength)
+                            while (total < bodyLen)
                             {
-                                int n = stream.Read(bodyBuf, total, contentLength - total);
+                                int n = stream.Read(bodyBuf, total, bodyLen - total);
                                 if (n <= 0) break;
                                 total += n;
-                                if (unchecked(Environment.TickCount - startTick) > RequestDeadlineMs)
+                                if (!allowLargeDangerUpload && unchecked(Environment.TickCount - startTick) > RequestDeadlineMs)
                                 {
                                     SendJson(stream, 408, Err(Localization.TimeoutRequestBody, Localization.CodeTimeout));
                                     return;
@@ -269,11 +324,11 @@ public class HttpServer
                         if (WsControlService.TryHandle(client, stream, method, path, query, headers, remoteIp, _config, isTls))
                             return;
 
-                        // ---- 远程系统终端交互式 WebSocket 升级（/control/terminal/ws，默认关闭，仅限 admin Key）----
+                        // ---- 危险区交互式终端 WebSocket 升级（WSS GET /control/danger/terminal/ws，仅限 root Key + 原生 TLS）----
                         if (WsTerminalService.TryHandle(client, stream, method, path, query, headers, remoteIp, _config, isTls))
                             return;
 
-                        Route(stream, remoteIp, method, path, query, headers, body);
+                        Route(stream, remoteIp, method, path, query, headers, body, isTls);
                     }
                 }
                 catch
@@ -300,7 +355,7 @@ public class HttpServer
     }
 
     private void Route(Stream stream, string remoteIp, string method, string path, string query,
-        Dictionary<string, string> headers, string body)
+        Dictionary<string, string> headers, string body, bool isTls)
     {
         try
         {
@@ -441,16 +496,17 @@ public class HttpServer
                     return;
                 }
 
-                if (SLDataAPI.Auth.TerminalAccess.IsTerminalEndpoint(path))
+                if (DangerZoneGate.IsDangerZonePath(path))
                 {
-                    string termErr = Localization.Forbidden;
-                    string termCode = Localization.CodeForbidden;
-                    if (principal == null ||
-                        !SLDataAPI.Auth.TerminalAccess.IsAuthorized(principal.Template, principal.Grants, path,
-                            out termErr, out termCode))
+                    DangerZoneDecision gate = DangerZoneGate.Evaluate(
+                        authenticated: principal != null,
+                        dangerZoneEnabled: _config.DangerZoneEnabled,
+                        isNativeTls: isTls,
+                        isRoot: principal?.IsRoot == true);
+                    if (!gate.Allowed)
                     {
-                        Log.Warn($"[SLDataAPI][Control] 远程终端未授权 key={principal?.Id} template={principal?.Template} path={path}");
-                        SendJson(stream, 403, Err(termErr, termCode));
+                        Log.Warn($"[SLDataAPI][Control] 危险区门控拒绝 key={principal?.Id} template={principal?.Template} tls={isTls} code={gate.Code} path={path}");
+                        SendJson(stream, gate.Status, Err(gate.Message, gate.Code));
                         return;
                     }
                 }
@@ -465,7 +521,7 @@ public class HttpServer
                     }
                 }
 
-                var (status, json) = ControlController.Handle(path, body, principal.Id, remoteIp);
+                var (status, json) = ControlController.Handle(path, body, principal!.Id, remoteIp, isTls);
                 SendJson(stream, status, json);
                 return;
             }
@@ -542,6 +598,7 @@ public class HttpServer
             case 404: return "Not Found";
             case 405: return "Method Not Allowed";
             case 408: return "Request Timeout";
+            case 409: return "Conflict";
             case 413: return "Payload Too Large";
             case 426: return "Upgrade Required";
             case 429: return "Too Many Requests";

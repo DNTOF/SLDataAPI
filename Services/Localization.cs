@@ -287,8 +287,15 @@ public static class Localization
     public const string CodeOperationFailed = "operation_failed";
     public const string CodeAuthLocked = "auth_locked";
     public const string CodeTokenNotConfigured = "token_not_configured";
-    public const string CodeTerminalPrivilegedProcess = "terminal_privileged_process";
-    public const string CodeTerminalEscalationBlocked = "terminal_escalation_blocked";
+    public const string CodeDangerZoneDisabled = "danger_zone_disabled";
+    public const string CodeDangerZoneTlsRequired = "danger_zone_tls_required";
+    public const string CodeDangerZoneRootRequired = "danger_zone_root_required";
+    public const string CodeRootKeyExists = "root_key_exists";
+    public const string CodeRootKeyLocked = "root_key_locked";
+    public const string CodeLogsSizeWarning = "logs_size_warning";
+    public const string CodeLogsTooLarge = "logs_too_large";
+    public const string CodeLogsTooManyFiles = "logs_too_many_files";
+    public const string CodeLogsFileTooLarge = "logs_file_too_large";
 
     /// <summary>
     /// 当调用点没有显式 code 时，按状态码 + 文本推断一个稳定的 snake_case 错误码。
@@ -376,17 +383,17 @@ public static class Localization
         T("文件端点未启用（服务器未配置 FileRoot）",
           "File endpoints are disabled (FileRoot is not configured on the server)");
 
-    public static string TerminalDisabled =>
-        T("远程终端功能未启用（config: terminal_enabled: false）",
-          "Remote terminal feature is disabled (config: terminal_enabled: false)");
+    public static string DangerZoneDisabled =>
+        T("危险区功能未启用（config: danger_zone_enabled: false）",
+          "Danger zone is disabled (config: danger_zone_enabled: false)");
 
-    public static string TerminalPrivilegedProcess =>
-        T("远程终端已拒绝：SLDataAPI 进程以管理员/root 权限运行，远程终端仅允许在普通用户权限下使用",
-          "Remote terminal refused: the SLDataAPI process is running with administrator/root privileges; the remote terminal is only allowed under a normal user account");
+    public static string DangerZoneTlsRequired =>
+        T("危险区仅允许 SLDataAPI 原生 TLS 连接（不接受明文或反向代理终止 TLS）",
+          "Danger zone requires SLDataAPI native TLS (plaintext and reverse-proxy TLS are not accepted)");
 
-    public static string TerminalEscalationBlocked =>
-        T("远程终端已拒绝该命令：检测到提权命令（sudo / su / doas / pkexec / runas / gsudo / Start-Process -Verb RunAs 等）。此检查仅为尽力而为的纵深防御，真正的边界是 SLDataAPI 进程必须以普通用户身份运行",
-          "Remote terminal rejected the command: a privilege-escalation command was detected (sudo / su / doas / pkexec / runas / gsudo / Start-Process -Verb RunAs, etc.). This check is best-effort defence in depth; the real boundary is that the SLDataAPI process must run as a normal user");
+    public static string DangerZoneRootRequired =>
+        T("危险区仅允许 root API Key 访问",
+          "Danger zone only allows the root API key");
 
     public static string InternalError => T("内部错误", "Internal error");
 

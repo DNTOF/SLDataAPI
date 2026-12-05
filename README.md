@@ -87,13 +87,13 @@ API Key 分级授权、仅存指纹；弱口令 fail-closed；同端口自签 TL
 | 模块 | 能力 |
 |------|------|
 | **数据查询** | `GET /get_sl_data`：人数、回合、核弹、玩家（SteamID / 坐标）、`game_version` / `active_holiday`、DNT_OF 插件状态；`GET /plugins/adapted` 发现适配插件 |
-| **控制面** | `/control/*`：玩家 / 物品栏 / 管理 / 回合 / 地图（设施状态快照、灯光颜色、布局导出）/ CASSIE / 全服广播 / 管理聊天 / 控制台 / 插件 / 文件 / 日志 / 举报 / 假人；可选远程系统终端（`/control/terminal/exec`、`/control/terminal/ws`，默认关，仅 admin Key）；`/control/player/data` 含生命、护盾、体力、物品、弹药、当前效果与 TemporaryBypass 开门权限 |
-| **事件流** | 控制 WS 订阅：回合开始 / 结束、进出、死亡、角色变化、逃脱、封禁 / 踢出、重生波次、核弹、去污、发电机、SCP 收容播报、举报等 |
+| **控制面** | `/control/*`：玩家 / 物品栏 / 管理 / 回合 / 地图（设施状态快照、灯光颜色、布局导出）/ CASSIE / 全服广播 / 管理聊天 / 控制台 / 插件 / 文件 / 日志（含 `/control/logs/status` 空间告警）/ 举报 / 假人；可选危险区 `/control/danger/*`（默认关，仅唯一 `root` Key + SLDataAPI 原生 TLS，含无沙箱全文件系统、全量审计与无限制远程终端）；`/control/player/data` 含生命、护盾、体力、物品、弹药、当前效果与 TemporaryBypass 开门权限 |
+| **事件流** | 控制 WS 订阅：回合开始 / 结束、进出、死亡、角色变化、逃脱、封禁 / 踢出、重生波次、核弹、去污、发电机、SCP 收容播报、举报等；并自动向有权限会话推送 `logs.size_warning` 日志空间告警事件 |
 | **节日玩法** | 万圣节糖果 / 棉花糖人 / 节日物品：跟随游戏当前节日自动启用，未开启时返回结构化 `409 holiday_inactive`，无需改代码 |
 | **语音转发** | 独立端口 WebSocket，全频道 48 kHz PCM（SPY） |
 | **语音录音** | 分轨 WAV + 时间轴 TSV，按局保留；可选 WebDAV（仅 https）自动上传定稿 zip |
 | **举报** | Esc 服务器设置面板 + `/control/reports`（默认关） |
-| **审计** | 侵入性控制操作写入 `control_log.json`（默认开） |
+| **审计** | 侵入性控制操作与危险区调用写入 `control_log.json`（默认开，记录远端 IP）；`/control/audit/list` 按角色区分 `scope: "self" | "all"`（`admin`/`duty` 仅看自己且不含 IP，`root` 看全量并含 IP） |
 | **自动更新** | 启动时 + 每 72 小时静默检查 GitHub Releases；仅安装经强名称验签的正式包 |
 
 ## 🚀 快速开始
@@ -169,7 +169,7 @@ report_enabled: false
 control_log_enabled: true
 # apikey_copy_to_clipboard: false   # Windows 创建 Key 后是否复制剪贴板（默认关）
 
-terminal_enabled: false             # 远程系统终端（高危，默认关；仅限 admin Key）
+danger_zone_enabled: false          # 危险区总开关（高危，默认关；仅限唯一 root Key + SLDataAPI 原生 TLS）
 terminal_shell: ""                  # 空 = OS 默认（Windows: cmd.exe；Linux: /bin/bash 或 /bin/sh）
 terminal_working_directory: ""      # 空 = 服务器当前工作目录
 terminal_exec_timeout_seconds: 30   # 单次 exec 超时上限（秒）
@@ -178,6 +178,10 @@ terminal_max_session_seconds: 1800  # WS 交互终端单会话最长存活（秒
 terminal_max_sessions: 2            # 终端最大并发进程数（单次 exec 与 WS 交互会话共用）
 terminal_max_output_bytes: 1048576  # 单次 exec / 单会话累计输出字节上限（1 MiB；WS 触顶自动以 output_limit 关闭）
 terminal_audit_log: ""              # 空 = 配置目录下 terminal-audit.log（JSON Lines）
+
+log_warn_total_bytes: 1073741824    # 单分类日志总字节告警阈值（默认 1 GiB，严格大于触发 logs_too_large）
+log_warn_file_bytes: 104857600      # 单分类单个日志文件字节告警阈值（默认 100 MiB，严格大于触发 logs_file_too_large）
+log_warn_file_count: 1000           # 单分类日志文件数告警阈值（默认 1000，严格大于触发 logs_too_many_files）
 ```
 
 </details>
@@ -210,18 +214,33 @@ Authorization: Bearer <api_key>
 X-SLDataAPI-Key: <api_key>
 ```
 
-### API Key 管理
+### API Key 管理 / API Key Management
 
 ```text
 sldataapi apikey create <id> <duty|admin> [note]
+sldataapi apikey create-root [note]
 sldataapi apikey list
 sldataapi apikey revoke <id>
+sldataapi factory-reset
+sldataapi factory-reset confirm <code> ERASE
 ```
 
-- **仅限本地控制台（LocalAdmin）**：RemoteAdmin 与远程控制通道一律拒绝（与 `cert` 一致）；`sldataapi` / `slda` 经 `/control/console/command`（HTTP 与 WS）同样拒绝。
-- **一次性交付**：`create` 成功后明文写入配置目录的 `apikey_once_<id>.txt`，命令只返回文件路径，不回显密钥；文件约 **5 分钟后自动删除**，请尽快存入密码管理器。
-- **不可找回**：丢失明文只能 `revoke` 后重新 `create`。
-- **分级授权**：`duty` 偏只读，默认不授予 `/control/audit/list`、广播、管理聊天；`admin` 按端点目录授权，控制台 / 插件 / 文件等需通过 `endpoints_override` 单独放开。
+- **仅限本地控制台（LocalAdmin）/ Local console only**：`apikey`、`cert`、`factory-reset` 均仅限服务器本地控制台（`ServerConsoleSender`）；RemoteAdmin 与远程控制通道一律拒绝，`sldataapi` / `slda` 经 `/control/console/command`（HTTP 与 WS）同样拒绝。
+- **一次性交付 / One-time delivery**：`create` 与 `create-root` 成功后明文写入配置目录的 `apikey_once_<id>.txt`（root 为 `apikey_once_root.txt`），命令只返回文件路径，不回显密钥、不写日志；文件约 **5 分钟后自动删除**，请尽快存入密码管理器。
+- **分级角色 / Roles**：
+  - `duty`（前缀 `sld_duty_`）：偏只读，默认授予 `/control/logs`、`/control/logs/status`（只读）等，不授予 `/control/audit/list`、广播、管理聊天。
+  - `admin`（前缀 `sld_live_`）：按端点目录授权，控制台 / 插件 / 文件 / 适配插件写操作默认关闭，需通过 `endpoints_override` 单独放开。
+  - `root`（前缀 `sld_root_`，固定 id `root`，固定模板 `root`）：**每台服务器唯一**。只能通过本地控制台 `sldataapi apikey create-root [note]` 创建；二次创建返回 `root_key_exists`；**永久锁定**，禁止 `revoke` / 轮换 / 重建 / 修改（返回 `root_key_locked`），也不能通过普通 `create` 创建或占用 `id=root`；`apikey.config` 的 `templates` 段禁止重定义 `root`，且忽略任何 `endpoints_override`；`root` 固定放行所有常规控制面 ACL。若加载 `apikey.config` 时发现多于一条 `root` 记录则 **fail-closed**：所有 `root` 记录均拒绝鉴权，并在错误日志中提示执行 `sldataapi factory-reset`。`apikey list` 展示全部 Key（含 `root`）的 id、template、created 与指纹前缀（不含明文）。
+  - *English*: Each server allows at most one `root` key (`id: root`, `template: root`, prefix `sld_root_`), created solely via `sldataapi apikey create-root [note]` on the local server console. A second creation fails with `root_key_exists`. The `root` key is permanently locked: revoking, rotating, editing, or creating via normal `create` fails with `root_key_locked`. Its permissions are fixed (all normal control ACLs pass, ignoring `templates` and `endpoints_override`). If more than one `root` record exists when loading `apikey.config`, SLDataAPI fails closed (none of the root records authenticate) and logs an error instructing the operator to run `sldataapi factory-reset`.
+- **审计变更（`admin` 破坏性变更）/ Audit Breaking Change for `admin`**：
+  - 控制审计日志 `control_log.json` 新增 `ip` 字段记录请求远端 IP（HTTP 与 WS 均记录）。
+  - `POST /control/audit/list` 现按调用者角色返回 `data.scope`（`"self"` 或 `"all"`）：**`duty` 与 `admin` 只能看到自己的操作条目（`actor == 自身 key id`，`scope: "self"`），且响应省略 `ip` 字段**；仅 `root` 可查看全量条目（`scope: "all"`）并包含 `ip` 字段。
+  - *English (BREAKING for `admin`)*: Control audit entries now record the remote `ip`. `POST /control/audit/list` now includes `data.scope: "self" | "all"`: both `duty` and `admin` see **only their own entries** (`scope: "self"`) and the `ip` field is omitted; only `root` sees all entries (`scope: "all"`) with `ip` included.
+- **出厂重置（仅本地控制台）/ Factory Reset (Local Console Only)**：
+  - 唯一清除或重建已锁定 `root` Key 的方式是本地控制台双步确认：`sldataapi factory-reset` 会先列出将删除的文件清单与将保留的审计文件清单，并签发 120 秒有效的 6 位随机确认码；随后执行 `sldataapi factory-reset confirm <code> ERASE` 才会执行清空。错误或过期的确认码一律拒绝且不删除任何文件。
+  - **清空**：SLDataAPI 配置与数据目录下的全部状态与配置文件（`apikey.config` 含 `root`、自签 TLS 证书与密码 `sld_tls.pfx`/`sld_tls.pwd`、`reports.json`、`update_check_state.json`、缓存、以及插件 `config.yml`，重启后按默认值重新生成）。
+  - **保留**：控制审计日志与终端审计日志（即使 `terminal_audit_log` 指向外部路径也会保留）。清空后自动调用 LabAPI `Server.Restart()` 重启服务器。无任何 HTTP/WS 端点。
+  - *English*: Factory reset is local-console-only with two-step confirmation (`sldataapi factory-reset` lists exact delete/keep paths and issues a 6-character code valid for 120s; `sldataapi factory-reset confirm <code> ERASE` executes it; wrong/expired codes delete nothing). It wipes all SLDataAPI state and config files (including `apikey.config` / `root`, generated TLS cert/password, reports, caches, and plugin `config.yml`), **keeps** control and terminal audit logs (including custom `terminal_audit_log` paths), and restarts the server via LabAPI. No HTTP/WS endpoint exists.
 - 权限插件收窄 RemoteAdmin 时，仍建议同时拒绝 `sldataapi` / `slda` 的其它子命令。
 
 ### 同端口自签 TLS
@@ -250,7 +269,8 @@ sldataapi cert regen    # 重新生成并热替换（仅对新连接生效；已
 | 数据 | `GET http://<host>:8081/get_sl_data` + `Authorization: Bearer <verify_token>` |
 | 控制 HTTP | `POST http://<host>:8081/control/...` + API Key 头 |
 | 控制 WS | `ws://<host>:8081/control` + 握手 API Key 头（`control_transport: ws`） |
-| 终端 HTTP / WS | `POST http://<host>:8081/control/terminal/exec` · `ws://<host>:8081/control/terminal/ws` + `admin` API Key 头（`terminal_enabled: true`） |
+| 日志空间状态 | `POST /control/logs/status`（只读，`duty`/`admin`/`root` 均可）· WS 事件 `logs.size_warning` |
+| 危险区（仅原生 TLS + `root`） | `POST https://<host>:8081/control/danger/{files/*,audit/*,terminal/exec}` · `wss://<host>:8081/control/danger/terminal/ws`（`danger_zone_enabled: true`） |
 | 语音 | `ws://<host>:8082/ws` · `GET :8082/status` + API Key |
 | TLS | 以上均可同端口改用 `https://` / `wss://`（`tls_mode` 非 `off`；自签证书，按指纹固定） |
 
@@ -284,96 +304,80 @@ Content-Type: application/json
 
 📚 完整文档：[HTTP-API](https://github.com/DNTOF/SLDataAPI/wiki/HTTP-API)（端点表与 curl 示例）· [WS-Control-Protocol](https://github.com/DNTOF/SLDataAPI/wiki/WS-Control-Protocol) · [Voice-Forwarding](https://github.com/DNTOF/SLDataAPI/wiki/Voice-Forwarding)
 
-### 远程系统终端（可选）/ Remote System Terminal (Opt-in)
+### 危险区（默认关闭，仅 `root` Key + 原生 TLS）/ Danger Zone (Opt-in, `root` Key + Native TLS Only)
 
 > [!CAUTION]
 > **高危权限警告 / Security Warning**
-> - 开启 `terminal_enabled: true` 后，持有 `admin` API Key 的调用方能够以**运行游戏服务器的操作系统账户权限**执行任意系统命令。
-> - **非必要请保持默认关闭（`terminal_enabled: false`）**；确需开启时，务必启用 `tls_mode: required`（固定证书指纹）或仅在受信内网 / HTTPS 反向代理后暴露，并定期轮换（`revoke` + `create`）`admin` API Key。
-> - Enabling `terminal_enabled: true` grants **arbitrary OS command execution as the game server's OS user** to any caller holding an `admin` API key. Keep it disabled (`false`) unless strictly needed, only expose it over TLS (`tls_mode: required` with certificate pinning or a trusted HTTPS/WSS reverse proxy) on a trusted network, and rotate `admin` API keys regularly.
+> - 开启 `danger_zone_enabled: true` 后，持有唯一 `root` API Key 且经 **SLDataAPI 原生 TLS** 直连的调用方拥有：**无沙箱全文件系统读写删移、全量合并审计检索/导出、以及无限制远程系统终端（以游戏服务器进程当前操作系统权限运行，不再做宿主提权限制或命令黑名单拦截）**。
+> - **原 `/control/terminal/exec`、`/control/terminal/ws` 与 `terminal_enabled` 已彻底移除**，终端现统一归入危险区 `/control/danger/terminal/*`。
+> - **非必要请保持默认关闭（`danger_zone_enabled: false`）**；反向代理终止 TLS（`X-Forwarded-Proto` / `Forwarded` 等头部）一律不被接受。
+> - Enabling `danger_zone_enabled: true` grants a caller holding the single `root` API key over **SLDataAPI's native TLS** full unjailed filesystem access, merged root audit query/export, and an **unrestricted remote terminal running with whatever OS privileges the server process has**. Legacy `/control/terminal/*` paths and `terminal_enabled` have been removed. Reverse-proxy TLS headers (`X-Forwarded-Proto`, `Forwarded`, etc.) are ignored.
 
-#### 鉴权与门控 / Access Control & Gating
+#### 危险区门控顺序 / Danger Zone Gate Order
 
-- **默认关闭 / Disabled by default**：`terminal_enabled: false` 时，`/control/terminal/exec` 与 `/control/terminal/ws` 均返回 `404`（`code: "service_unavailable"`），**不会启动任何子进程**。同时受 `control_enabled` 与 `tls_mode` 约束，不新增端口或监听地址（完全复用 `http_port`）。
-- **仅限 `admin` API Key / Admin keys only**：`duty` 角色 Key 一律返回 `403`（顶层 `code: "forbidden"`，消息随 `language` 输出中英文）。终端端点不在 `duty` 默认列表中，且服务端硬性校验 Key 创建时的模板必须为 `admin`——即使手工编辑 `apikey.config` 的 `endpoints_override` 或模板也无法向 `duty` Key 授予终端权限。未携带有效 Key 的请求返回 `401`（`code: "unauthorized"`）。
-- **始终只允许普通操作系统用户权限（硬编码，无配置覆盖）/ Always normal OS user privileges only (hard-coded, no config override)**：每次启动终端（单次 exec 与交互式 WS）前，服务端检测 SLDataAPI 进程自身的操作系统权限：Linux/Unix 检查有效用户 ID（`geteuid`，失败时回退 `id -u`）；Windows 检查进程令牌是否已提升、有效令牌是否属于 `BUILTIN\Administrators`、是否以 `SYSTEM` / `LocalService` / `NetworkService` 运行。若进程以管理员 / root 权限运行，或权限检测失败（按高权限处理），终端一律拒绝：HTTP `403`，顶层 `code: "terminal_privileged_process"`（中英文随 `language` 切换），不派生任何子进程，不尝试降权，并写入 `reason: "privileged_process"` 的审计记录；`terminal_enabled: true` 且进程为高权限时，插件启用时会在控制台输出告警。**建议使用专用的低权限操作系统账户运行游戏服务器。** / Before every terminal start (single exec and interactive WS), the server checks the OS privileges of the SLDataAPI process itself: on Linux/Unix the effective user ID (`geteuid`, falling back to `id -u`); on Windows whether the process token is elevated, whether the effective token is a member of `BUILTIN\Administrators`, and whether it runs as `SYSTEM` / `LocalService` / `NetworkService`. If the process runs as administrator/root, or the check fails (treated as privileged), the terminal always refuses: HTTP `403`, top-level `code: "terminal_privileged_process"` (localized zh-CN/en), no child process is spawned, no privilege drop is attempted, and an audit entry with `reason: "privileged_process"` is written; when `terminal_enabled: true` and the process is privileged, a console warning is logged at plugin enable. **Running the game server under a dedicated low-privilege OS account is recommended.**
-- **提权命令黑名单（尽力而为，不是安全边界）/ Privilege-escalation command blocklist (best-effort, not a security boundary)**：作为纵深防御，exec 的命令文本与交互式 WS 输入行中，若某个命令段在跳过环境变量赋值和 `command` / `exec` / `env` 等简单前缀（含路径形式）后以 `sudo`、`sudoedit`、`su`、`doas`、`pkexec`、`runas`、`gsudo`、`gosu`、`run0` 开头，或为 `Start-Process ... -Verb RunAs`、`psexec -s`，则被拒绝：exec 返回 HTTP `403`，顶层 `code: "terminal_escalation_blocked"`；交互式会话不把该行写入 Shell，并向客户端发送 `error` 帧（`code: "terminal_escalation_blocked"`）；两者都写入 `reason: "escalation_blocked"` 的审计记录。交互式输入按行检查：行首尚未完成、且仍可能是提权工具名前缀的片段会短暂暂存，防止逐字符发送绕过。Shell 语法非常灵活（变量展开、编码命令、脚本文件、别名等），黑名单无法穷尽，**真正的安全边界是上面的进程权限检查**。 / As defence in depth, exec command text and interactive WS input lines are rejected when a command segment, after skipping environment assignments and simple prefixes such as `command` / `exec` / `env` (including path forms), starts with `sudo`, `sudoedit`, `su`, `doas`, `pkexec`, `runas`, `gsudo`, `gosu`, `run0`, or is `Start-Process ... -Verb RunAs` or `psexec -s`: exec returns HTTP `403` with top-level `code: "terminal_escalation_blocked"`; interactive sessions do not write that line to the shell and send an `error` frame (`code: "terminal_escalation_blocked"`); both write an audit entry with `reason: "escalation_blocked"`. Interactive input is checked line by line: an unfinished line-start fragment that could still become an escalation tool name is briefly held back to prevent bypass by sending characters one by one. Shell syntax is very flexible (variable expansion, encoded commands, script files, aliases, etc.), so the blocklist cannot be exhaustive; **the real security boundary is the process privilege check above**.
+所有 `/control/danger/*` 端点（HTTP 与 `/ws/control` 的 `call` 帧）均绕过常规 `EndpointAcl`（`admin` / `duty` 即便配置 `endpoints_override` 也永不可达，危险端点不进入默认目录），在既有 `tls_mode: required`（426）/ `control_enabled`（404）/ `control_transport`（404 `transport_mismatch`）检查之后严格按以下顺序判定：
 
-#### 1. 单次命令执行 / Single-Command HTTP (`POST /control/terminal/exec`)
+1. 未鉴权 → `401` `unauthorized`（或 `auth_locked`）
+2. `danger_zone_enabled: false` → `404` `danger_zone_disabled`
+3. 非 SLDataAPI 原生 TLS 连接（忽略一切代理转发头，无开关）→ `403` `danger_zone_tls_required`
+4. 非 `root` API Key → `403` `danger_zone_root_required`
 
-在 `control_transport: http` 下直接 `POST /control/terminal/exec`（`control_transport: ws` 下可通过 `/control` WS 的 `call` 信封调用同一路径）：
+*English*: Every `/control/danger/*` endpoint replaces normal `EndpointAcl` with `DangerZoneGate` (checked in exact order after `tls_mode: required` / `control_enabled` / transport mismatch): (1) unauthenticated → `401 unauthorized`, (2) `danger_zone_enabled: false` → `404 danger_zone_disabled`, (3) not SLDataAPI native TLS (reverse-proxy headers ignored, no toggle) → `403 danger_zone_tls_required`, (4) key is not `root` → `403 danger_zone_root_required`.
 
-```http
-POST /control/terminal/exec
-Authorization: Bearer <admin_key>
-Content-Type: application/json
+所有危险区调用本身都会记入控制审计日志 `control_log.json`（含远端 IP；文件写入的 `data_base64` 仅记长度，终端命令经脱敏器打码）。
 
-{"command":"whoami","timeout_seconds":10}
-```
+#### 1. 无沙箱全文件系统 / Full Unjailed Fileroot (`/control/danger/files/*`)
 
-响应示例 / Response (`200 OK`)：
+接受任意绝对路径，无目录沙箱、无扩展名白名单、无文件体积上限；相对路径一律 `400` `bad_request`；缺失路径 `404` `not_found`；未设 `overwrite: true` 时目标已存在返回 `409` `conflict`；IO 错误返回 `500` `internal_error`。既有的受限 `/control/files/*` 端点保持不变。
 
-```json
-{
-  "success": true,
-  "message": "ok",
-  "data": {
-    "stdout": "scpsl\n",
-    "stderr": "",
-    "exit_code": 0,
-    "timed_out": false,
-    "truncated": false,
-    "duration_ms": 18
-  },
-  "lang": "zh-CN"
-}
-```
+| 端点 | 请求体 | 返回 `data` |
+|------|--------|-------------|
+| `POST /control/danger/files/list` | `{"path"}` | `{"path", "entries": [{"name","path","is_dir","size","modified_utc"}]}` |
+| `POST /control/danger/files/stat` | `{"path"}` | `{"exists","is_dir","size","modified_utc","created_utc"}` |
+| `POST /control/danger/files/read` | `{"path"}` | `{"data_base64","size"}` |
+| `POST /control/danger/files/read_chunk` | `{"path","offset","length"}` | `{"data_base64","offset","length","size","eof"}` |
+| `POST /control/danger/files/write` | `{"path","data_base64","overwrite":false}` | `{"path","size"}`（自动创建父目录） |
+| `POST /control/danger/files/write_chunk` | `{"path","offset","data_base64","truncate":false}` | `{"path","offset","written","size"}` |
+| `POST /control/danger/files/delete` | `{"path","recursive":false}` | `{"path","deleted":true,"is_dir"}` |
+| `POST /control/danger/files/mkdir` | `{"path"}` | `{"path","created":true}` |
+| `POST /control/danger/files/move` | `{"from","to","overwrite":false}` | `{"from","to","moved":true}` |
 
-- `timeout_seconds`（可选）：单次超时秒数，大于 `terminal_exec_timeout_seconds` 时按配置上限钳制；超时后强制终止**整棵子进程树**并返回 `timed_out: true`。
-- **并发上限 / Concurrency cap**：`POST /control/terminal/exec`（HTTP 与 `/ws/control` 的 `call` 路径）与交互式 WS 会话共用 `terminal_max_sessions` 总并发终端进程上限；超限时返回 `429`（顶层 `code: "too_many_requests"`，文案随 `language` 本地化为中英文），**不派生任何子进程**，并写入 `reason: "too_many_requests"` 的审计记录。 / Shares the `terminal_max_sessions` concurrent process cap with interactive WS sessions; requests over the cap return `429` (`code: "too_many_requests"`, localized in `zh-CN`/`en`), spawn no process, and log an audit entry with `reason: "too_many_requests"`.
-- 输出字节数（`stdout` + `stderr` UTF-8 合计）超过 `terminal_max_output_bytes` 时按完整字符边界截断并标记 `truncated: true`。
+#### 2. 危险区远程系统终端 / Unrestricted Remote Terminal (`/control/danger/terminal/*`)
 
-#### 2. 交互式终端会话 / Interactive WebSocket (`WS /control/terminal/ws`)
-
-通过 `GET /control/terminal/ws`（携带 `Upgrade: websocket` 与 `Authorization: Bearer <admin_key>` 或 `X-SLDataAPI-Key: <admin_key>`）建立持久 Shell 会话；并发终端进程总数（`exec` + WS 会话）达到 `terminal_max_sessions` 时返回 HTTP `429`（`code: "too_many_requests"`）。
-
-- **服务端 → 客户端（UTF-8 JSON 文本帧）/ Server to Client**：
-  - `hello`：`{"type":"hello","server":"SLDataAPI","version":"2.6.3","session_id":"...","shell":"cmd.exe","pty":false,"idle_timeout_seconds":300,"max_session_seconds":1800,"max_output_bytes":1048576,"tls":true,"cert_fingerprint":"...","lang":"zh-CN"}`
-  - `output`：`{"type":"output","stream":"stdout","data":"...","truncated":false,"lang":"zh-CN"}`（`stream` 为 `"stdout"` 或 `"stderr"`；累计输出触及 `terminal_max_output_bytes` 上限时发送带 `truncated: true` 的最终截断帧，随后立即终止子进程树并以 `output_limit` 关闭会话 / when `terminal_max_output_bytes` is reached, sends the final truncated `output` frame with `truncated: true` and immediately closes the session with `output_limit`）
-  - `exit`：`{"type":"exit","session_id":"...","exit_code":0,"reason":"process_exited","timed_out":false,"truncated":false,"duration_ms":4200,"message":"...","lang":"zh-CN"}`（`reason` 取值：`process_exited` / `idle_timeout` / `max_session_timeout` / `output_limit` / `client_closed` / `server_shutdown`；超时、达到输出上限或插件停用时先终止整棵子进程树再发送 `exit` 与 Close 帧，`output_limit` 同时写入 `reason: "output_limit"` 且 `truncated: true` 的 `ws_close` 审计条目）
-  - `pong` / `error`：`{"type":"pong","lang":"zh-CN"}`、`{"type":"error","message":"...","code":"...","lang":"zh-CN"}`
-- **客户端 → 服务端 / Client to Server**：
-  - 发送输入：`{"type":"input","data":"ls -la\n"}` 或按行自动补换行的 `{"type":"input","line":"ls -la"}`
-  - 关闭标准输入（EOF）：`{"type":"eof"}`
-  - 主动结束会话：`{"type":"close"}`
-  - 心跳保活：`{"type":"ping"}`（仅保活连接，不刷新终端无输入空闲计时）
-- **重定向流限制（无 PTY）/ Redirected-process limitation (No PTY)**：
-  .NET Framework 4.8 不引入原生依赖时无法跨平台创建真伪终端（PTY），会话采用标准流重定向的子进程（Windows 默认 `cmd.exe /Q` 或 `powershell -NoLogo -NoProfile`；Linux 优先 `/bin/bash`，不存在则 `/bin/sh`）。因此**无 TTY 终端特性**：不支持全屏/光标控制程序（如 `vim`、`nano`、`top`、`htop`）、不支持依赖终端设备的交互式密码输入（如 `sudo`、`ssh` 口令提示）及终端尺寸调节信号。
-
-#### 配置项与默认值 / Configuration Keys & Defaults
+- **单次执行 / Single exec**：`POST /control/danger/terminal/exec`（`control_transport: ws` 时可通过原生 TLS `/ws/control` 的 `call` 调用）。请求体 `{"command":"...","timeout_seconds":10}`，返回 `stdout`、`stderr`、`exit_code`、`timed_out`、`truncated`、`duration_ms`。
+- **交互式会话 / Interactive WSS**：`WSS GET /control/danger/terminal/ws`（复用 `http_port` 原生 TLS）。握手校验顺序：`control_enabled`（404）→ `401` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required` → 升级头校验（400）→ 并发上限（429 `too_many_requests`）→ 派生子进程 → `101`。
+- **无权限限制说明 / Unrestricted execution**：远程终端以服务器进程当前拥有的操作系统权限直接运行，不再进行宿主权限检测或提权命令黑名单拦截。安全边界是 `danger_zone_enabled` + SLDataAPI 原生 TLS + 唯一锁定 `root` Key。
+- **保留防护**：终端专用追加审计 `terminal-audit.log`、敏感参数脱敏（含 `sld_live_*` / `sld_duty_*` / `sld_root_*`）、执行/空闲/最大寿命超时、exec 与 WS 共享并发上限（`terminal_max_sessions`，429）与输出字节上限（`terminal_max_output_bytes`，WS 触顶自动以 `output_limit` 关闭）全部保留。
+- **重定向流限制（无 PTY）/ No PTY**：采用标准流重定向持久 Shell，不支持 `vim` / `top` / `htop` 等全屏 TTY 程序或终端尺寸信号。
 
 | 配置键 (`config.yml`) | 默认值 | 说明 / Description |
 |---|---|---|
-| `terminal_enabled` | `false` | 是否启用远程系统终端 / Enable remote terminal (`false` = disabled, never spawns processes) |
-| `terminal_shell` | `""` | Shell 可执行程序；空 = OS 默认（Windows `cmd.exe`，Linux `/bin/bash` 或 `/bin/sh`）/ Shell binary (empty = OS default) |
-| `terminal_working_directory` | `""` | 子进程工作目录；空 = 服务器当前目录 / Working directory (empty = server working directory) |
+| `danger_zone_enabled` | `false` | 危险区总开关（替代已移除的 `terminal_enabled`）/ Master switch for `/control/danger/*` (replaces removed `terminal_enabled`) |
+| `terminal_shell` | `""` | Shell 可执行程序；空 = OS 默认 / Shell binary (empty = OS default) |
+| `terminal_working_directory` | `""` | 子进程工作目录；空 = 服务器当前目录 / Working directory |
 | `terminal_exec_timeout_seconds` | `30` | 单次 `exec` 超时上限（秒）/ Max timeout in seconds per `exec` call |
-| `terminal_idle_timeout_seconds` | `300` | WS 会话无输入空闲断开秒数 / WS session idle timeout in seconds |
-| `terminal_max_session_seconds` | `1800` | WS 单会话最长存活秒数 / Maximum WS session lifetime in seconds |
-| `terminal_max_sessions` | `2` | 最大并发终端进程总数（单次 `exec` 与 WS 会话共用，超限 `429 too_many_requests`）/ Max total concurrent terminal processes (`exec` + WS sessions) |
-| `terminal_max_output_bytes` | `1048576` | 单次 `exec` 或单会话输出上限（字节，超出截断并标 `truncated: true`；WS 会话发送截断末帧后以 `output_limit` 自动关闭）/ Output byte cap (1 MiB; WS sessions auto-close with `output_limit` after the final truncated frame) |
-| `terminal_audit_log` | `""` | 追加式 JSONL 审计日志路径；空 = 配置目录下 `terminal-audit.log` / Audit log file path |
+| `terminal_idle_timeout_seconds` | `300` | WS 会话无输入空闲断开秒数 / WS session idle timeout |
+| `terminal_max_session_seconds` | `1800` | WS 单会话最长存活秒数 / Maximum WS session lifetime |
+| `terminal_max_sessions` | `2` | 最大并发终端进程总数（`exec` 与 WS 共用，超限 `429 too_many_requests`）/ Shared max concurrent terminal processes |
+| `terminal_max_output_bytes` | `1048576` | 单次 `exec` 或单会话输出字节上限（1 MiB；WS 触顶以 `output_limit` 自动关闭）/ Output byte cap |
+| `terminal_audit_log` | `""` | 追加式 JSONL 审计日志路径；空 = 配置目录下 `terminal-audit.log` / Terminal audit JSONL path |
 
-#### 终端专用审计日志 / Audit Log Format (`terminal-audit.log`)
+#### 3. 危险区全量合并审计 / Root Audit Query & Export (`/control/danger/audit/*`)
 
-所有 `exec` 调用、WS 会话建立（`ws_open`）、每行 WS 输入（`ws_input`）与会话关闭（`ws_close`）均以追加方式写入 JSON Lines（每行一条 UTF-8 JSON 对象）：
+- `POST /control/danger/audit/query`：支持 `{from?, to? (ISO-8601 UTC 或 unix ms), key_id?, endpoint? (精确或末尾 * 前缀), ip?, source? ("all"|"control"|"terminal", 默认 all), cursor?, limit? (默认 100，最大 1000)}`。合并 `control_log.json` 与 `terminal-audit.log`，按时间倒序（最新在前），返回 `data: { items: [...], next_cursor: string|null }`；游标不透明且稳定分页（翻页期间新增记录不会重复）。
+- `POST /control/danger/audit/export`：请求体 `{}`，返回 `data: { items: [...], count, exported_utc }`，包含全部合并记录且按时间正序（最旧在前）。
+- 统一条目字段：`{ source: "control"|"terminal", time_utc, key_id, ip, endpoint (如 "/control/..." 或 "terminal:exec"), success, message, ...来源详情字段 }`。
 
-```json
-{"utc":"2026-12-04T13:00:00.0000000Z","event":"exec","key_id":"ops-admin","remote_address":"127.0.0.1","session_id":null,"command":"mysql -u root -p*** --token ***","exit_code":0,"duration_ms":37,"timed_out":false,"truncated":false}
-```
+### 日志空间使用状态与告警 / Log Usage Status & Warning
 
-- `key_id` 仅记录 API Key 的 ID 名称，**绝不写入密钥明文**。
-- `command` 落盘前自动对敏感参数脱敏：`password=`、`passwd=`、`pwd=`、`token=`、`secret=`、`apikey=`/`api_key=`、`key=`、`--password x`、`--password=x`、`--token x`、PowerShell 单横线命名参数（`-Password x`、`-Password:x`、`-Token`、`-ApiKey`、`-Secret`、`-AccessToken`、`-Credential`，大小写不敏感）、URL userinfo 口令（如 `scheme://user:password@127.0.0.1` → `scheme://user:***@127.0.0.1`）、curl `-u user:pass` / `--user user:pass`、Windows 工具 `/p:xxx` / `/password:xxx`（大小写不敏感）、`-p x` / `-pxxx`（MySQL 风格）、`Authorization` / `Bearer` 凭据以及 `sld_live_*` / `sld_duty_*` API Key。 / Commands are redacted before logging, masking `password=`/`passwd=`/`pwd=`/`token=`/`secret=`/`apikey=`/`api_key=`/`key=`, `--password`/`--token`, case-insensitive PowerShell parameters (`-Password`, `-Password:...`, `-Token`, `-ApiKey`, `-Secret`, `-AccessToken`, `-Credential`), URL userinfo passwords (`scheme://user:***@127.0.0.1`), curl `-u user:pass` / `--user user:pass`, case-insensitive Windows `/p:xxx` and `/password:xxx`, MySQL `-p`, `Authorization`/`Bearer`, and `sld_live_*`/`sld_duty_*` keys.
+- 配置阈值（按四个分类独立判定，**严格大于**阈值才告警，等于阈值不算超限）：
+  - `log_warn_total_bytes`（默认 `1073741824`，1 GiB）→ `reason: "too_large"`，`code: "logs_too_large"`
+  - `log_warn_file_bytes`（默认 `104857600`，100 MiB）→ `reason: "file_too_large"`，`code: "logs_file_too_large"`
+  - `log_warn_file_count`（默认 `1000`）→ `reason: "too_many_files"`，`code: "logs_too_many_files"`
+- 四个固定分类：`control_audit`、`terminal_audit`、`sldataapi`（SLDataAPI 自身 `.log`，无则为 0）、`server`（既有 `ServerLogService` 日志目录）。
+- **`POST /control/logs/status`**（只读，`duty` / `admin` / `root` 默认均可调用）：返回顶层 `"success": true`, `"code": "logs_size_warning"`, `"lang"`, 以及 `"data": { "code": "logs_size_warning", "warning": bool, "level": "warning", "items": [...] }`。每项包含 `category`, `file_count`, `total_bytes`, `largest_file_bytes`, `reasons`, `codes`, `code`（首个 code 或 `""`）, `limit_bytes`, `limit_file_bytes`, `limit_count`, `message`（本地化兜底文案，无告警原因时为 `""`；机器码为稳定契约）。
+- **WS 事件 `logs.size_warning`**（经 `/ws/control` 现有事件帧推送，不自动消除）：后台每 60 秒扫描一次。鉴权建连后若 `warning: true` 且该 Key 有权读取 `/control/logs/status` 则立即推送一次；之后每当告警状态（`warning` 标志或任意分类的 `reasons` 集合）发生变化时（包括恢复为 `warning: false`，仍带 `code: "logs_size_warning"`）向所有已连接且有权读取 `/control/logs/status` 的会话推送一次；状态未变不重复推送。
+- *English*: `POST /control/logs/status` (read-only, allowed by default for `duty`, `admin`, and `root`) reports usage across all 4 categories (`control_audit`, `terminal_audit`, `sldataapi`, `server`) against per-category thresholds (`log_warn_total_bytes`, `log_warn_file_bytes`, `log_warn_file_count`; strict `>`, equal to limit is not over) with stable codes `logs_size_warning`, `logs_too_large`, `logs_too_many_files`, `logs_file_too_large`. Over `/ws/control`, the `logs.size_warning` event (same `data` payload) is pushed once after auth if `warning` is `true`, and on every state transition (including back to `warning: false`) to all authenticated sessions authorized for `/control/logs/status`.
 
 ## 🌐 生态
 

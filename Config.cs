@@ -200,7 +200,7 @@ public class Config
     /// <summary>
     /// 是否记录远程控制的主动侵入性操作（命令执行、玩家管理、回合/播报/核弹/波次控制、
     /// 门/电梯/灯光、举报处理、插件启停、封禁、文件写入等）。
-    /// 写入插件配置目录 control_log.json：不计 IP，只记时间 + 端点 + 请求体 + 结果，
+    /// 写入插件配置目录 control_log.json：记录时间 + 调用方 Key id + 远端 IP（仅 root 可见）+ 端点 + 脱敏请求体 + 结果，
     /// 用于管理层问题追责。只读/自动化流程（数据查询、地图布局/导出、日志读取等）不记录。
     /// 默认开启——审计日志不暴露攻击面，默认开启才有追责意义。
     /// </summary>
@@ -233,14 +233,15 @@ public class Config
     /// </summary>
     public bool BetaFileRootWs { get; set; } = false;
 
-    // ================== 远程系统终端（默认关闭；仅限 admin API Key） ==================
+    // ================== 危险区（默认关闭；仅限 root API Key + SLDataAPI 原生 TLS） ==================
 
     /// <summary>
-    /// 是否启用远程系统终端（POST /control/terminal/exec 与 WS /control/terminal/ws）。默认关闭。
-    /// 开启后允许持有 admin API Key 的调用方以游戏服务器当前操作系统用户身份执行任意系统命令。
-    /// 关闭时终端端点一律返回未启用错误，绝不派生任何子进程。非必要请保持 false，启用时务必配合 TLS 与可信网络。
+    /// 是否启用危险区（/control/danger/*，包含无沙箱全文件系统、全量审计检索/导出、以及远程系统终端
+    /// POST /control/danger/terminal/exec 与 WSS GET /control/danger/terminal/ws）。默认关闭。
+    /// 开启后仅接受唯一 root API Key 且必须通过 SLDataAPI 自身原生 TLS 连接（不接受明文或反向代理终止 TLS）。
+    /// 远程终端以游戏服务器进程当前的操作系统权限运行（无权限限制）；非必要请保持 false。
     /// </summary>
-    public bool TerminalEnabled { get; set; } = false;
+    public bool DangerZoneEnabled { get; set; } = false;
 
     /// <summary>
     /// 远程终端使用的 Shell 可执行文件。留空 = 按操作系统自动选择默认值
@@ -254,13 +255,13 @@ public class Config
     public string TerminalWorkingDirectory { get; set; } = "";
 
     /// <summary>
-    /// 单次命令执行（POST /control/terminal/exec）的最大超时秒数，默认 30。
+    /// 单次命令执行（POST /control/danger/terminal/exec）的最大超时秒数，默认 30。
     /// 请求体传入的超时不能超过此上限；超时后强制终止整棵子进程树。
     /// </summary>
     public int TerminalExecTimeoutSeconds { get; set; } = 30;
 
     /// <summary>
-    /// 交互式终端会话（WS /control/terminal/ws）的空闲超时秒数，默认 300（5 分钟）。
+    /// 交互式终端会话（WSS GET /control/danger/terminal/ws）的空闲超时秒数，默认 300（5 分钟）。
     /// 超过该时间无终端输入则自动终止子进程树并断开连接。
     /// </summary>
     public int TerminalIdleTimeoutSeconds { get; set; } = 300;
@@ -286,4 +287,15 @@ public class Config
     /// 留空 = 插件配置目录下的 <c>terminal-audit.log</c>；相对路径按插件配置目录解析。
     /// </summary>
     public string TerminalAuditLog { get; set; } = "";
+
+    // ================== 日志空间使用告警（按分类分别计算） ==================
+
+    /// <summary>单分类日志总字节数告警阈值（严格超过触发 <c>too_large</c> / <c>logs_too_large</c>），默认 1 GiB。</summary>
+    public long LogWarnTotalBytes { get; set; } = 1073741824L;
+
+    /// <summary>单分类单个日志文件字节数告警阈值（严格超过触发 <c>file_too_large</c> / <c>logs_file_too_large</c>），默认 100 MiB。</summary>
+    public long LogWarnFileBytes { get; set; } = 104857600L;
+
+    /// <summary>单分类日志文件数告警阈值（严格超过触发 <c>too_many_files</c> / <c>logs_too_many_files</c>），默认 1000。</summary>
+    public int LogWarnFileCount { get; set; } = 1000;
 }

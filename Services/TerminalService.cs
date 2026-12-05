@@ -44,7 +44,7 @@ public static class TerminalService
         }
 
         return new TerminalSettings(
-            enabled: config.TerminalEnabled,
+            enabled: config.DangerZoneEnabled,
             shell: config.TerminalShell,
             workingDirectory: config.TerminalWorkingDirectory,
             execTimeoutSeconds: config.TerminalExecTimeoutSeconds,
@@ -66,20 +66,12 @@ public static class TerminalService
         {
             TerminalAuditLogger.Configure(settings.AuditLogPath);
             Log.Warn(
-                "[SLDataAPI] 高危功能已启用：远程系统终端（terminal_enabled: true）！" +
-                "持有 admin API Key 的客户端将以当前服务器操作系统用户权限执行任意命令。" +
-                $"并发上限(exec+WS)={settings.MaxSessions}，单次超时={settings.ExecTimeoutSeconds}s，" +
+                "[SLDataAPI] 高危功能已启用：危险区（danger_zone_enabled: true）！" +
+                "持有 root API Key 且通过 SLDataAPI 原生 TLS 连接的客户端可访问无沙箱全文件系统、全量审计与无限制远程终端（以服务器进程当前权限运行）。" +
+                $"终端并发上限(exec+WS)={settings.MaxSessions}，单次超时={settings.ExecTimeoutSeconds}s，" +
                 $"空闲超时={settings.IdleTimeoutSeconds}s，最长会话={settings.MaxSessionSeconds}s，" +
                 $"输出上限={settings.MaxOutputBytes}B，审计文件={settings.AuditLogPath}。" +
-                "非必要请关闭，生产环境务必配合 tls_mode: required 与可信网络白名单！");
-
-            // 硬编码策略：远程终端只允许在普通（非管理员 / 非 root）用户权限下使用，无配置覆盖
-            if (TerminalRunner.IsHostProcessPrivileged())
-            {
-                Log.Warn(
-                    "[SLDataAPI] 远程系统终端将拒绝所有请求：SLDataAPI 进程正以管理员/root 权限运行。" +
-                    "远程终端硬性要求以普通用户权限运行（无配置覆盖），请改用专用的低权限操作系统账户运行游戏服务器。");
-            }
+                "非必要请保持关闭，妥善保管 root Key 与自签证书私钥！");
         }
         else
         {

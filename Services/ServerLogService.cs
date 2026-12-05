@@ -35,23 +35,44 @@ public static class ServerLogService
             "SCP Secret Laboratory",
             "ServerLogs");
 
+    /// <summary>收集所有候选日志目录（去重，供日志读取与日志占用监控共用）。</summary>
+    public static IReadOnlyList<string> GetLogDirectories() => GetLogDirs();
+
     /// <summary>收集所有候选日志目录（显式配置 + AppData/ServerLogs 根与端口子目录 + SCPSL_Data/Logs）。</summary>
     private static List<string> GetLogDirs()
     {
         var dirs = new List<string>();
+        var seen = new HashSet<string>(
+            Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-        string? configured = Plugin.Instance?.Config.LogDirectory;
-        if (!string.IsNullOrWhiteSpace(configured) && Directory.Exists(configured))
-            dirs.Add(configured!);
+        void TryAdd(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            try
+            {
+                if (!Directory.Exists(dir)) return;
+                string full = Path.GetFullPath(dir!).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (seen.Add(full))
+                    dirs.Add(full);
+            }
+            catch { /* 忽略非法或不可访问目录 */ }
+        }
+
+        TryAdd(Plugin.Instance?.Config.LogDirectory);
 
         if (Directory.Exists(AppDataLogsRoot))
         {
-            dirs.Add(AppDataLogsRoot);
-            foreach (string sub in Directory.GetDirectories(AppDataLogsRoot))
-                dirs.Add(sub);
+            TryAdd(AppDataLogsRoot);
+            try
+            {
+                foreach (string sub in Directory.GetDirectories(AppDataLogsRoot))
+                    TryAdd(sub);
+            }
+            catch { /* 忽略 */ }
         }
 
-        dirs.AddRange(CandidateDirs.Where(Directory.Exists));
+        foreach (string c in CandidateDirs)
+            TryAdd(c);
         return dirs;
     }
 

@@ -17,121 +17,92 @@ public class TerminalAccessTests : IDisposable
     public void Dispose() => Localization.SetLanguage("zh-CN");
 
     [Fact]
-    public void CatalogAndDutyDefaults_TerminalInCatalogOnly_NeverInDutyDefaults()
+    public void CatalogAndDutyDefaults_ContainNoTerminalOrDangerEntries()
     {
-        Assert.True(EndpointAcl.DefaultCatalog.TryGetValue("/control/terminal/", out bool catAllow));
-        Assert.True(catAllow);
+        Assert.False(EndpointAcl.DefaultCatalog.ContainsKey("/control/terminal/"));
+        Assert.False(EndpointAcl.DefaultCatalog.ContainsKey("/control/danger/"));
+        Assert.False(EndpointAcl.DefaultCatalog.ContainsKey("/control/danger/terminal/"));
 
         Assert.False(EndpointAcl.DutyDefaults.ContainsKey("/control/terminal/"));
-        Assert.False(EndpointAcl.DutyDefaults.ContainsKey("/control/terminal/exec"));
-        Assert.False(EndpointAcl.DutyDefaults.ContainsKey("/control/terminal/ws"));
+        Assert.False(EndpointAcl.DutyDefaults.ContainsKey("/control/danger/"));
+        Assert.False(EndpointAcl.DutyDefaults.ContainsKey("/control/danger/terminal/"));
     }
 
     [Theory]
-    [InlineData("/control/terminal/exec")]
-    [InlineData("/control/terminal/ws")]
-    [InlineData("/control/terminal")]
-    [InlineData("/CONTROL/TERMINAL/EXEC")]
-    public void IsTerminalEndpoint_RecognizesTerminalNamespace(string path)
+    [InlineData("/control/danger/terminal/exec")]
+    [InlineData("/control/danger/terminal/ws")]
+    [InlineData("/control/danger/terminal")]
+    [InlineData("/CONTROL/DANGER/TERMINAL/EXEC")]
+    public void IsTerminalEndpoint_RecognizesDangerTerminalNamespace(string path)
     {
         Assert.True(TerminalAccess.IsTerminalEndpoint(path));
         Assert.True(EndpointAcl.IsWriteOperation(path.ToLowerInvariant(), "{}"));
     }
 
     [Theory]
+    [InlineData("/control/terminal/exec")]
+    [InlineData("/control/terminal/ws")]
+    [InlineData("/control/terminal")]
     [InlineData("/control/console/command")]
     [InlineData("/control/files/read")]
     [InlineData("/get_sl_data")]
     [InlineData("")]
-    public void IsTerminalEndpoint_IgnoresOtherPaths(string path)
+    public void IsTerminalEndpoint_RejectsLegacyAndOtherPaths(string path)
     {
         Assert.False(TerminalAccess.IsTerminalEndpoint(path));
     }
 
     [Fact]
-    public void AdminDefault_AllowsTerminalExecAndWs()
+    public void RootOverNativeTls_AllowsTerminalAccess()
     {
-        var adminGrants = EndpointAcl.MergeEffective("admin", null, null);
-
-        Assert.True(TerminalAccess.IsAuthorized("admin", adminGrants, TerminalAccess.ExecPath, out string err1, out string code1));
-        Assert.Empty(err1);
-        Assert.Empty(code1);
-
-        Assert.True(TerminalAccess.IsAuthorized("admin", adminGrants, TerminalAccess.WsPath, out string err2, out string code2));
-        Assert.Empty(err2);
-        Assert.Empty(code2);
-    }
-
-    [Fact]
-    public void DutyDefault_RejectedWithForbiddenInBothLanguages()
-    {
-        var dutyGrants = EndpointAcl.MergeEffective("duty", null, null);
-
-        Localization.SetLanguage("zh-CN");
-        Assert.False(TerminalAccess.IsAuthorized("duty", dutyGrants, TerminalAccess.ExecPath, out string zhErr, out string zhCode));
-        Assert.Equal("forbidden", zhCode);
-        Assert.Contains("admin", zhErr);
-
-        Localization.SetLanguage("en");
-        Assert.False(TerminalAccess.IsAuthorized("duty", dutyGrants, TerminalAccess.WsPath, out string enErr, out string enCode));
-        Assert.Equal("forbidden", enCode);
-        Assert.Contains("admin", enErr);
-    }
-
-    [Fact]
-    public void DutyWithExplicitAclOverride_StillRejected()
-    {
-        var overrideMap = new Dictionary<string, object>
-        {
-            ["/control/terminal/"] = true,
-            ["/control/terminal/exec"] = true,
-            ["/control/terminal/ws"] = true,
-        };
-        var dutyGrants = EndpointAcl.MergeEffective("duty", null, overrideMap);
-
-        // 即使底层 EndpointAcl 字典里出现了 true，TerminalAccess 仍按 template == admin 硬拦
-        Assert.True(EndpointAcl.IsAllowed(dutyGrants, TerminalAccess.ExecPath, wantWrite: true));
-        Assert.False(TerminalAccess.IsAuthorized("duty", dutyGrants, TerminalAccess.ExecPath, out _, out string execCode));
-        Assert.Equal("forbidden", execCode);
-
-        Assert.False(TerminalAccess.IsAuthorized("duty", dutyGrants, TerminalAccess.WsPath, out _, out string wsCode));
-        Assert.Equal("forbidden", wsCode);
-    }
-
-    [Fact]
-    public void DutyWithAllControlTrueTemplate_StillRejected()
-    {
-        var tmpl = new Dictionary<string, object> { ["*"] = EndpointAcl.AllControlTrue };
-        var dutyGrants = EndpointAcl.MergeEffective("duty", tmpl, null);
-
-        Assert.False(TerminalAccess.IsAuthorized("duty", dutyGrants, TerminalAccess.ExecPath, out _, out string code));
-        Assert.Equal("forbidden", code);
+        var decision = TerminalAccess.EvaluateAccess(
+            authenticated: true, dangerZoneEnabled: true, isNativeTls: true, template: "root");
+        Assert.True(decision.Allowed);
+        Assert.Equal(200, decision.Status);
+        Assert.Empty(decision.Code);
     }
 
     [Theory]
+    [InlineData("admin")]
+    [InlineData("duty")]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("   ")]
-    [InlineData("guest")]
     [InlineData("operator")]
-    public void NonAdminTemplates_AlwaysRejectedEvenWithFullGrants(string? template)
+    public void NonRootTemplates_RefusedWithDangerZoneRootRequired(string? template)
     {
-        var fullGrants = EndpointAcl.MergeEffective("admin", null, null);
-        Assert.False(TerminalAccess.IsAuthorized(template, fullGrants, TerminalAccess.ExecPath, out _, out string code));
-        Assert.Equal("forbidden", code);
+        Localization.SetLanguage("zh-CN");
+        var zhDecision = TerminalAccess.EvaluateAccess(
+            authenticated: true, dangerZoneEnabled: true, isNativeTls: true, template: template);
+        Assert.False(zhDecision.Allowed);
+        Assert.Equal(403, zhDecision.Status);
+        Assert.Equal("danger_zone_root_required", zhDecision.Code);
+
+        Localization.SetLanguage("en");
+        var enDecision = TerminalAccess.EvaluateAccess(
+            authenticated: true, dangerZoneEnabled: true, isNativeTls: true, template: template);
+        Assert.False(enDecision.Allowed);
+        Assert.Equal(403, enDecision.Status);
+        Assert.Equal("danger_zone_root_required", enDecision.Code);
     }
 
     [Fact]
-    public void AdminWithExplicitDenyOverride_RespectsPerKeyRestriction()
+    public void RootWithoutNativeTls_RefusedWithDangerZoneTlsRequired()
     {
-        var denyOverride = new Dictionary<string, object>
-        {
-            ["/control/terminal/"] = false,
-        };
-        var restrictedAdmin = EndpointAcl.MergeEffective("admin", null, denyOverride);
+        var decision = TerminalAccess.EvaluateAccess(
+            authenticated: true, dangerZoneEnabled: true, isNativeTls: false, template: "root");
+        Assert.False(decision.Allowed);
+        Assert.Equal(403, decision.Status);
+        Assert.Equal("danger_zone_tls_required", decision.Code);
+    }
 
-        Assert.False(TerminalAccess.IsAuthorized("admin", restrictedAdmin, TerminalAccess.ExecPath, out _, out string code));
-        Assert.Equal("forbidden", code);
+    [Fact]
+    public void DisabledDangerZone_RefusedWith404DangerZoneDisabled()
+    {
+        var decision = TerminalAccess.EvaluateAccess(
+            authenticated: true, dangerZoneEnabled: false, isNativeTls: true, template: "root");
+        Assert.False(decision.Allowed);
+        Assert.Equal(404, decision.Status);
+        Assert.Equal("danger_zone_disabled", decision.Code);
     }
 }
 
@@ -193,11 +164,12 @@ public class TerminalRedactorTests
     [Fact]
     public void SldApiKeysAndJsonSecrets_AreRedacted()
     {
-        string raw = "curl -H \"X-SLDataAPI-Key: sld_live_AbCdEfGh123456789\" -d '{\"password\":\"p1\",\"user\":\"bob\"}' && echo sld_duty_ZzYyXx987654";
+        string raw = "curl -H \"X-SLDataAPI-Key: sld_live_AbCdEfGh123456789\" -d '{\"password\":\"p1\",\"user\":\"bob\"}' && echo sld_duty_ZzYyXx987654 sld_root_SuperSecretRootKey";
         string redacted = TerminalRedactor.Redact(raw);
 
         Assert.DoesNotContain("sld_live_AbCdEfGh123456789", redacted);
         Assert.DoesNotContain("sld_duty_ZzYyXx987654", redacted);
+        Assert.DoesNotContain("sld_root_SuperSecretRootKey", redacted);
         Assert.DoesNotContain("\"p1\"", redacted);
         Assert.Contains("sld_***", redacted);
         Assert.Contains("\"user\":\"bob\"", redacted);
@@ -209,6 +181,7 @@ public class TerminalRedactorTests
         Assert.Equal("ops-admin", TerminalRedactor.SanitizeKeyId("ops-admin"));
         Assert.Equal("sld_***", TerminalRedactor.SanitizeKeyId("sld_live_SecretKeyShouldNeverAppear"));
         Assert.Equal("sld_***", TerminalRedactor.SanitizeKeyId("sld_duty_SecretDutyKey"));
+        Assert.Equal("sld_***", TerminalRedactor.SanitizeKeyId("sld_root_SecretRootKey"));
     }
 
     [Theory]

@@ -12,11 +12,12 @@ using SLDataAPI.Auth;
 
 namespace SLDataAPI.Services;
 
-/// <summary>控制操作审计日志条目（不计 IP，只记时间与操作细节）。</summary>
+/// <summary>控制操作审计日志条目（记录时间、操作者、远端 IP、端点、脱敏请求体与结果）。</summary>
 public class ControlLogEntry
 {
     public string time { get; set; } = "";       // UTC ISO8601
     public string actor { get; set; } = "";      // API Key id（v2.6.0 PEAK）
+    public string ip { get; set; } = "";         // 远端 IP（仅 root 审计接口可见）
     public string endpoint { get; set; } = "";   // /control/xxx
     public string body { get; set; } = "";       // 请求体原文（操作细节）
     public bool success { get; set; }            // 是否执行成功
@@ -36,7 +37,7 @@ public class ControlLogStore
 ///   门/电梯/灯光、举报处理、插件启停、封禁、文件写入、SLPlayer 播放控制等）
 /// - 不记录：只读/自动化流程（get_sl_data、map layout/seed、map/export、reports list、
 ///   ban_list、logs、files 读、wave status、slplayer status/list、plugins 列表、state 纯查询）
-/// - 不计 IP，只记时间 + 端点 + 请求体 + 结果
+/// - 记录时间 + 调用方 Key id + 远端 IP + 端点 + 请求体（脱敏）+ 结果；IP 仅对 root 可见
 /// - 写入插件配置目录 control_log.json；超 control_log_max_records 自动删除最旧条目
 /// </summary>
 public static class ControlLogService
@@ -46,6 +47,9 @@ public static class ControlLogService
     private static bool _enabled;
     private static int _maxRecords = 500;
     private static string _filePath = "";
+
+    /// <summary>当前控制审计日志落盘路径（供危险区审计、出厂重置保护与日志占用扫描使用）。</summary>
+    public static string FilePath => _filePath;
 
     /// <summary>由 Plugin.Enable 调用。默认启用（审计日志不暴露攻击面，默认开启才有追责意义）。</summary>
     public static void Init(bool enabled, int maxRecords, string configDir)
@@ -63,7 +67,7 @@ public static class ControlLogService
     public static void Dispose() => _enabled = false;
 
     /// <summary>记录一条主动侵入性操作（HTTP 与 WS call 通道均经 ControlController.Handle 调用）。</summary>
-    public static void Record(string endpoint, string body, bool success, string message, string? actor = null)
+    public static void Record(string endpoint, string body, bool success, string message, string? actor = null, string? ip = null)
     {
         if (!_enabled || string.IsNullOrEmpty(_filePath))
             return;
@@ -75,6 +79,7 @@ public static class ControlLogService
             {
                 time = DateTime.UtcNow.ToString("o"),
                 actor = actor ?? "",
+                ip = ip ?? "",
                 endpoint = endpoint,
                 body = ControlAuditView.RedactSecrets(body ?? ""),
                 success = success,
@@ -87,6 +92,13 @@ public static class ControlLogService
 
             SaveAllUnlocked(all);
         }
+    }
+
+    /// <summary>读取全部条目副本（旧→新）。</summary>
+    public static List<ControlLogEntry> LoadAll()
+    {
+        lock (FileLock)
+            return LoadAllUnlocked();
     }
 
     /// <summary>供 /control/audit/list 读取最近条目（新→旧）。</summary>

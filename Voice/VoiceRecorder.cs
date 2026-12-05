@@ -59,6 +59,11 @@ public static class VoiceRecorder
     /// <summary>当前生效的录音目录（Configure 后即可用于 AuditFileGuard 注册）。</summary>
     public static string EffectiveDir => _dir;
 
+    private static string _currentRoundBase = "";
+
+    /// <summary>当前正在录制或等待定稿的回合基础名（未在录制时为空字符串）。</summary>
+    public static string CurrentRoundBase => Volatile.Read(ref _currentRoundBase);
+
     private static int _roundNumber;
     private static DateTime _roundStart;
     private static string _baseName = "";
@@ -197,12 +202,14 @@ public static class VoiceRecorder
                 IsBackground = true,
                 Name = "SLDataAPI-VoiceRecorder",
             };
+            Volatile.Write(ref _currentRoundBase, roundBase);
             _writer.Start();
             Log.Info($"[SLDataAPI] 本局语音录音开始: {_baseName}（目录: {_dir}，频道分轨，预览={(_previewEnabled ? $"开/{_previewMaxMinutes}m" : "关")}）");
         }
         catch (Exception ex)
         {
             Log.Error($"[SLDataAPI] 录音初始化失败，本局录音已跳过: {ex.Message}");
+            Volatile.Write(ref _currentRoundBase, "");
             _queue = null;
             _writer = null;
             _writerResult = null;
@@ -253,6 +260,7 @@ public static class VoiceRecorder
             bool joined = _writer?.Join(waitFinalize ? 15000 : 3000) ?? true;
             if (!joined)
             {
+                Interlocked.CompareExchange(ref _currentRoundBase, "", baseName);
                 Log.Error(
                     $"[SLDataAPI] 录音写盘线程未及时退出，本局 {_baseName} 不定稿（散件文件保留在录音目录，下局清理兜底）");
                 return;
@@ -363,13 +371,18 @@ public static class VoiceRecorder
             if (filesToZipAndDelete.Count > 0 || filesToZipAndKeep.Count > 0)
             {
                 string zipPath = Path.Combine(roundDir, RecordingFiles.ZipFileName(baseName));
-                using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                // 先写 <base>.zip.sldtmp 再原子改名：录音列表/下载以 zip 存在判定定稿，绝不暴露半截 zip
+                string zipTmpPath = zipPath.Substring(0, zipPath.Length - RecordingFiles.ZipSuffix.Length) + RecordingFiles.ZipTempSuffix;
+                try { if (File.Exists(zipTmpPath)) File.Delete(zipTmpPath); } catch { /* 下方 Create 会报错并保留散件 */ }
+                using (var zip = ZipFile.Open(zipTmpPath, ZipArchiveMode.Create))
                 {
                     foreach (string f in filesToZipAndDelete)
                         zip.CreateEntryFromFile(f, Path.GetFileName(f), System.IO.Compression.CompressionLevel.Optimal);
                     foreach (string f in filesToZipAndKeep)
                         zip.CreateEntryFromFile(f, Path.GetFileName(f), System.IO.Compression.CompressionLevel.Optimal);
                 }
+                if (File.Exists(zipPath)) File.Delete(zipPath);
+                File.Move(zipTmpPath, zipPath);
                 foreach (string f in filesToZipAndDelete)
                 {
                     try { File.Delete(f); } catch { /* 占用则保留 */ }
@@ -389,6 +402,10 @@ public static class VoiceRecorder
         catch (Exception ex)
         {
             Log.Error($"[SLDataAPI] 录音定稿失败（{baseName}）: {ex.Message} —— 散件文件保留在录音目录");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _currentRoundBase, "", baseName);
         }
     }
 

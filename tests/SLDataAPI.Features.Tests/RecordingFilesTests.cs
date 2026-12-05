@@ -23,6 +23,7 @@ public sealed class RecordingFilesTests
     [InlineData("voice_round_12_20261205_163000.preview.wav", BaseName)]
     [InlineData("voice_round_12_20261205_163000.preview.pcm", BaseName)]
     [InlineData("voice_round_12_20261205_163000.speakers.json", BaseName)]
+    [InlineData("voice_round_12_20261205_163000.zip.sldtmp", BaseName)]
     [InlineData(@"C:\Server\VoiceRecords\voice_round_12_20261205_163000.speakers.json", BaseName)]
     [InlineData("/var/data/VoiceRecords/voice_round_12_20261205_163000.preview.wav", BaseName)]
     [InlineData("voice_round_12_20261205_163000.PREVIEW.WAV", BaseName)]
@@ -95,5 +96,13 @@ public sealed class RecordingFilesTests
         // maxRounds <= 0 disables cleanup
         Assert.Empty(RecordingFiles.SelectExpiredFiles(entries, maxRounds: 0));
         Assert.Empty(RecordingFiles.SelectExpiredFiles(entries, maxRounds: -1));
+    }
+
+    [Fact]
+    public void ZipTempFile_IsRecordingFile_AndGroupsWithItsRound()
+    {
+        Assert.True(RecordingFiles.IsRecordingFileName("voice_round_3_20261205_120000.zip.sldtmp"));
+        Assert.Equal("voice_round_3_20261205_120000", RecordingFiles.RoundBaseOf("voice_round_3_20261205_120000.zip.sldtmp"));
+        Assert.Equal(".zip.sldtmp", RecordingFiles.ZipTempSuffix);
     }
 }

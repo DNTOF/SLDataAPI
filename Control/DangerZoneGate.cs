@@ -15,6 +15,9 @@ public enum DangerFeature
     Terminal = 2,
     Audit = 3,
     Status = 4,
+    Recordings = 5,
+    Plugins = 6,
+    Replays = 7,
 }
 
 /// <summary>危险区门控判定结果。</summary>
@@ -133,7 +136,10 @@ public static class DangerZoneGate
     /// <summary>路径是否需要走危险区门控（危险区命名空间且不是仅需鉴权的探测端点）。</summary>
     public static bool RequiresGate(string? path) => IsDangerZonePath(path) && !IsAuthOnlyPath(path);
 
-    /// <summary>把危险区路径归类到功能分区：files/* → Files，terminal/* → Terminal，audit/* → Audit，status → Status。</summary>
+    /// <summary>
+    /// 把危险区路径归类到功能分区：files/* → Files，terminal/* → Terminal，recordings/* → Recordings，
+    /// plugins/* → Plugins，replays/* → Replays，audit/* → Audit，status → Status。
+    /// </summary>
     public static DangerFeature ClassifyPath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -145,6 +151,12 @@ public static class DangerZoneGate
             return DangerFeature.Files;
         if (p.StartsWith(PrefixPath + "terminal/", StringComparison.OrdinalIgnoreCase))
             return DangerFeature.Terminal;
+        if (p.StartsWith(PrefixPath + "recordings/", StringComparison.OrdinalIgnoreCase))
+            return DangerFeature.Recordings;
+        if (p.StartsWith(PrefixPath + "plugins/", StringComparison.OrdinalIgnoreCase))
+            return DangerFeature.Plugins;
+        if (p.StartsWith(PrefixPath + "replays/", StringComparison.OrdinalIgnoreCase))
+            return DangerFeature.Replays;
         if (p.StartsWith(PrefixPath + "audit/", StringComparison.OrdinalIgnoreCase))
             return DangerFeature.Audit;
         return DangerFeature.None;
@@ -152,7 +164,8 @@ public static class DangerZoneGate
 
     /// <summary>
     /// 带子开关的完整判定：401 → 404 danger_zone_disabled → 403 danger_zone_tls_required → 403 danger_zone_root_required
-    /// → 404 danger_files_disabled / danger_terminal_disabled（子开关仅在总开关开启时有意义，审计端点只受总开关控制）。
+    /// → 404 danger_files_disabled / danger_terminal_disabled / danger_recordings_disabled / danger_plugins_disabled / danger_replays_disabled
+    /// （子开关仅在总开关开启时有意义，审计端点只受总开关控制）。
     /// </summary>
     public static DangerZoneDecision EvaluateForPath(
         string? path,
@@ -160,6 +173,9 @@ public static class DangerZoneGate
         bool dangerZoneEnabled,
         bool filesEnabled,
         bool terminalEnabled,
+        bool recordingsEnabled,
+        bool pluginsEnabled,
+        bool replaysEnabled,
         bool isNativeTls,
         bool isRoot)
     {
@@ -173,6 +189,12 @@ public static class DangerZoneGate
                 return new DangerZoneDecision(false, 404, Localization.CodeDangerFilesDisabled, Localization.DangerFilesDisabled);
             case DangerFeature.Terminal when !terminalEnabled:
                 return new DangerZoneDecision(false, 404, Localization.CodeDangerTerminalDisabled, Localization.DangerTerminalDisabled);
+            case DangerFeature.Recordings when !recordingsEnabled:
+                return new DangerZoneDecision(false, 404, Localization.CodeDangerRecordingsDisabled, Localization.DangerRecordingsDisabled);
+            case DangerFeature.Plugins when !pluginsEnabled:
+                return new DangerZoneDecision(false, 404, Localization.CodeDangerPluginsDisabled, Localization.DangerPluginsDisabled);
+            case DangerFeature.Replays when !replaysEnabled:
+                return new DangerZoneDecision(false, 404, Localization.CodeDangerReplaysDisabled, Localization.DangerReplaysDisabled);
             default:
                 return basic;
         }

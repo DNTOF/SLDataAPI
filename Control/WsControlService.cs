@@ -555,6 +555,9 @@ public static class WsControlService
                     dangerZoneEnabled: _config.DangerZoneEnabled,
                     filesEnabled: _config.DangerFilesEnabled,
                     terminalEnabled: _config.DangerTerminalEnabled,
+                    recordingsEnabled: _config.DangerRecordingsEnabled,
+                    pluginsEnabled: _config.DangerPluginsEnabled,
+                    replaysEnabled: _config.DangerReplaysEnabled,
                     isNativeTls: _isTls,
                     isRoot: _principal.IsRoot);
                 if (!gate.Allowed)

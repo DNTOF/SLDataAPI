@@ -112,7 +112,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             $"voice={(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}，" +
             $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局，预览={(Config.VoicePreviewEnabled ? $"开/{PreviewMixWriter.NormalizeMaxMinutes(Config.VoicePreviewMaxMinutes)}m" : "关")})" : "关")}，" +
             $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，" +
-            $"danger_zone={(Config.DangerZoneEnabled ? $"开(仅 root Key + 原生 TLS；files={(Config.DangerFilesEnabled ? "开" : "关")}，terminal={(Config.DangerTerminalEnabled ? "开" : "关")})" : "关")}，language={Localization.Language}。");
+            $"danger_zone={(Config.DangerZoneEnabled ? $"开(仅 root Key + 原生 TLS；files={(Config.DangerFilesEnabled ? "开" : "关")}，terminal={(Config.DangerTerminalEnabled ? "开" : "关")}，recordings={(Config.DangerRecordingsEnabled ? "开" : "关")}，plugins={(Config.DangerPluginsEnabled ? "开" : "关")}，replays={(Config.DangerReplaysEnabled ? "开" : "关")})" : "关")}，language={Localization.Language}。");
 
         // 插件配置目录（configs/<port>/SLDataAPI/）：TLS 证书、举报、API Key、审计日志共用
         string reportConfigDir = "";

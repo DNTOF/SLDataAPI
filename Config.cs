@@ -261,6 +261,15 @@ public class Config
     /// <summary>危险区终端子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/terminal/* 返回 404 danger_terminal_disabled。</summary>
     public bool DangerTerminalEnabled { get; set; } = false;
 
+    /// <summary>危险区录音子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/recordings/* 返回 404 danger_recordings_disabled。</summary>
+    public bool DangerRecordingsEnabled { get; set; } = false;
+
+    /// <summary>危险区插件管理子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/plugins/* 返回 404 danger_plugins_disabled。</summary>
+    public bool DangerPluginsEnabled { get; set; } = false;
+
+    /// <summary>危险区回放子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/replays/* 返回 404 danger_replays_disabled。</summary>
+    public bool DangerReplaysEnabled { get; set; } = false;
+
     /// <summary>
     /// 远程终端使用的 Shell 可执行文件。留空 = 按操作系统自动选择默认值
     /// （Windows 默认 <c>cmd.exe</c>，也可填 <c>powershell</c>；Linux 优先 <c>/bin/bash</c>，不存在则回退 <c>/bin/sh</c>）。
@@ -335,6 +344,12 @@ public class Config
     /// 默认 16777216（16 MiB；≤0 取默认值，钳制范围 65536..536870912）。超出在读体前返回 413 <c>payload_too_large</c>。
     /// </summary>
     public long DangerMaxBodyBytes { get; set; } = 16777216L;
+
+    /// <summary>
+    /// 危险区录音分块读取（<c>/control/danger/recordings/read_chunk</c>）单块允许的最大原始字节数，
+    /// 默认 4194304（4 MiB；≤0 取默认值，钳制范围 65536..16777216）。超出返回 413 <c>danger_chunk_too_large</c>。
+    /// </summary>
+    public long DangerRecordingChunkBytes { get; set; } = 4194304L;
 
     /// <summary>
     /// 危险区可续传分块上传遗弃的 <c>.sldpart</c> 临时文件最大保留小时数（按最后写入时间判定），

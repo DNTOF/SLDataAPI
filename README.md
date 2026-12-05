@@ -174,6 +174,9 @@ control_log_enabled: true
 danger_zone_enabled: false          # 危险区总开关（高危，默认关；仅限唯一 root Key + SLDataAPI 原生 TLS）
 danger_files_enabled: false         # 危险区文件子开关（默认关；需 danger_zone_enabled=true）
 danger_terminal_enabled: false      # 危险区终端子开关（默认关；需 danger_zone_enabled=true）
+danger_recordings_enabled: false    # 危险区录音只读/流式子开关（默认关；需 danger_zone_enabled=true）
+danger_plugins_enabled: false       # 危险区插件管理子开关（默认关；需 danger_zone_enabled=true）
+danger_replays_enabled: false       # 危险区回放子开关（默认关；需 danger_zone_enabled=true）
 terminal_shell: ""                  # 空 = OS 默认（Windows: cmd.exe；Linux: /bin/bash 或 /bin/sh）
 terminal_working_directory: ""      # 空 = 服务器当前工作目录
 terminal_exec_timeout_seconds: 30   # 单次 exec 超时上限（秒）
@@ -187,6 +190,7 @@ danger_audit_max_records: 100000    # 危险区审计最大保留条数（≤0 �
 danger_max_whole_file_bytes: 8388608 # 危险区整文件 read/write 上限（8 MiB，钳制 1 KiB..256 MiB；超限 413 danger_file_too_large）
 danger_max_chunk_bytes: 4194304     # 危险区分块 read_chunk/write_chunk 单块上限（4 MiB，钳制 1 KiB..64 MiB；超限 413 danger_chunk_too_large）
 danger_max_body_bytes: 16777216     # 危险区 write/write_chunk HTTP 请求体上限（16 MiB，钳制 64 KiB..512 MiB；超限 413 payload_too_large）
+danger_recording_chunk_bytes: 4194304 # 危险区录音 read_chunk 单块上限（4 MiB，钳制 64 KiB..16 MiB；超限 413 danger_chunk_too_large）
 danger_upload_part_max_age_hours: 24 # 遗弃 .sldpart 临时文件最大保留小时数（默认 24，≤0 取 24，钳制 1..8760；按最后写入时间）
 
 log_warn_total_bytes: 1073741824    # 单分类日志总字节告警阈值（默认 1 GiB，严格大于触发 logs_too_large）
@@ -331,13 +335,22 @@ Content-Type: application/json
 2. `danger_zone_enabled: false` → `404` `danger_zone_disabled`
 3. 非 SLDataAPI 原生 TLS 连接（忽略一切代理转发头，无开关）→ `403` `danger_zone_tls_required`
 4. 非 `root` API Key → `403` `danger_zone_root_required`
-5. 子开关（仅在上面 1–4 全部通过后判定，`audit/*` 只受总开关控制）：`files/*` 且 `danger_files_enabled: false` → `404` `danger_files_disabled`；`terminal/*` 且 `danger_terminal_enabled: false` → `404` `danger_terminal_disabled`（这两个 404 不写危险区审计）
+5. 子开关（仅在上面 1–4 全部通过后判定，`audit/*` 只受总开关控制；子开关 404 不写危险区审计）：
 
-*English*: (5) Sub-switches are evaluated only after 1–4 pass (`audit/*` depends on the master switch only): `files/*` with `danger_files_enabled: false` → `404 danger_files_disabled`; `terminal/*` with `danger_terminal_enabled: false` → `404 danger_terminal_disabled` (neither 404 is written to the danger audit). Both sub-switches default to `false` and only matter when `danger_zone_enabled: true`.
+| 路径前缀 / Path Prefix | 子开关（默认 `false`） | 关闭时错误码（404） |
+|---|---|---|
+| `/control/danger/files/*` | `danger_files_enabled` | `danger_files_disabled` |
+| `/control/danger/terminal/*` | `danger_terminal_enabled` | `danger_terminal_disabled` |
+| `/control/danger/recordings/*` | `danger_recordings_enabled` | `danger_recordings_disabled` |
+| `/control/danger/plugins/*` | `danger_plugins_enabled` | `danger_plugins_disabled` |
+| `/control/danger/replays/*` | `danger_replays_enabled` | `danger_replays_disabled` |
+| `/control/danger/audit/*` | （仅总开关 / master only） | — |
+
+*English*: (5) Sub-switches are evaluated only after 1–4 pass (`audit/*` depends on the master switch only; sub-switch 404s are not written to the danger audit). All five sub-switches default to `false` and only take effect when `danger_zone_enabled: true`. Plugins and replays endpoints will be added in later rounds; unknown paths under them currently fall through to `404 not_found` after the gate.
 
 **仅需鉴权的探测端点 / Authenticated-only probes**（任意有效 API Key，绕过 ACL 与危险区门控，仅保留 401；不写审计；HTTP 与 `/ws/control` `call` 均可用）：
 
-- `POST /control/danger/status` → `data: {"enabled","files_enabled","terminal_enabled","native_tls","root_key_exists","caller_is_root","limits":{"whole_file_bytes","chunk_bytes","body_bytes"}}`（总开关关闭时同样返回 200；`files_enabled` / `terminal_enabled` 已与总开关合并；`native_tls` 表示本连接是否为 SLDataAPI 原生 TLS）
+- `POST /control/danger/status` → `data: {"enabled","files_enabled","terminal_enabled","recordings_enabled","plugins_enabled","replays_enabled","native_tls","root_key_exists","caller_is_root","limits":{"whole_file_bytes","chunk_bytes","body_bytes","recording_chunk_bytes"}}`（总开关关闭时同样返回 200；各子开关字段已与总开关合并；`native_tls` 表示本连接是否为 SLDataAPI 原生 TLS）
 - `POST /control/whoami` → `data: {"key_id","role"}`，`role` 为 `root` / `admin` / `duty`
 
 *English*: Every `/control/danger/*` endpoint replaces normal `EndpointAcl` with `DangerZoneGate` (checked in exact order after `tls_mode: required` / `control_enabled` / transport mismatch): (1) unauthenticated → `401 unauthorized`, (2) `danger_zone_enabled: false` → `404 danger_zone_disabled`, (3) not SLDataAPI native TLS (reverse-proxy headers ignored, no toggle) → `403 danger_zone_tls_required`, (4) key is not `root` → `403 danger_zone_root_required`.
@@ -405,6 +418,9 @@ Content-Type: application/json
 | `danger_zone_enabled` | `false` | 危险区总开关（替代已移除的 `terminal_enabled`）/ Master switch for `/control/danger/*` (replaces removed `terminal_enabled`) |
 | `danger_files_enabled` | `false` | 危险区文件子开关（仅在总开关开启时有意义；关闭 → 404 `danger_files_disabled`）/ Files sub-switch |
 | `danger_terminal_enabled` | `false` | 危险区终端子开关（仅在总开关开启时有意义；关闭 → 404 `danger_terminal_disabled`）/ Terminal sub-switch |
+| `danger_recordings_enabled` | `false` | 危险区录音子开关（仅在总开关开启时有意义；关闭 → 404 `danger_recordings_disabled`）/ Recordings sub-switch |
+| `danger_plugins_enabled` | `false` | 危险区插件管理子开关（仅在总开关开启时有意义；关闭 → 404 `danger_plugins_disabled`）/ Plugins sub-switch |
+| `danger_replays_enabled` | `false` | 危险区回放子开关（仅在总开关开启时有意义；关闭 → 404 `danger_replays_disabled`）/ Replays sub-switch |
 | `terminal_shell` | `""` | Shell 可执行程序；空 = OS 默认 / Shell binary (empty = OS default) |
 | `terminal_working_directory` | `""` | 子进程工作目录；空 = 服务器当前目录 / Working directory |
 | `terminal_exec_timeout_seconds` | `30` | 单次 `exec` 超时上限（秒）/ Max timeout in seconds per `exec` call |
@@ -418,6 +434,7 @@ Content-Type: application/json
 | `danger_max_whole_file_bytes` | `8388608` | 危险区整文件 `read`/`write` 字节上限（8 MiB，钳制 1024..268435456；超限 413 `danger_file_too_large`）/ Whole-file read/write cap |
 | `danger_max_chunk_bytes` | `4194304` | 危险区分块 `read_chunk`/`write_chunk` 单块上限（4 MiB，钳制 1024..67108864；超限 413 `danger_chunk_too_large`）/ Single-chunk byte cap |
 | `danger_max_body_bytes` | `16777216` | 危险区 `write`/`write_chunk` HTTP 请求体上限（16 MiB，钳制 65536..536870912；超限 413 `payload_too_large`）/ HTTP body cap for danger writes |
+| `danger_recording_chunk_bytes` | `4194304` | 危险区录音 `read_chunk` 单块上限（4 MiB，钳制 65536..16777216；超限 413 `danger_chunk_too_large`；无整文件上限）/ Recording `read_chunk` cap (no whole-file cap) |
 | `danger_upload_part_max_age_hours` | `24` | 遗弃 `.sldpart` 最大保留小时数（按最后写入时间；≤0 取 24，钳制 1..8760；索引文件 `danger-upload-index.json`）/ Max age in hours for auto-cleaning tracked abandoned `.sldpart` files (`danger-upload-index.json`) |
 
 #### 3. 危险区全量合并审计 / Root Audit Query & Export (`/control/danger/audit/*`)
@@ -426,6 +443,19 @@ Content-Type: application/json
 - `POST /control/danger/audit/export`：请求体 `{}`，返回 `data: { items: [...], count, exported_utc }`，包含全部三来源合并记录且按时间正序（最旧在前）。
 - 统一条目字段：`{ source: "control"|"terminal"|"danger", time_utc, key_id, ip, endpoint (如 "/control/..." 或 "terminal:exec"), success, message, ...来源详情字段 }`；其中 `source: "danger"` 条目包含 `{ source: "danger", time_utc, key_id, ip, endpoint, success, message, body, status }`。
 - *English*: `/control/danger/audit/query` accepts `source: "all" | "control" | "terminal" | "danger"` (`all` merges `control_log.json`, `terminal-audit.log`, and `danger-audit.log`) with stable cursor paging across all three sources; `/export` returns all merged entries oldest-first. Danger items have `{source:"danger", time_utc, key_id, ip, endpoint, success, message, body, status}`.
+
+#### 4. 危险区语音录音只读与 HTTP Range 流式预览 / Danger-Zone Recordings Read API & Range Stream (`/control/danger/recordings/*`)
+
+需同时开启 `danger_zone_enabled: true` 与 `danger_recordings_enabled: true`（仅 `root` Key + SLDataAPI 原生 TLS）。录音 ID 必须严格匹配 `^voice_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$`（否则 `400 invalid_recording_id`），绝不接受客户端传入路径；仅 `<id>.zip` 存在时视为 `finalized: true`（进行中或仅有散件的回合在 `list` 中以 `finalized: false` 列出，`timeline`/`read_chunk`/`stream` 返回 `409 recording_not_finalized`）。完整字段、sidecar 格式与示例见 [docs/danger-recordings-replay-plugins.md](docs/danger-recordings-replay-plugins.md)。
+
+| 端点 | 请求参数 | 返回 / 行为 |
+|---|---|---|
+| `POST /control/danger/recordings/list` | `{"limit"?: 1..200 默认 50}` | `data: {"dir_configured","recording_enabled","count","recordings":[{id,round_number,started_at,finalized,duration_ms,size_bytes,sha256,preview_available,preview,speakers_available,participants,files}]}`（最新在前；zip `sha256` 按 `(path,length,mtime)` 内存缓存） |
+| `POST /control/danger/recordings/timeline` | `{"id"}` | `data` 原样返回 `<id>.speakers.json` 对象（未知回合 `404 recording_not_found`，未定稿 `409 recording_not_finalized`，缺少 sidecar `404 recording_speakers_missing`） |
+| `POST /control/danger/recordings/read_chunk` | `{"id","file":"preview"\|"zip"\|"speakers","offset","length"?}` | `data: {"id","file","offset","length","next_offset","total_bytes","eof","data_base64","content_type"}`（默认 `min(danger_recording_chunk_bytes, 1 MiB)`，超限 `413 danger_chunk_too_large`，`offset > total` → `416 range_not_satisfiable`，缺文件 `404 recording_file_missing`；无整文件上限；HTTP 与 `/ws/control` `call` 均可用） |
+| `GET` / `HEAD /control/danger/recordings/stream` | 查询串 `?id=<id>&file=preview\|zip`（API Key 仅限请求头，绝不读查询串） | 忽略 `control_transport`，直接经原生 TLS 64 KiB 块流式输出；支持单范围 `bytes=a-b` / `bytes=a-` / `bytes=-n`（`206` + `Content-Range` / `Accept-Ranges: bytes` / `Cache-Control: no-store` / `X-Content-Type-Options: nosniff` / `Content-Disposition`），多范围忽略回 `200` 全量，不可满足/非法范围回 `416 range_not_satisfiable`（带 `Content-Range: bytes */total`）；`HEAD` 仅返回头；仅无 `Range` 或范围从 `0` 开始时记一条 `danger-audit.log` |
+
+- *English*: `/control/danger/recordings/{list,timeline,read_chunk}` (HTTP POST and `/ws/control` `call`) and `GET`/`HEAD /control/danger/recordings/stream?id=<id>&file=preview|zip` (native TLS byte stream, intentionally ignoring `control_transport`, header-only API key never from query string) require `root` + native TLS + `danger_zone_enabled` + `danger_recordings_enabled`. Recording IDs must match `^voice_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$` (`400 invalid_recording_id`); no whole-file cap applies (`read_chunk` caps single chunks at `danger_recording_chunk_bytes`, default 4 MiB, clamped 64 KiB..16 MiB). `stream` supports single byte ranges (`206`), ignores multi-range headers (`200` full), returns `416 range_not_satisfiable` with `Content-Range: bytes */total` on invalid/unsatisfiable ranges, streams in 64 KiB blocks with socket write timeout, and writes one `danger-audit.log` entry only when there is no `Range` header or the range starts at byte `0`. Stable codes: `danger_recordings_disabled`, `danger_plugins_disabled`, `danger_replays_disabled`, `invalid_recording_id`, `recording_not_found`, `recording_not_finalized`, `recording_speakers_missing`, `recording_file_missing`, `danger_chunk_too_large`, `range_not_satisfiable`. Full specification in [docs/danger-recordings-replay-plugins.md](docs/danger-recordings-replay-plugins.md).
 
 ### 日志空间使用状态与告警 / Log Usage Status & Warning
 

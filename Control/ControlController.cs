@@ -26,6 +26,7 @@ using SLDataAPI.Data;
 using SLDataAPI.Integrations;
 using SLDataAPI.Map;
 using SLDataAPI.Services;
+using SLDataAPI.Voice;
 using UnityEngine;
 using VoiceChat;
 // 游戏原生的封禁系统（全局命名空间的类型）
@@ -70,6 +71,9 @@ public static partial class ControlController
                     dangerZoneEnabled: dzEnabled,
                     filesEnabled: dzCfg?.DangerFilesEnabled == true,
                     terminalEnabled: dzCfg?.DangerTerminalEnabled == true,
+                    recordingsEnabled: dzCfg?.DangerRecordingsEnabled == true,
+                    pluginsEnabled: dzCfg?.DangerPluginsEnabled == true,
+                    replaysEnabled: dzCfg?.DangerReplaysEnabled == true,
                     isNativeTls: isTls,
                     isRoot: isRoot);
                 if (!gate.Allowed)
@@ -142,6 +146,10 @@ public static partial class ControlController
                 "/control/danger/terminal/ws" => (400, Json(false, Localization.T("该端点仅支持 WebSocket GET 升级（请通过原生 TLS 连接 /control/danger/terminal/ws）", "This endpoint only supports WebSocket GET upgrade (connect to /control/danger/terminal/ws over native TLS)"), code: Localization.CodeBadRequest)),
                 "/control/danger/audit/query" => DangerAuditQueryAction(body),
                 "/control/danger/audit/export" => DangerAuditExportAction(),
+                "/control/danger/recordings/list" => DangerRecordingsAction(body, "list"),
+                "/control/danger/recordings/timeline" => DangerRecordingsAction(body, "timeline"),
+                "/control/danger/recordings/read_chunk" => DangerRecordingsAction(body, "read_chunk"),
+                "/control/danger/recordings/stream" => (405, Json(false, Localization.T("Method Not Allowed（该端点仅支持原生 TLS HTTP GET / HEAD 字节流）", "Method Not Allowed (this endpoint only supports native TLS HTTP GET / HEAD streaming)"), code: Localization.CodeMethodNotAllowed)),
                 // [内测] beta_file_root_ws：分块读写 + stat（HTTP / WS call 共用）
                 "/control/files/stat" => FilesBetaAction(body, "stat", actor),
                 "/control/files/read_chunk" => FilesBetaAction(body, "read_chunk", actor),
@@ -1670,7 +1678,7 @@ public static partial class ControlController
             isRoot = RootKeyPolicy.IsRootTemplate(tmpl);
 
         DangerLimits limits = cfg != null
-            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes)
+            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes, cfg.DangerRecordingChunkBytes)
             : DangerLimits.Default;
 
         return (200, Json(true, "ok", new
@@ -1678,6 +1686,9 @@ public static partial class ControlController
             enabled = master,
             files_enabled = master && cfg?.DangerFilesEnabled == true,
             terminal_enabled = master && cfg?.DangerTerminalEnabled == true,
+            recordings_enabled = master && cfg?.DangerRecordingsEnabled == true,
+            plugins_enabled = master && cfg?.DangerPluginsEnabled == true,
+            replays_enabled = master && cfg?.DangerReplaysEnabled == true,
             native_tls = isTls,
             root_key_exists = ApiKeyService.RootKeyExists,
             caller_is_root = isRoot,
@@ -1686,6 +1697,7 @@ public static partial class ControlController
                 whole_file_bytes = limits.MaxWholeFileBytes,
                 chunk_bytes = limits.MaxChunkBytes,
                 body_bytes = limits.MaxBodyBytes,
+                recording_chunk_bytes = limits.RecordingChunkBytes,
             },
         }));
     }
@@ -1696,6 +1708,114 @@ public static partial class ControlController
             return (401, Json(false, Localization.T("API Key 无效或缺失", "API key is invalid or missing"), code: Localization.CodeUnauthorized));
 
         return (200, Json(true, "ok", new { key_id = actor, role = (tmpl ?? "").Trim().ToLowerInvariant() }));
+    }
+
+    // ------------------------------------------------------------------
+    // /control/danger/recordings/* —— 危险区语音录音只读 API（仅 root + 原生 TLS + danger_recordings_enabled）
+    // ------------------------------------------------------------------
+    private static readonly object RecordingCatalogLock = new object();
+    private static RecordingCatalog? _recordingCatalog;
+    private static string _recordingCatalogRawDir = "";
+
+    internal static RecordingCatalog GetRecordingCatalog()
+    {
+        string dir = VoiceRecorder.EffectiveDir;
+        lock (RecordingCatalogLock)
+        {
+            if (_recordingCatalog == null || !string.Equals(_recordingCatalogRawDir, dir, StringComparison.Ordinal))
+            {
+                _recordingCatalog = new RecordingCatalog(dir);
+                _recordingCatalogRawDir = dir;
+            }
+            return _recordingCatalog;
+        }
+    }
+
+    private static (int, string) DangerRecordingsAction(string body, string kind)
+    {
+        JObject req;
+        try
+        {
+            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
+        }
+        catch
+        {
+            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
+                code: Localization.CodeBadRequest));
+        }
+
+        var cfg = Plugin.Instance?.Config;
+        RecordingCatalog catalog = GetRecordingCatalog();
+        string currentRound = VoiceRecorder.CurrentRoundBase;
+
+        RecordingCatalogResult res;
+        switch (kind)
+        {
+            case "list":
+            {
+                int? limit = null;
+                if (req["limit"] != null && req["limit"]!.Type != JTokenType.Null)
+                {
+                    if (req["limit"]!.Type != JTokenType.Integer)
+                    {
+                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
+                            code: Localization.CodeInvalidArgument));
+                    }
+                    try
+                    {
+                        limit = req["limit"]!.Value<int>();
+                    }
+                    catch
+                    {
+                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
+                            code: Localization.CodeInvalidArgument));
+                    }
+                }
+
+                bool recordingEnabled = cfg != null && cfg.VoiceEnabled && cfg.VoiceRecordEnabled;
+                res = catalog.List(limit, recordingEnabled, currentRound);
+                break;
+            }
+
+            case "timeline":
+            {
+                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
+                res = catalog.GetTimeline(id, currentRound);
+                break;
+            }
+
+            case "read_chunk":
+            {
+                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
+                string? file = req["file"]?.Type == JTokenType.String ? req["file"]!.Value<string>() : null;
+                long offset;
+                int? length = null;
+                try
+                {
+                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
+                        ? req["offset"]!.Value<long>()
+                        : 0L;
+                    if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
+                        length = req["length"]!.Value<int>();
+                }
+                catch
+                {
+                    return (400, Json(false, Localization.T("offset 或 length 参数格式非法", "Invalid offset or length parameter"),
+                        code: Localization.CodeBadRequest));
+                }
+
+                int cap = cfg != null
+                    ? DangerLimits.ClampRecordingChunkBytes(cfg.DangerRecordingChunkBytes)
+                    : DangerLimits.DefaultRecordingChunkBytes;
+                res = catalog.ReadChunk(id, file, offset, length, cap, currentRound);
+                break;
+            }
+
+            default:
+                return (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
+        }
+
+        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
     }
 
     // ------------------------------------------------------------------

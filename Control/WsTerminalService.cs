@@ -81,6 +81,9 @@ public static class WsTerminalService
             dangerZoneEnabled: config.DangerZoneEnabled,
             filesEnabled: config.DangerFilesEnabled,
             terminalEnabled: config.DangerTerminalEnabled,
+            recordingsEnabled: config.DangerRecordingsEnabled,
+            pluginsEnabled: config.DangerPluginsEnabled,
+            replaysEnabled: config.DangerReplaysEnabled,
             isNativeTls: isTls,
             isRoot: principal.IsRoot);
         if (!gate.Allowed)

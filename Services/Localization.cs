@@ -320,9 +320,18 @@ public static class Localization
     public const string CodeDangerFileTooLarge = "danger_file_too_large";
     public const string CodeDangerFilesDisabled = "danger_files_disabled";
     public const string CodeDangerTerminalDisabled = "danger_terminal_disabled";
+    public const string CodeDangerRecordingsDisabled = "danger_recordings_disabled";
+    public const string CodeDangerPluginsDisabled = "danger_plugins_disabled";
+    public const string CodeDangerReplaysDisabled = "danger_replays_disabled";
     public const string CodeDangerUploadOffsetMismatch = "danger_upload_offset_mismatch";
     public const string CodeDangerUploadChecksumMismatch = "danger_upload_checksum_mismatch";
     public const string CodeDangerChunkTooLarge = "danger_chunk_too_large";
+    public const string CodeInvalidRecordingId = "invalid_recording_id";
+    public const string CodeRecordingNotFound = "recording_not_found";
+    public const string CodeRecordingNotFinalized = "recording_not_finalized";
+    public const string CodeRecordingSpeakersMissing = "recording_speakers_missing";
+    public const string CodeRecordingFileMissing = "recording_file_missing";
+    public const string CodeRangeNotSatisfiable = "range_not_satisfiable";
     public const string CodeRootKeyExists = "root_key_exists";
     public const string CodeRootKeyLocked = "root_key_locked";
     public const string CodeLogsSizeWarning = "logs_size_warning";
@@ -375,6 +384,7 @@ public static class Localization
             case 408: return CodeTimeout;
             case 409: return CodeConflict;
             case 413: return CodePayloadTooLarge;
+            case 416: return CodeRangeNotSatisfiable;
             case 429: return CodeTooManyRequests;
             case 431: return CodeRequestHeaderTooLarge;
             case 500: return CodeInternalError;
@@ -438,6 +448,18 @@ public static class Localization
     public static string DangerTerminalDisabled =>
         T("危险区终端功能未启用（config: danger_terminal_enabled: false）",
           "Danger zone terminal feature is disabled (config: danger_terminal_enabled: false)");
+
+    public static string DangerRecordingsDisabled =>
+        T("危险区录音功能未启用（config: danger_recordings_enabled: false）",
+          "Danger zone recordings feature is disabled (config: danger_recordings_enabled: false)");
+
+    public static string DangerPluginsDisabled =>
+        T("危险区插件功能未启用（config: danger_plugins_enabled: false）",
+          "Danger zone plugins feature is disabled (config: danger_plugins_enabled: false)");
+
+    public static string DangerReplaysDisabled =>
+        T("危险区回放功能未启用（config: danger_replays_enabled: false）",
+          "Danger zone replays feature is disabled (config: danger_replays_enabled: false)");
 
     public static string ProtectedAuditFileForbidden =>
         T("未授权访问受保护的审计文件",

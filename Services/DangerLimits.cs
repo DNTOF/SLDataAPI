@@ -14,6 +14,7 @@ namespace SLDataAPI.Services;
 ///   - <c>danger_max_whole_file_bytes</c>：默认 8 MiB（8388608），钳制 1 KiB..256 MiB（1024..268435456）
 ///   - <c>danger_max_chunk_bytes</c>：默认 4 MiB（4194304），钳制 1 KiB..64 MiB（1024..67108864）
 ///   - <c>danger_max_body_bytes</c>：默认 16 MiB（16777216），钳制 64 KiB..512 MiB（65536..536870912）
+///   - <c>danger_recording_chunk_bytes</c>：默认 4 MiB（4194304），钳制 64 KiB..16 MiB（65536..16777216）
 /// </summary>
 public sealed class DangerLimits
 {
@@ -29,26 +30,40 @@ public sealed class DangerLimits
     public const int MinMaxBodyBytes = 65_536;                    // 64 KiB
     public const int MaxMaxBodyBytes = 536_870_912;               // 512 MiB
 
+    public const int DefaultRecordingChunkBytes = 4_194_304;      // 4 MiB
+    public const int MinRecordingChunkBytes = 65_536;             // 64 KiB
+    public const int MaxRecordingChunkBytes = 16_777_216;         // 16 MiB
+
     public const int DefaultReadChunkCap = 1_048_576;             // 1 MiB
     public const int StandardHttpBodyLimitBytes = 65_536;         // 64 KiB
 
     public static DangerLimits Default { get; } = new DangerLimits(
         DefaultMaxWholeFileBytes,
         DefaultMaxChunkBytes,
-        DefaultMaxBodyBytes);
+        DefaultMaxBodyBytes,
+        DefaultRecordingChunkBytes);
 
     public int MaxWholeFileBytes { get; }
     public int MaxChunkBytes { get; }
     public int MaxBodyBytes { get; }
+    public int RecordingChunkBytes { get; }
 
     /// <summary><c>read_chunk</c> 省略 <c>length</c> 时的默认读取长度：<c>min(chunk_cap, 1048576)</c>。</summary>
     public int DefaultReadChunkLength => Math.Min(MaxChunkBytes, DefaultReadChunkCap);
 
-    public DangerLimits(long maxWholeFileBytes, long maxChunkBytes, long maxBodyBytes)
+    /// <summary><c>recordings/read_chunk</c> 省略 <c>length</c> 时的默认读取长度：<c>min(recording_chunk_bytes, 1048576)</c>。</summary>
+    public int DefaultRecordingReadChunkLength => Math.Min(RecordingChunkBytes, DefaultReadChunkCap);
+
+    public DangerLimits(
+        long maxWholeFileBytes,
+        long maxChunkBytes,
+        long maxBodyBytes,
+        long recordingChunkBytes = DefaultRecordingChunkBytes)
     {
         MaxWholeFileBytes = ClampWholeFileBytes(maxWholeFileBytes);
         MaxChunkBytes = ClampChunkBytes(maxChunkBytes);
         MaxBodyBytes = ClampBodyBytes(maxBodyBytes);
+        RecordingChunkBytes = ClampRecordingChunkBytes(recordingChunkBytes);
     }
 
     public static int ClampWholeFileBytes(long value)
@@ -72,6 +87,14 @@ public sealed class DangerLimits
         if (value <= 0) return DefaultMaxBodyBytes;
         if (value < MinMaxBodyBytes) return MinMaxBodyBytes;
         if (value > MaxMaxBodyBytes) return MaxMaxBodyBytes;
+        return (int)value;
+    }
+
+    public static int ClampRecordingChunkBytes(long value)
+    {
+        if (value <= 0) return DefaultRecordingChunkBytes;
+        if (value < MinRecordingChunkBytes) return MinRecordingChunkBytes;
+        if (value > MaxRecordingChunkBytes) return MaxRecordingChunkBytes;
         return (int)value;
     }
 

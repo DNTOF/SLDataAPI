@@ -25,6 +25,8 @@ public static class RecordingFiles
     public const string ReplayRoundPrefix = "replay_round_";
 
     public const string ZipSuffix = ".zip";
+    /// <summary>zip 打包临时文件后缀：写完后原子改名为 .zip，保证 zip 存在即完整（列表/下载据此判定定稿）。</summary>
+    public const string ZipTempSuffix = ".zip.sldtmp";
     public const string TimelineSuffix = ".timeline.log";
     public const string PreviewSuffix = ".preview.wav";
     public const string PreviewTempSuffix = ".preview.pcm";
@@ -61,6 +63,8 @@ public static class RecordingFiles
             return name.Substring(0, name.Length - SpeakersSuffix.Length);
         if (EndsWithIgnoreCase(name, ZipSuffix))
             return name.Substring(0, name.Length - ZipSuffix.Length);
+        if (EndsWithIgnoreCase(name, ZipTempSuffix))
+            return name.Substring(0, name.Length - ZipTempSuffix.Length);
 
         if (EndsWithIgnoreCase(name, WavSuffix))
         {
@@ -86,6 +90,7 @@ public static class RecordingFiles
 
         bool knownSuffix =
             EndsWithIgnoreCase(name, ZipSuffix) ||
+            EndsWithIgnoreCase(name, ZipTempSuffix) ||
             EndsWithIgnoreCase(name, TimelineSuffix) ||
             EndsWithIgnoreCase(name, PreviewSuffix) ||
             EndsWithIgnoreCase(name, PreviewTempSuffix) ||

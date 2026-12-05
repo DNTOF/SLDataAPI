@@ -23,6 +23,10 @@ public sealed class DangerLimitsTests : IDisposable
         Assert.Equal(8_388_608L, cfg.DangerMaxWholeFileBytes);
         Assert.Equal(4_194_304L, cfg.DangerMaxChunkBytes);
         Assert.Equal(16_777_216L, cfg.DangerMaxBodyBytes);
+        Assert.Equal(4_194_304L, cfg.DangerRecordingChunkBytes);
+        Assert.False(cfg.DangerRecordingsEnabled);
+        Assert.False(cfg.DangerPluginsEnabled);
+        Assert.False(cfg.DangerReplaysEnabled);
     }
 
     [Theory]
@@ -65,12 +69,27 @@ public sealed class DangerLimitsTests : IDisposable
         Assert.Equal(expected, DangerLimits.ClampBodyBytes(configured));
     }
 
+    [Theory]
+    [InlineData(0, 4_194_304)]
+    [InlineData(-1, 4_194_304)]
+    [InlineData(1024, 65_536)]
+    [InlineData(65_536, 65_536)]
+    [InlineData(2_097_152, 2_097_152)]
+    [InlineData(16_777_216, 16_777_216)]
+    [InlineData(50_000_000, 16_777_216)]
+    public void ClampRecordingChunkBytes_RespectsDefaultsAndBounds(long configured, int expected)
+    {
+        Assert.Equal(expected, DangerLimits.ClampRecordingChunkBytes(configured));
+    }
+
     [Fact]
     public void DefaultReadChunkLength_IsMinOfChunkCapAndOneMiB()
     {
         Assert.Equal(1_048_576, DangerLimits.Default.DefaultReadChunkLength);
         Assert.Equal(2_048, new DangerLimits(8_388_608, 2_048, 16_777_216).DefaultReadChunkLength);
         Assert.Equal(1_048_576, new DangerLimits(8_388_608, 2_097_152, 16_777_216).DefaultReadChunkLength);
+        Assert.Equal(1_048_576, DangerLimits.Default.DefaultRecordingReadChunkLength);
+        Assert.Equal(65_536, new DangerLimits(8_388_608, 4_194_304, 16_777_216, 65_536).DefaultRecordingReadChunkLength);
     }
 
     [Theory]

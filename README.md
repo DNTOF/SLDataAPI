@@ -16,7 +16,7 @@ LabAPI 原生插件 · 数据查询 · 远程控制 · 实时事件流 · 语音
 [![.NET Framework](https://img.shields.io/badge/.NET%20Framework-4.8-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 ![QQ 群](https://img.shields.io/badge/QQ%20群-984840871-12b7f5?style=flat-square)
 
-[快速开始](#-快速开始) · [为什么选择](#-为什么选择-sldataapi) · [功能一览](#-功能一览) · [文档](#-文档) · [Wiki](https://github.com/DNTOF/SLDataAPI/wiki) · [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A)
+[快速开始](#-快速开始) · [配置](#-配置) · [鉴权](#-鉴权与安全) · [为什么选择](#-为什么选择-sldataapi) · [功能一览](#-功能一览) · [文档](#-文档) · [Wiki](https://github.com/DNTOF/SLDataAPI/wiki) · [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A)
 
 </div>
 
@@ -100,25 +100,26 @@ SLDataAPI 是跑在 SCP:SL 服务器上的 LabAPI 插件。它把人数、回合
 
 ### 1. 准备依赖
 
-运行时还需要 `0Harmony.dll` 和 `Newtonsoft.Json.dll`，放到所有端口共享的全局依赖目录：
+运行时还需要两个程序集，放到所有端口共享的全局依赖目录 `%AppData%/SCP Secret Laboratory/LabAPI/dependencies/global/`：
 
-```text
-%AppData%/SCP Secret Laboratory/LabAPI/dependencies/global/
-```
+| 文件 | 从哪拿 | 缺了会怎样 |
+|------|--------|------------|
+| `0Harmony.dll` | [Harmony Releases](https://github.com/pardeike/Harmony/releases)，选 **net472**；已经装好 LabAPI 的机器上直接复制那一份即可 | 插件加载失败，或事件补丁不生效 |
+| `Newtonsoft.Json.dll` | [NuGet](https://www.nuget.org/packages/Newtonsoft.Json) | 插件加载失败，或一启动就崩 |
 
-要哪一份、从哪下载、缺了会怎样，见 [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building)。
+用哪一个文件，见 [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building)。
 
 ### 2. 安装插件
 
 1. 从 [**最新 Release**](https://github.com/DNTOF/SLDataAPI/releases/latest) 下载 `SLDataAPI.dll`（或自行构建，见 [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building)）
 2. 放入 `%AppData%/SCP Secret Laboratory/LabAPI/plugins/global/`
-3. 启动服务器，自动生成配置文件
+3. 启动服务器。配置会自动出现在 `LabAPI/configs/<端口或 global>/SLDataAPI/config.yml`
 
-### 3. 完成初始化
+### 3. 改口令并放行端口
 
-1. **把 `verify_token` 改成强随机值**，然后重启
-2. 需要控制面时，在本地控制台执行 `sldataapi apikey create <id> admin`（或 `duty`）
-3. 防火墙按需放行数据端口；启用语音时再放行语音端口
+1. 把 `verify_token` 改成强随机值，然后重启。出厂值或太弱的口令会把数据口关掉
+2. 防火墙放行 `http_port`（默认 `8081`）。要听语音时再放行 `voice_port`（默认 `8082`）
+3. 要远程控制时，在**服务器本地控制台**执行 `sldataapi apikey create <id> admin`（只看状态可以用 `duty`），并把 `control_enabled` 设为 `true`
 
 ### 4. 发出第一个请求
 
@@ -126,11 +127,57 @@ SLDataAPI 是跑在 SCP:SL 服务器上的 LabAPI 插件。它把人数、回合
 curl -H "Authorization: Bearer <verify_token>" http://<host>:8081/get_sl_data
 ```
 
-配置、鉴权和升级注意见 [Configuration](https://github.com/DNTOF/SLDataAPI/wiki/Configuration) 与 [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A)。
+接上之后，常用入口就这几个。每个端点的参数、错误码和示例在 Wiki，不在这里展开。
+
+| 用途 | 怎么连 |
+|------|--------|
+| 看状态 | `GET http://<host>:8081/get_sl_data`，头里带 `verify_token` |
+| 发控制 | `POST http://<host>:8081/control/...`，头里带 API Key。先把 `control_enabled` 打开，并且 `control_transport` 为 `http` |
+| 控制长连接 | `ws://<host>:8081/control`，握手头里带 API Key。`control_transport` 要设为 `ws` |
+| 听语音 | `ws://<host>:8082/ws`，头里带 API Key。先打开 `voice_enabled` |
+
+`tls_mode` 不是 `off` 时，上面的地址可以换成 `https://` / `wss://`。证书是自签的，客户端要固定指纹。字段级说明见 [HTTP-API](https://github.com/DNTOF/SLDataAPI/wiki/HTTP-API)、[WS-Control-Protocol](https://github.com/DNTOF/SLDataAPI/wiki/WS-Control-Protocol)、[Voice-Forwarding](https://github.com/DNTOF/SLDataAPI/wiki/Voice-Forwarding)。
+
+## 🔧 配置
+
+路径：`LabAPI/configs/<端口或 global>/SLDataAPI/config.yml`。键名是 **snake_case**。
+
+起步通常只改这些：
+
+```yaml
+verify_token: "your_secret_token"   # 必须改成强随机值
+language: "zh-CN"                   # zh-CN 或 en
+http_port: 8081
+tls_mode: optional                  # off | optional | required
+
+control_enabled: false              # 要远程控制再开
+control_transport: http             # http 或 ws，二选一
+
+voice_enabled: false
+voice_port: 8082
+```
+
+改端口、`tls_mode`、`control_transport` 和语音相关项之后要重启。危险区、录音、举报、回放默认都是关的。全部键、哪些能热重载、YAML 怎么写，见 [Configuration](https://github.com/DNTOF/SLDataAPI/wiki/Configuration)。升级前请先看 [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A)。
 
 ## 🔐 鉴权与安全
 
-危险区（全盘文件、远程终端、录音与回放读取、插件安装）、语音转发、录音上传和游戏内举报默认都是关的，要主动打开才会出现。数据口请换成强随机口令；控制面另用 API Key，磁盘只存指纹。细则见 [Security-Model](https://github.com/DNTOF/SLDataAPI/wiki/Security-Model) 与 [Danger-Zone](https://github.com/DNTOF/SLDataAPI/wiki/Danger-Zone)。
+数据口用 `verify_token`，请求头：
+
+```http
+Authorization: Bearer <verify_token>
+```
+
+控制面、控制长连接和语音用 API Key。只能在服务器本地控制台管理，远程控制台执行这些命令会被拒绝：
+
+```text
+sldataapi apikey create <id> <duty|admin> [note]
+sldataapi apikey list
+sldataapi apikey revoke <id>
+```
+
+控制请求头二选一：`Authorization: Bearer <api_key>` 或 `X-SLDataAPI-Key: <api_key>`。明文只给一次，丢了就 `revoke` 再 `create`。磁盘上只存指纹。
+
+危险区（全盘文件、远程终端、录音与回放读取、插件安装）、语音转发、录音上传和游戏内举报默认都是关的，要主动打开才会出现。分级授权、`root` Key、TLS 和出厂重置见 [Security-Model](https://github.com/DNTOF/SLDataAPI/wiki/Security-Model) 与 [Danger-Zone](https://github.com/DNTOF/SLDataAPI/wiki/Danger-Zone)。
 
 ## 📚 文档
 

@@ -16,7 +16,7 @@ LabAPI 原生插件 · 数据查询 · 远程控制 · 实时事件流 · 语音
 [![.NET Framework](https://img.shields.io/badge/.NET%20Framework-4.8-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 ![QQ 群](https://img.shields.io/badge/QQ%20群-984840871-12b7f5?style=flat-square)
 
-[快速开始](#-快速开始) · [功能一览](#-功能一览) · [文档](#-文档) · [Wiki](https://github.com/DNTOF/SLDataAPI/wiki) · [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A)
+[快速开始](#-快速开始) · [为什么选择](#-为什么选择-sldataapi) · [功能一览](#-功能一览) · [文档](#-文档) · [Wiki](https://github.com/DNTOF/SLDataAPI/wiki) · [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A)
 
 </div>
 
@@ -28,6 +28,51 @@ LabAPI 原生插件 · 数据查询 · 远程控制 · 实时事件流 · 语音
 </picture>
 
 <br>
+
+## ✨ 为什么选择 SLDataAPI
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### 📊 数据一手掌握
+一个请求拿到人数、回合、核弹、玩家 SteamID 与坐标、游戏版本、当前节日，机器人和面板直接用。
+
+</td>
+<td width="33%" valign="top">
+
+### 🎮 远程全面掌控
+玩家、物品栏、回合、地图、CASSIE、封禁、控制台、文件……40+ 端点覆盖日常运维，HTTP 或 WebSocket 任选。
+
+</td>
+<td width="33%" valign="top">
+
+### ⚡ 事件实时推送
+回合、进出、死亡、逃脱、核弹、重生波次、SCP 收容……19 种游戏事件经 WebSocket 实时推送。
+
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+
+### 🎙️ 语音转发与取证
+全频道 48 kHz PCM 实时转发；按玩家分轨 WAV 与说话人索引按局归档，服务端可按需混音，也可自动上传到 WebDAV。
+
+</td>
+<td width="33%" valign="top">
+
+### 🔐 安全默认开启
+API Key 分级授权、仅存指纹；弱口令 fail-closed；同端口自签 TLS + 指纹固定；侵入性操作全程审计。
+
+</td>
+<td width="33%" valign="top">
+
+### 🧩 开放可扩展
+其它插件可注册为「适配插件」，通过 SLDataAPI 对外暴露状态与操作，无需自建 HTTP 服务。
+
+</td>
+</tr>
+</table>
 
 ## ✨ 简介
 

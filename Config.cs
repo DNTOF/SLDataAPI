@@ -233,6 +233,26 @@ public class Config
     /// </summary>
     public bool BetaFileRootWs { get; set; } = false;
 
+    /// <summary>
+    /// [内测] 回合移动回放录制（独立于语音录音，默认关闭）。
+    /// 开启后每局按 200 ms 采样玩家坐标/朝向/房间（5000 ms 关键帧 + 增量帧），回合结束在后台打包为
+    /// <c>replay_round_&lt;局号&gt;_&lt;开始时间&gt;.sldreplay.zip</c> 存放于与 <c>VoiceRecords</c> 同级的 <c>Replays</c> 目录。
+    /// 读取回放需额外开启 <c>danger_zone_enabled</c> + <c>danger_replays_enabled</c>（仅 root Key + 原生 TLS）。
+    /// </summary>
+    public bool BetaRoundReplay { get; set; } = false;
+
+    /// <summary>
+    /// [内测] 回合移动回放最多保留局数，默认 5（≤0 取默认值，钳制范围 1..50）。
+    /// 新一局定稿后按局基础名分组删除最旧的已定稿回放。
+    /// </summary>
+    public int BetaReplayMaxRounds { get; set; } = 5;
+
+    /// <summary>
+    /// [内测] 单局回放未压缩 <c>frames.jsonl</c> 最大字节数，默认 33554432（32 MiB；≤0 取默认值，钳制范围 1 MiB..512 MiB）。
+    /// 达到上限后停止继续写入帧，在 <c>map.json</c> 标记 <c>truncated: true</c> 并记录一次警告日志。
+    /// </summary>
+    public long BetaReplayMaxFrameBytes { get; set; } = 33554432L;
+
     // ================== 危险区（默认关闭；仅限 root API Key + SLDataAPI 原生 TLS） ==================
 
     /// <summary>

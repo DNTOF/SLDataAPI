@@ -40,6 +40,9 @@ public sealed class RecordingGuardTests : IDisposable
     [InlineData("voice_round_1_20261205_120000.Proximity.wav", true)]
     [InlineData("replay_round_1_20261205_120000.json", true)]
     [InlineData("replay_round_1_20261205_120000.zip", true)]
+    [InlineData("replay_round_1_20261205_120000.sldreplay.zip", true)]
+    [InlineData("replay_round_1_20261205_120000.sldreplay.zip.sldtmp", true)]
+    [InlineData("replay_round_1_20261205_120000.frames.jsonl.sldtmp", true)]
     [InlineData("voice_notes.txt", false)]
     [InlineData("replay_notes.txt", false)]
     [InlineData("my_voice_round_1.zip", false)]
@@ -115,6 +118,8 @@ public sealed class RecordingGuardTests : IDisposable
             Path.Combine(_tempDir, "voice_round_5_20261205_120000.speakers.json"),
             Path.Combine(_tempDir, "voice_round_5_20261205_120000.player_p7.wav"),
             Path.Combine(_tempDir, "replay_round_5_20261205_120000.json"),
+            Path.Combine(_tempDir, "replay_round_5_20261205_120000.sldreplay.zip"),
+            Path.Combine(_tempDir, "replay_round_5_20261205_120000.frames.jsonl.sldtmp"),
         };
 
         string[] allowed = AuditFileGuard.FilterAllowedPaths(candidates).ToArray();
@@ -146,5 +151,23 @@ public sealed class RecordingGuardTests : IDisposable
         var readObj = JObject.FromObject(read.Data!);
         string decoded = Encoding.UTF8.GetString(Convert.FromBase64String((string)readObj["data_base64"]!));
         Assert.Contains("\"version\":2", decoded);
+    }
+
+    [Fact]
+    public void RegisterProtectedDirectory_ProtectsReplaysDirectoryWithoutMatchingSibling()
+    {
+        string replaysDir = Path.Combine(_tempDir, "Replays");
+        string siblingDir = Path.Combine(_tempDir, "Replays2");
+        Directory.CreateDirectory(replaysDir);
+        Directory.CreateDirectory(siblingDir);
+
+        AuditFileGuard.RegisterProtectedDirectory(replaysDir);
+
+        Assert.True(AuditFileGuard.IsProtected(replaysDir));
+        Assert.True(AuditFileGuard.IsProtected(Path.Combine(replaysDir, "replay_round_1_20261205_120000.sldreplay.zip")));
+        Assert.True(AuditFileGuard.IsProtected(Path.Combine(replaysDir, "replay_round_1_20261205_120000.frames.jsonl.sldtmp")));
+        Assert.True(AuditFileGuard.IsProtected(Path.Combine(replaysDir, "arbitrary.txt")));
+        Assert.False(AuditFileGuard.IsProtected(siblingDir));
+        Assert.False(AuditFileGuard.IsProtected(Path.Combine(siblingDir, "notes.txt")));
     }
 }

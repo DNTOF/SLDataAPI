@@ -205,6 +205,8 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         var protectedUserDataDirs = new List<string>();
         if (!string.IsNullOrWhiteSpace(SLDataAPI.Voice.VoiceRecorder.EffectiveDir))
             protectedUserDataDirs.Add(SLDataAPI.Voice.VoiceRecorder.EffectiveDir);
+        if (!string.IsNullOrWhiteSpace(SLDataAPI.Replay.ReplayRecorder.EffectiveDir))
+            protectedUserDataDirs.Add(SLDataAPI.Replay.ReplayRecorder.EffectiveDir);
 
         // 录音与回放目录属于用户数据，出厂重置原样保留；danger-plugin-staging 属于插件数据，正常随配置目录清空
         return FactoryResetPlan.ScanDirectories(

@@ -490,6 +490,7 @@ public static class WsControlService
             var cfg = Plugin.Instance?.Config;
             if (cfg?.BetaAdaptedPluginActions == true) arr.Add("adapted_actions");
             if (cfg?.BetaFileRootWs == true) arr.Add("file_chunks");
+            if (cfg?.BetaRoundReplay == true) arr.Add("round_replay");
             return arr;
         }
 

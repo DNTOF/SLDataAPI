@@ -333,6 +333,10 @@ public static class Localization
     public const string CodeRecordingFileMissing = "recording_file_missing";
     public const string CodeRecordingTrackNotFound = "recording_track_not_found";
     public const string CodeRecordingMixUnavailable = "recording_mix_unavailable";
+    public const string CodeInvalidReplayId = "invalid_replay_id";
+    public const string CodeReplayNotFound = "replay_not_found";
+    public const string CodeReplayNotFinalized = "replay_not_finalized";
+    public const string CodeReplayFileMissing = "replay_file_missing";
     public const string CodeRangeNotSatisfiable = "range_not_satisfiable";
     public const string CodeRootKeyExists = "root_key_exists";
     public const string CodeRootKeyLocked = "root_key_locked";

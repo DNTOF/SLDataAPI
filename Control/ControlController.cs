@@ -25,6 +25,7 @@ using SLDataAPI.Capture;
 using SLDataAPI.Data;
 using SLDataAPI.Integrations;
 using SLDataAPI.Map;
+using SLDataAPI.Replay;
 using SLDataAPI.Services;
 using SLDataAPI.Voice;
 using UnityEngine;
@@ -150,6 +151,11 @@ public static partial class ControlController
                 "/control/danger/recordings/timeline" => DangerRecordingsAction(body, "timeline"),
                 "/control/danger/recordings/read_chunk" => DangerRecordingsAction(body, "read_chunk"),
                 "/control/danger/recordings/stream" => (405, Json(false, Localization.T("Method Not Allowed（该端点仅支持原生 TLS HTTP GET / HEAD 字节流）", "Method Not Allowed (this endpoint only supports native TLS HTTP GET / HEAD streaming)"), code: Localization.CodeMethodNotAllowed)),
+                "/control/danger/replays/list" => DangerReplaysAction(body, "list"),
+                "/control/danger/replays/frames" => DangerReplaysAction(body, "frames"),
+                "/control/danger/replays/map" => DangerReplaysAction(body, "map"),
+                "/control/danger/replays/read_chunk" => DangerReplaysAction(body, "read_chunk"),
+                "/control/danger/replays/stream" => (405, Json(false, Localization.T("Method Not Allowed（该端点仅支持原生 TLS HTTP GET / HEAD 字节流）", "Method Not Allowed (this endpoint only supports native TLS HTTP GET / HEAD streaming)"), code: Localization.CodeMethodNotAllowed)),
                 "/control/danger/plugins/upload_chunk" => DangerPluginsAction(body, "upload_chunk", actor, remoteAddress),
                 "/control/danger/plugins/upload_status" => DangerPluginsAction(body, "upload_status", actor, remoteAddress),
                 "/control/danger/plugins/upload_abort" => DangerPluginsAction(body, "upload_abort", actor, remoteAddress),
@@ -1695,6 +1701,7 @@ public static partial class ControlController
             recordings_enabled = master && cfg?.DangerRecordingsEnabled == true,
             plugins_enabled = master && cfg?.DangerPluginsEnabled == true,
             replays_enabled = master && cfg?.DangerReplaysEnabled == true,
+            replay_recording_enabled = cfg?.BetaRoundReplay == true,
             native_tls = isTls,
             root_key_exists = ApiKeyService.RootKeyExists,
             caller_is_root = isRoot,
@@ -1705,6 +1712,9 @@ public static partial class ControlController
                 body_bytes = limits.MaxBodyBytes,
                 recording_chunk_bytes = limits.RecordingChunkBytes,
                 plugin_max_bytes = limits.PluginMaxBytes,
+                replay_chunk_bytes = limits.RecordingChunkBytes,
+                replay_max_frame_bytes = ReplayFiles.ClampMaxFrameBytes(cfg?.BetaReplayMaxFrameBytes ?? ReplayFiles.DefaultMaxFrameBytes),
+                replay_max_frames = ReplayCatalog.MaxFramesPerRequest,
             },
         }));
     }
@@ -1878,6 +1888,150 @@ public static partial class ControlController
         }
         selectors = list;
         return true;
+    }
+
+    // ------------------------------------------------------------------
+    // /control/danger/replays/* —— 危险区回合移动回放只读 API（beta；仅 root + 原生 TLS + danger_replays_enabled）
+    // ------------------------------------------------------------------
+    private static readonly object ReplayCatalogLock = new object();
+    private static ReplayCatalog? _replayCatalog;
+    private static string _replayCatalogRawDir = "";
+
+    internal static ReplayCatalog GetReplayCatalog()
+    {
+        string dir = ReplayRecorder.EffectiveDir;
+        lock (ReplayCatalogLock)
+        {
+            if (_replayCatalog == null || !string.Equals(_replayCatalogRawDir, dir, StringComparison.Ordinal))
+            {
+                _replayCatalog = new ReplayCatalog(dir);
+                _replayCatalogRawDir = dir;
+            }
+            return _replayCatalog;
+        }
+    }
+
+    private static (int, string) DangerReplaysAction(string body, string kind)
+    {
+        JObject req;
+        try
+        {
+            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
+        }
+        catch
+        {
+            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
+                code: Localization.CodeBadRequest));
+        }
+
+        var cfg = Plugin.Instance?.Config;
+        ReplayCatalog catalog = GetReplayCatalog();
+        string currentRound = ReplayRecorder.CurrentRoundBase;
+
+        ReplayCatalogResult res;
+        switch (kind)
+        {
+            case "list":
+            {
+                int? limit = null;
+                if (req["limit"] != null && req["limit"]!.Type != JTokenType.Null)
+                {
+                    if (req["limit"]!.Type != JTokenType.Integer)
+                    {
+                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
+                            code: Localization.CodeInvalidArgument));
+                    }
+                    try
+                    {
+                        limit = req["limit"]!.Value<int>();
+                    }
+                    catch
+                    {
+                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
+                            code: Localization.CodeInvalidArgument));
+                    }
+                }
+
+                res = catalog.List(limit, cfg?.BetaRoundReplay == true, currentRound);
+                break;
+            }
+
+            case "frames":
+            {
+                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
+                long fromMs = 0L;
+                long? toMs = null;
+                int? maxFrames = null;
+                try
+                {
+                    if (req["from_ms"] != null && req["from_ms"]!.Type != JTokenType.Null)
+                    {
+                        if (req["from_ms"]!.Type != JTokenType.Integer)
+                            throw new FormatException();
+                        fromMs = req["from_ms"]!.Value<long>();
+                    }
+                    if (req["to_ms"] != null && req["to_ms"]!.Type != JTokenType.Null)
+                    {
+                        if (req["to_ms"]!.Type != JTokenType.Integer)
+                            throw new FormatException();
+                        toMs = req["to_ms"]!.Value<long>();
+                    }
+                    if (req["max_frames"] != null && req["max_frames"]!.Type != JTokenType.Null)
+                    {
+                        if (req["max_frames"]!.Type != JTokenType.Integer)
+                            throw new FormatException();
+                        maxFrames = req["max_frames"]!.Value<int>();
+                    }
+                }
+                catch
+                {
+                    return (400, Json(false, Localization.T("from_ms、to_ms 或 max_frames 参数格式非法", "Invalid from_ms, to_ms, or max_frames parameter"),
+                        code: Localization.CodeInvalidArgument));
+                }
+
+                res = catalog.GetFrames(id, fromMs, toMs, maxFrames, currentRound);
+                break;
+            }
+
+            case "map":
+            {
+                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
+                res = catalog.GetMap(id, currentRound);
+                break;
+            }
+
+            case "read_chunk":
+            {
+                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
+                string? file = req["file"]?.Type == JTokenType.String ? req["file"]!.Value<string>() : null;
+                long offset;
+                int? length = null;
+                try
+                {
+                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
+                        ? req["offset"]!.Value<long>()
+                        : 0L;
+                    if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
+                        length = req["length"]!.Value<int>();
+                }
+                catch
+                {
+                    return (400, Json(false, Localization.T("offset 或 length 参数格式非法", "Invalid offset or length parameter"),
+                        code: Localization.CodeBadRequest));
+                }
+
+                int cap = cfg != null
+                    ? DangerLimits.ClampRecordingChunkBytes(cfg.DangerRecordingChunkBytes)
+                    : DangerLimits.DefaultRecordingChunkBytes;
+                res = catalog.ReadChunk(id, file, offset, length, cap, currentRound);
+                break;
+            }
+
+            default:
+                return (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
+        }
+
+        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
     }
 
     // ------------------------------------------------------------------

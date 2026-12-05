@@ -47,6 +47,9 @@
     <Compile Include="..\..\Voice\SpeakerTimelineBuilder.cs" Link="SpeakerTimelineBuilder.cs" />
     <Compile Include="..\..\Voice\RecordingMixer.cs" Link="RecordingMixer.cs" />
     <Compile Include="..\..\Voice\RecordingCatalog.cs" Link="RecordingCatalog.cs" />
+    <Compile Include="..\..\Replay\ReplayFiles.cs" Link="ReplayFiles.cs" />
+    <Compile Include="..\..\Replay\ReplayFrameBuilder.cs" Link="ReplayFrameBuilder.cs" />
+    <Compile Include="..\..\Replay\ReplayCatalog.cs" Link="ReplayCatalog.cs" />
     <Compile Include="..\..\Services\HttpRange.cs" Link="HttpRange.cs" />
     <Compile Include="..\..\Services\UpdateCheckLogic.cs" Link="UpdateCheckLogic.cs" />
     <Compile Include="..\..\Services\StrongNameVerifier.cs" Link="StrongNameVerifier.cs" />

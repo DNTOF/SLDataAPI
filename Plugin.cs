@@ -16,6 +16,7 @@ using SLDataAPI.Auth;
 using SLDataAPI.Capture;
 using SLDataAPI.Control;
 using SLDataAPI.Map;
+using SLDataAPI.Replay;
 using SLDataAPI.Services;
 using SLDataAPI.Voice;
 
@@ -77,14 +78,21 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ValidateConfigFileIntegrity();
         ValidateControlConfig();
 
+        // 回合移动回放（beta，独立于语音录音）：先于摘要打印与文件守卫注册完成目录解析
+        ReplayRecorder.Configure(
+            Config.BetaRoundReplay,
+            Config.BetaReplayMaxRounds,
+            Config.BetaReplayMaxFrameBytes);
+
         // [内测] beta 开关（默认全关）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.BetaAdaptedPluginActions;
-        if (Config.BetaAdaptedPluginActions || Config.BetaFileRootWs)
+        if (Config.BetaAdaptedPluginActions || Config.BetaFileRootWs || Config.BetaRoundReplay)
         {
             Log.Warn(
                 "[SLDataAPI] 内测功能已开启（仅供内测，勿用于公网生产服）：" +
                 $"beta_adapted_plugin_actions={(Config.BetaAdaptedPluginActions ? "开 → POST /control/adapted/<id>/<action>（ACL 默认拒绝，需 endpoints_override 显式授权）" : "关")}，" +
-                $"beta_file_root_ws={(Config.BetaFileRootWs ? (string.IsNullOrWhiteSpace(Config.FileRoot) ? "开（但 file_root 为空，文件端点仍不可用）" : "开 → /control/files/{stat,read_chunk,write_chunk}") : "关")}。");
+                $"beta_file_root_ws={(Config.BetaFileRootWs ? (string.IsNullOrWhiteSpace(Config.FileRoot) ? "开（但 file_root 为空，文件端点仍不可用）" : "开 → /control/files/{stat,read_chunk,write_chunk}") : "关")}，" +
+                $"beta_round_replay={(Config.BetaRoundReplay ? $"开（保留 {ReplayFiles.ClampMaxRounds(Config.BetaReplayMaxRounds)} 局，上限 {ReplayFiles.ClampMaxFrameBytes(Config.BetaReplayMaxFrameBytes) / 1048576L} MiB，目录 {ReplayRecorder.EffectiveDir}）" : "关")}。");
         }
 
         bool dataPlaneOk = ControlAuth.IsAcceptableVerifyToken(Config.VerifyToken);
@@ -111,6 +119,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             $"control={(Config.ControlEnabled ? $"{Config.ControlTransport} 模式，API Key 鉴权" : "关闭")}，" +
             $"voice={(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}，" +
             $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局，按玩家分轨)" : "关")}，" +
+            $"回放(beta)={(Config.BetaRoundReplay ? $"开(保留 {ReplayFiles.ClampMaxRounds(Config.BetaReplayMaxRounds)} 局，上限 {ReplayFiles.ClampMaxFrameBytes(Config.BetaReplayMaxFrameBytes) / 1048576L} MiB，目录 {ReplayRecorder.EffectiveDir})" : $"关(目录 {ReplayRecorder.EffectiveDir})")}，" +
             $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，" +
             $"danger_zone={(Config.DangerZoneEnabled ? $"开(仅 root Key + 原生 TLS；files={(Config.DangerFilesEnabled ? "开" : "关")}，terminal={(Config.DangerTerminalEnabled ? "开" : "关")}，recordings={(Config.DangerRecordingsEnabled ? "开" : "关")}，plugins={(Config.DangerPluginsEnabled ? "开" : "关")}，replays={(Config.DangerReplaysEnabled ? "开" : "关")})" : "关")}，language={Localization.Language}。");
 
@@ -150,6 +159,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             DangerAuditService.FilePath,
         });
         AuditFileGuard.RegisterProtectedDirectory(VoiceRecorder.EffectiveDir);
+        AuditFileGuard.RegisterProtectedDirectory(ReplayRecorder.EffectiveDir);
         AuditFileGuard.RegisterProtectedDirectory(PluginInspector.ResolveStagingDir(reportConfigDir));
 
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
@@ -222,6 +232,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         VoiceService.Stop();
         VoiceRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿并等待打包完成（回调入队 WebDAV）
         VoiceRecorder.OnZipFinalized = null;
+        ReplayRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿回放并等待打包完成
         WebDavUploadService.Shutdown();
         ReportService.Dispose();
         server?.Stop();
@@ -427,6 +438,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     private void OnWaitingForPlayers()
     {
+        ReplayRecorder.EndRound(); // 兜底：若上一局经强制重启结束未触发 RoundEnded，此处后台定稿
         DataCollector.UpdateDataNow();
         MapLayoutService.Clear(); // 上一回合的地图布局失效
         MapLayoutService.CaptureLayout(); // 等待玩家时地图已生成，立即采集（失败自动重试）
@@ -441,6 +453,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             MapLayoutService.CaptureLayout(); // 采集本回合随机布局（LCZ/HCZ 每回合不同）
             if (Config.VoiceEnabled)
                 VoiceRecorder.BeginRound(); // 语音录音取证：本局开始（需语音管线运行）
+            ReplayRecorder.BeginRound(); // 回合移动回放（beta，独立于语音）
             NotifyRecordingHint(); // 录音启用时向所有玩家声明本局将被录音（隐私告知）
             WsControlService.BroadcastEvent("round_started", new JObject
             {
@@ -497,6 +510,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             DataCollector.UpdateDataNow();
             if (Config.VoiceEnabled)
                 VoiceRecorder.EndRound(); // 语音录音取证：定稿本局录音
+            ReplayRecorder.EndRound(); // 回合移动回放（beta）：后台定稿本局回放
             WsControlService.BroadcastEvent("round_ended", new JObject
             {
                 ["leading_team"] = ev.LeadingTeam.ToString(),

@@ -28,6 +28,9 @@ public sealed class DangerLimitsTests : IDisposable
         Assert.False(cfg.DangerRecordingsEnabled);
         Assert.False(cfg.DangerPluginsEnabled);
         Assert.False(cfg.DangerReplaysEnabled);
+        Assert.False(cfg.BetaRoundReplay);
+        Assert.Equal(5, cfg.BetaReplayMaxRounds);
+        Assert.Equal(33_554_432L, cfg.BetaReplayMaxFrameBytes);
     }
 
     [Theory]

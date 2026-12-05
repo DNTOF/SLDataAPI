@@ -32,9 +32,11 @@ public sealed class ApikeyCreateCommand : ICommand, IUsageProvider
             ? string.Join(" ", arguments.Array!, arguments.Offset + 2, arguments.Count - 2)
             : "";
 
-        if (!ApiKeyService.TryCreate(id, template, note, out string plaintext, out string error))
+        if (!ApiKeyService.TryCreate(id, template, note, out string plaintext, out string error, out string errorCode))
         {
-            response = "创建失败: " + error;
+            response = string.IsNullOrEmpty(errorCode)
+                ? "创建失败: " + error
+                : $"创建失败 [{errorCode}]: {error}";
             return false;
         }
 

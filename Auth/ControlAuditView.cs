@@ -8,16 +8,20 @@ using System.Text.RegularExpressions;
 namespace SLDataAPI.Auth;
 
 /// <summary>
-/// 控制审计列表的查看策略：duty 默认不授予 /control/audit/list；
-/// 即便被 override 打开，非 admin 也看不到其他 Key 的写操作请求体。
-/// 落盘时顺带打码已知密钥形态。纯字符串逻辑，可供单元测试直接链接。
+/// 控制审计列表的查看策略：
+///   - <c>duty</c> / <c>admin</c> 仅能看到自己的条目（<c>actor == own key id</c>，<c>scope: "self"</c>），且响应中省略 <c>ip</c> 字段；
+///   - <c>root</c> 可查看全部条目（<c>scope: "all"</c>）并包含 <c>ip</c> 字段；
+///   - 落盘与回显时顺带打码已知密钥形态（含 <c>sld_root_</c>）。
+/// 纯字符串逻辑，无 Unity / LabAPI 依赖，可供单元测试直接链接。
 /// </summary>
 public static class ControlAuditView
 {
     public const string RedactedBody = "[redacted]";
+    public const string ScopeAll = "all";
+    public const string ScopeSelf = "self";
 
     private static readonly Regex ApiKeyBlob = new Regex(
-        @"sld_(?:live|duty)_[A-Za-z0-9_-]+",
+        @"sld_(?:live|duty|root)_[A-Za-z0-9_-]+",
         RegexOptions.Compiled);
 
     private static readonly Regex BearerBlob = new Regex(
@@ -28,18 +32,46 @@ public static class ControlAuditView
         @"(?i)(""(?:password|passwd|token|verify_token|api_key|control_token|webdav_password|authorization)""\s*:\s*)""[^""]*""",
         RegexOptions.Compiled);
 
+    /// <summary>是否具备全量审计查看权限（仅 root；admin 与 duty 均为 self 视图）。</summary>
     public static bool IsPrivilegedViewer(string? template) =>
-        string.Equals(template, "admin", StringComparison.OrdinalIgnoreCase);
+        RootKeyPolicy.IsRootTemplate(template);
 
-    /// <summary>admin 看全量；其他人只能看自己这条的请求体。</summary>
-    public static bool CanSeeBody(string? entryActor, string? viewerId, string? viewerTemplate)
+    /// <summary>返回 /control/audit/list 的 scope 标识：root 为 "all"，admin / duty 为 "self"。</summary>
+    public static string ScopeForViewer(string? viewerTemplate) =>
+        IsPrivilegedViewer(viewerTemplate) ? ScopeAll : ScopeSelf;
+
+    /// <summary>条目是否属于常规控制审计（排除危险区路径与终端审计条目，确保 /control/audit/list 永不混入危险区或终端记录）。</summary>
+    public static bool IsControlAuditEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint))
+            return true;
+
+        string ep = endpoint!.Trim();
+        if (ep.Equals("/control/danger", StringComparison.OrdinalIgnoreCase) ||
+            ep.StartsWith("/control/danger/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (ep.StartsWith("terminal:", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
+    }
+
+    /// <summary>查看者是否可看到该条审计记录本身（root 看全量，admin / duty 仅看自己）。</summary>
+    public static bool CanSeeEntry(string? entryActor, string? viewerId, string? viewerTemplate)
     {
         if (IsPrivilegedViewer(viewerTemplate))
             return true;
-        if (string.IsNullOrEmpty(viewerId) || string.IsNullOrEmpty(entryActor))
+        if (string.IsNullOrWhiteSpace(viewerId) || string.IsNullOrWhiteSpace(entryActor))
             return false;
-        return string.Equals(entryActor, viewerId, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(entryActor!.Trim(), viewerId!.Trim(), StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>响应条目中是否应包含 ip 字段（仅 root 包含，admin / duty 一律省略）。</summary>
+    public static bool CanSeeIp(string? viewerTemplate) =>
+        IsPrivilegedViewer(viewerTemplate);
+
+    /// <summary>root 看全量请求体；其他人仅能看自己条目的请求体。</summary>
+    public static bool CanSeeBody(string? entryActor, string? viewerId, string? viewerTemplate) =>
+        CanSeeEntry(entryActor, viewerId, viewerTemplate);
 
     public static string BodyForViewer(string? body, string? entryActor, string? viewerId, string? viewerTemplate)
     {
@@ -47,14 +79,14 @@ public static class ControlAuditView
         return CanSeeBody(entryActor, viewerId, viewerTemplate) ? redacted : RedactedBody;
     }
 
-    /// <summary>落盘/回显前打码常见密钥形态；失败时返回原文截断保护不抛。</summary>
+    /// <summary>落盘/回显前打码常见密钥形态；失败时返回原文保护不抛。</summary>
     public static string RedactSecrets(string? text)
     {
         if (string.IsNullOrEmpty(text))
             return text ?? "";
         try
         {
-            string s = ApiKeyBlob.Replace(text, "sld_***");
+            string s = ApiKeyBlob.Replace(text!, "sld_***");
             s = BearerBlob.Replace(s, "Bearer ***");
             s = SecretJsonField.Replace(s, "$1\"***\"");
             return s;

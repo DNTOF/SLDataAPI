@@ -53,6 +53,9 @@ public static class FileSandbox
         if (rejectReparsePoints)
             EnsureNoReparsePoints(rootTrim, full);
 
+        // 审计文件守卫：受保护审计文件（控制/终端/危险区，含自定义路径与模式变体）对所有非 root 文件操作一律 403 forbidden
+        AuditFileGuard.EnsureAllowedForNonRoot(full);
+
         return full;
     }
 

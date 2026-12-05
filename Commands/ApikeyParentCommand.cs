@@ -15,11 +15,12 @@ public sealed class ApikeyParentCommand : ParentCommand
 
     public override string Command => "apikey";
     public override string[] Aliases => new[] { "key", "keys" };
-    public override string Description => "API Key 管理（create / revoke / list），仅限服务器本地控制台";
+    public override string Description => "API Key 管理（create / create-root / revoke / list），仅限服务器本地控制台";
 
     public override void LoadGeneratedCommands()
     {
         RegisterCommand(new ApikeyCreateCommand());
+        RegisterCommand(new ApikeyCreateRootCommand());
         RegisterCommand(new ApikeyRevokeCommand());
         RegisterCommand(new ApikeyListCommand());
     }
@@ -28,8 +29,8 @@ public sealed class ApikeyParentCommand : ParentCommand
     {
         if (ApikeyCommandGuard.Reject(sender, out response))
             return false;
-        response = "用法:\n  sldataapi apikey create <id> <duty|admin> [note]\n  sldataapi apikey revoke <id>\n  sldataapi apikey list\n" +
-                   SldataapiParentCommand.I18nHint;
+        response = "用法:\n  sldataapi apikey create <id> <duty|admin> [note]\n  sldataapi apikey create-root [note]\n  sldataapi apikey revoke <id>\n  sldataapi apikey list\n" +
+                   SldataapiParentCommand.I18nHint + "\n" + SldataapiParentCommand.DangerZoneHint;
         return false;
     }
 }

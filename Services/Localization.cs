@@ -267,6 +267,33 @@ public static class Localization
         return roleName ?? "";
     }
 
+    // ────────────── 设施区域 / 房间 / 物品（录音快照等） ──────────────
+
+    private static readonly Dictionary<string, (string Zh, string En)> ZoneNames =
+        new(StringComparer.Ordinal)
+        {
+            ["LightContainment"] = ("轻收容区", "Light Containment"),
+            ["HeavyContainment"] = ("重收容区", "Heavy Containment"),
+            ["Entrance"] = ("办公区", "Entrance Zone"),
+            ["Surface"] = ("地表", "Surface"),
+            ["Other"] = ("其他", "Other"),
+            ["None"] = ("无", "None"),
+        };
+
+    /// <summary>设施区域显示文本；未知或空值回退为枚举成员名。</summary>
+    public static string ZoneText(string? zoneName)
+    {
+        if (zoneName != null && ZoneNames.TryGetValue(zoneName, out var v))
+            return T(v.Zh, v.En);
+        return zoneName ?? "";
+    }
+
+    /// <summary>房间显示文本；回退为 RoomName 枚举成员名。</summary>
+    public static string RoomText(string? roomName) => roomName ?? "";
+
+    /// <summary>物品显示文本；回退为 ItemType 枚举成员名。</summary>
+    public static string ItemText(string? itemName) => itemName ?? "";
+
     // ────────────── 稳定错误码 ──────────────
 
     public const string CodeTimeout = "timeout";
@@ -287,6 +314,47 @@ public static class Localization
     public const string CodeOperationFailed = "operation_failed";
     public const string CodeAuthLocked = "auth_locked";
     public const string CodeTokenNotConfigured = "token_not_configured";
+    public const string CodeDangerZoneDisabled = "danger_zone_disabled";
+    public const string CodeDangerZoneTlsRequired = "danger_zone_tls_required";
+    public const string CodeDangerZoneRootRequired = "danger_zone_root_required";
+    public const string CodeDangerFileTooLarge = "danger_file_too_large";
+    public const string CodeDangerFilesDisabled = "danger_files_disabled";
+    public const string CodeDangerTerminalDisabled = "danger_terminal_disabled";
+    public const string CodeDangerRecordingsDisabled = "danger_recordings_disabled";
+    public const string CodeDangerPluginsDisabled = "danger_plugins_disabled";
+    public const string CodeDangerReplaysDisabled = "danger_replays_disabled";
+    public const string CodeDangerUploadOffsetMismatch = "danger_upload_offset_mismatch";
+    public const string CodeDangerUploadChecksumMismatch = "danger_upload_checksum_mismatch";
+    public const string CodeDangerChunkTooLarge = "danger_chunk_too_large";
+    public const string CodeInvalidRecordingId = "invalid_recording_id";
+    public const string CodeRecordingNotFound = "recording_not_found";
+    public const string CodeRecordingNotFinalized = "recording_not_finalized";
+    public const string CodeRecordingSpeakersMissing = "recording_speakers_missing";
+    public const string CodeRecordingFileMissing = "recording_file_missing";
+    public const string CodeRecordingTrackNotFound = "recording_track_not_found";
+    public const string CodeRecordingMixUnavailable = "recording_mix_unavailable";
+    public const string CodeInvalidReplayId = "invalid_replay_id";
+    public const string CodeReplayNotFound = "replay_not_found";
+    public const string CodeReplayNotFinalized = "replay_not_finalized";
+    public const string CodeReplayFileMissing = "replay_file_missing";
+    public const string CodeRangeNotSatisfiable = "range_not_satisfiable";
+    public const string CodeRootKeyExists = "root_key_exists";
+    public const string CodeRootKeyLocked = "root_key_locked";
+    public const string CodeLogsSizeWarning = "logs_size_warning";
+    public const string CodeLogsTooLarge = "logs_too_large";
+    public const string CodeLogsTooManyFiles = "logs_too_many_files";
+    public const string CodeLogsFileTooLarge = "logs_file_too_large";
+    public const string CodeDangerAuditWriteFailed = "danger_audit_write_failed";
+    public const string CodePluginTooLarge = "plugin_too_large";
+    public const string CodePluginNotStaged = "plugin_not_staged";
+    public const string CodePluginInvalidAssembly = "plugin_invalid_assembly";
+    public const string CodePluginSelfOverwriteForbidden = "plugin_self_overwrite_forbidden";
+    public const string CodeExiledNotInstalled = "exiled_not_installed";
+    public const string CodePluginFrameworkUnknown = "plugin_framework_unknown";
+    public const string CodePluginInvalidName = "plugin_invalid_name";
+    public const string CodePluginTargetUnavailable = "plugin_target_unavailable";
+    public const string CodePluginSha256Mismatch = "plugin_sha256_mismatch";
+    public const string CodeRestartConfirmationRequired = "restart_confirmation_required";
 
     /// <summary>
     /// 当调用点没有显式 code 时，按状态码 + 文本推断一个稳定的 snake_case 错误码。
@@ -308,6 +376,8 @@ public static class Localization
                 "missing api key", "invalid api key", "token is missing", "token is invalid"))
             return CodeUnauthorized;
         if (Contains(m, "请求头过大", "request header")) return CodeRequestHeaderTooLarge;
+        if (Contains(m, "单次读写上限", "whole-file limit")) return CodeDangerFileTooLarge;
+        if (Contains(m, "单块上限", "single-chunk limit")) return CodeDangerChunkTooLarge;
         if (Contains(m, "payload too large", "内容过大", "文件过大", "too large"))
             return CodePayloadTooLarge;
         if (Contains(m, "method not allowed")) return CodeMethodNotAllowed;
@@ -330,6 +400,7 @@ public static class Localization
             case 408: return CodeTimeout;
             case 409: return CodeConflict;
             case 413: return CodePayloadTooLarge;
+            case 416: return CodeRangeNotSatisfiable;
             case 429: return CodeTooManyRequests;
             case 431: return CodeRequestHeaderTooLarge;
             case 500: return CodeInternalError;
@@ -373,6 +444,62 @@ public static class Localization
     public static string FileRootNotConfigured =>
         T("文件端点未启用（服务器未配置 FileRoot）",
           "File endpoints are disabled (FileRoot is not configured on the server)");
+
+    public static string DangerZoneDisabled =>
+        T("危险区功能未启用（config: danger_zone_enabled: false）",
+          "Danger zone is disabled (config: danger_zone_enabled: false)");
+
+    public static string DangerZoneTlsRequired =>
+        T("危险区仅允许 SLDataAPI 原生 TLS 连接（不接受明文或反向代理终止 TLS）",
+          "Danger zone requires SLDataAPI native TLS (plaintext and reverse-proxy TLS are not accepted)");
+
+    public static string DangerZoneRootRequired =>
+        T("危险区仅允许 root API Key 访问",
+          "Danger zone only allows the root API key");
+
+    public static string DangerFilesDisabled =>
+        T("危险区文件功能未启用（config: danger_files_enabled: false）",
+          "Danger zone files feature is disabled (config: danger_files_enabled: false)");
+
+    public static string DangerTerminalDisabled =>
+        T("危险区终端功能未启用（config: danger_terminal_enabled: false）",
+          "Danger zone terminal feature is disabled (config: danger_terminal_enabled: false)");
+
+    public static string DangerRecordingsDisabled =>
+        T("危险区录音功能未启用（config: danger_recordings_enabled: false）",
+          "Danger zone recordings feature is disabled (config: danger_recordings_enabled: false)");
+
+    public static string DangerPluginsDisabled =>
+        T("危险区插件功能未启用（config: danger_plugins_enabled: false）",
+          "Danger zone plugins feature is disabled (config: danger_plugins_enabled: false)");
+
+    public static string DangerReplaysDisabled =>
+        T("危险区回放功能未启用（config: danger_replays_enabled: false）",
+          "Danger zone replays feature is disabled (config: danger_replays_enabled: false)");
+
+    public static string ProtectedAuditFileForbidden =>
+        T("未授权访问受保护的审计文件",
+          "Not authorized to access protected audit file");
+
+    public static string DangerFileTooLargeRead(long size, long limitBytes) =>
+        F("文件过大（{0} 字节 > 单次读写上限 {1} 字节），请改用 read_chunk 分块读取",
+          "File is too large ({0} bytes > whole-file limit {1} bytes); use read_chunk for chunked reading",
+          size, limitBytes);
+
+    public static string DangerFileTooLargeWrite(long limitBytes) =>
+        F("写入内容过大（超过单次读写上限 {0} 字节），请改用 write_chunk 分块写入",
+          "Write payload is too large (exceeds whole-file limit {0} bytes); use write_chunk for chunked writing",
+          limitBytes);
+
+    public static string DangerChunkTooLarge(long limitBytes) =>
+        F("分块大小过大（超过单块上限 {0} 字节）",
+          "Chunk size is too large (exceeds single-chunk limit {0} bytes)",
+          limitBytes);
+
+    public static string PayloadTooLargeWithLimit(long limitBytes) =>
+        F("请求内容过大（上限 {0} 字节）",
+          "Request payload is too large (limit {0} bytes)",
+          limitBytes);
 
     public static string InternalError => T("内部错误", "Internal error");
 

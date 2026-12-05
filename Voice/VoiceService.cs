@@ -93,7 +93,7 @@ public static class VoiceService
         }
         _running = true;
         _coroutine = Timing.RunCoroutine(Tick());
-        Log.Info($"[SLDataAPI] 语音转发已启动: ws://<服务器IP>:{port}/ws");
+        LogNoiseService.Verbose($"[SLDataAPI] 语音转发已启动: ws://<服务器IP>:{port}/ws");
     }
 
     public static void Stop()
@@ -191,9 +191,12 @@ public static class VoiceService
         }
         catch { /* 忽略 */ }
 
-        // 录音取证（可选）：复用解码结果，主线程入队、后台线程写盘
+        // 录音取证（可选）：复用解码结果，主线程入队、后台线程写盘；传入 player 供 sidecar 惰性采样快照
+        int playerId = 0;
+        try { playerId = player.PlayerId; } catch { /* 忽略 */ }
         VoiceRecorder.HandlePcm(netId, buf, samples,
-            player.Nickname ?? "?", player.UserId ?? "?", roleCn, (byte)msg.Channel);
+            player.Nickname ?? "?", player.UserId ?? "?", roleCn, (byte)msg.Channel,
+            playerId, player);
 
         Activities[netId] = new VoiceActivity
         {
@@ -364,7 +367,7 @@ public static class VoiceService
         if (now - _lastHeartbeat > 300f)
         {
             _lastHeartbeat = now;
-            Log.Info($"[SLDataAPI] 语音心跳: 累计语音包={_totalPackets}, 已鉴权监听={CountAuthenticated()}/{MaxClients}, 握手中={CountPending()}/{MaxPendingClients}, 活跃说话者={Activities.Count}");
+            LogNoiseService.Verbose($"[SLDataAPI] 语音心跳: 累计语音包={_totalPackets}, 已鉴权监听={CountAuthenticated()}/{MaxClients}, 握手中={CountPending()}/{MaxPendingClients}, 活跃说话者={Activities.Count}");
         }
     }
 
@@ -455,7 +458,7 @@ public static class VoiceService
         if (now - _lastConnLog > 10f)
         {
             _lastConnLog = now;
-            Log.Info($"[SLDataAPI] {what} (共 {count})");
+            LogNoiseService.Verbose($"[SLDataAPI] {what} (共 {count})");
         }
     }
 
@@ -721,7 +724,7 @@ public static class VoiceService
 
             if (!ApiKeyService.TryAuthenticate(clientIp, key, out var principal, out string authErr, out string authCode) || principal == null)
             {
-                Log.Warn($"[SLDataAPI][Voice] 鉴权失败 from {clientIp}: {authErr}");
+                LogNoiseService.Warn(clientIp, "auth", $"[SLDataAPI][Voice] 鉴权失败 from {clientIp}: {authErr}");
                 SendHttp("401 Unauthorized", "application/json", VoiceErrorJson(authErr, authCode));
                 _state = -1;
                 return;

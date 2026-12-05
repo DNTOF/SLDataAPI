@@ -16,6 +16,7 @@ using SLDataAPI.Auth;
 using SLDataAPI.Capture;
 using SLDataAPI.Control;
 using SLDataAPI.Map;
+using SLDataAPI.Replay;
 using SLDataAPI.Services;
 using SLDataAPI.Voice;
 
@@ -25,11 +26,13 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 {
     public static Plugin? Instance;
     private HttpServer? server;
+    private string _configDir = "";
+    private volatile bool _enabledOnce;
 
     public override string Name => "SLDataAPI";
-    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.3，代号 Saluton）";
+    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.4，代号 Profundis）";
     public override string Author => "DNT_OF";
-    public override Version Version => new Version(2, 6, 3);
+    public override Version Version => new Version(2, 6, 4);
     public override Version RequiredApiVersion => new Version(1, 1, 7);
 
     public override void Enable()
@@ -42,6 +45,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         {
             Log.Warn($"[SLDataAPI] 配置 language 值非法: \"{Config.Language}\"（仅支持 zh-CN / en），本次按 zh-CN 处理。");
         }
+
+        // 控制台日志降噪（聚合摘要 / 告警限频）；必须先于任何 HTTP / WS 服务启动
+        LogNoiseService.Init();
 
         LabApi.Events.Handlers.ServerEvents.WaitingForPlayers += OnWaitingForPlayers;
         LabApi.Events.Handlers.ServerEvents.RoundStarted    += OnRoundStarted;
@@ -77,15 +83,17 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ValidateConfigFileIntegrity();
         ValidateControlConfig();
 
+        // 启动时一次性绑定的设置（control_transport 等）：热重载后仍按此快照运行，直到重启
+        RuntimeSettings.Capture(Config);
+
+        // 回合移动回放（beta，独立于语音录音）：先于摘要打印与文件守卫注册完成目录解析
+        ReplayRecorder.Configure(
+            Config.BetaRoundReplay,
+            Config.BetaReplayMaxRounds,
+            Config.BetaReplayMaxFrameBytes);
+
         // [内测] beta 开关（默认全关）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.BetaAdaptedPluginActions;
-        if (Config.BetaAdaptedPluginActions || Config.BetaFileRootWs)
-        {
-            Log.Warn(
-                "[SLDataAPI] 内测功能已开启（仅供内测，勿用于公网生产服）：" +
-                $"beta_adapted_plugin_actions={(Config.BetaAdaptedPluginActions ? "开 → POST /control/adapted/<id>/<action>（ACL 默认拒绝，需 endpoints_override 显式授权）" : "关")}，" +
-                $"beta_file_root_ws={(Config.BetaFileRootWs ? (string.IsNullOrWhiteSpace(Config.FileRoot) ? "开（但 file_root 为空，文件端点仍不可用）" : "开 → /control/files/{stat,read_chunk,write_chunk}") : "关")}。");
-        }
 
         bool dataPlaneOk = ControlAuth.IsAcceptableVerifyToken(Config.VerifyToken);
         if (!dataPlaneOk)
@@ -104,22 +112,44 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             Log.Warn("[SLDataAPI] VerifyToken 中检测到引号字符（可能是从聊天软件复制的弯引号 ‘ ’ “ ”）——" +
                      "引号会被当作 token 内容导致鉴权失败，请删除引号后重启服务器。");
 
-        // 生效配置摘要（一眼识别"配置没被读到、正在用默认值"的状态）
-        Log.Info(
-            $"[SLDataAPI] 配置摘要：http_port={Config.HttpPort}，verify_token 长度 {Config.VerifyToken?.Length ?? 0}" +
-            $"{(dataPlaneOk ? "" : "（数据口已关闭）")}，" +
-            $"control={(Config.ControlEnabled ? $"{Config.ControlTransport} 模式，API Key 鉴权" : "关闭")}，" +
-            $"voice={(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}，" +
-            $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局)" : "关")}，" +
-            $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，language={Localization.Language}。");
-
         // 插件配置目录（configs/<port>/SLDataAPI/）：TLS 证书、举报、API Key、审计日志共用
         string reportConfigDir = "";
         try { reportConfigDir = Path.GetDirectoryName(ConfigurationLoader.GetConfigPath(this, ConfigFileName)) ?? ""; } catch { /* 目录获取失败则按禁用处理 */ }
 
         // 自签 TLS（contract v1）：必须在 HTTP / 语音监听启动前完成证书加载/生成
-        string tlsBanner = TlsCertificateService.Init(Config.TlsMode, reportConfigDir);
-        Log.Info("[SLDataAPI] " + tlsBanner);
+        _configDir = reportConfigDir;
+        TlsCertificateService.Init(Config.TlsMode, reportConfigDir); // TLS 状态在启动横幅中统一展示（指纹仅 developer_mode）
+
+        // 审计日志服务与受保护审计文件守卫：必须在 HTTP 服务接受请求前初始化，避免启动竞态
+        // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
+        ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
+
+        // 危险区终端运行时服务（默认关闭，仅限 root Key + 原生 TLS）
+        TerminalService.Init(Config, reportConfigDir);
+
+        // 危险区独立审计日志（JSON Lines，默认 <configDir>/danger-audit.log）
+        DangerAuditService.Init(Config, reportConfigDir);
+
+        // 危险区可续传分块上传遗弃 .sldpart 索引与插件暂存目录自动清理（danger_zone_enabled && (danger_files_enabled || danger_plugins_enabled)）
+        DangerUploadCleanupService.Init(Config, reportConfigDir);
+
+        // 语音录音取证配置：先于文件守卫注册与 HTTP 启动，保证录音目录自首包起即受非 root 守卫保护
+        VoiceRecorder.Configure(
+            Config.VoiceRecordEnabled,
+            Config.VoiceRecordMaxRounds,
+            Config.VoiceRecordDir);
+
+        // 注册全部审计文件路径及受保护目录（录音目录 + 危险区插件暂存目录）至文件守卫（尊重自定义路径；不主动创建目录）
+        AuditFileGuard.ClearRegisteredPaths();
+        AuditFileGuard.RegisterProtectedPaths(new[]
+        {
+            ControlLogService.FilePath,
+            TerminalService.CurrentSettings.AuditLogPath,
+            DangerAuditService.FilePath,
+        });
+        AuditFileGuard.RegisterProtectedDirectory(VoiceRecorder.EffectiveDir);
+        AuditFileGuard.RegisterProtectedDirectory(ReplayRecorder.EffectiveDir);
+        AuditFileGuard.RegisterProtectedDirectory(PluginInspector.ResolveStagingDir(reportConfigDir));
 
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
         if (dataPlaneOk || Config.ControlEnabled)
@@ -149,8 +179,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             VoiceService.Start(Config.VoicePort);
         }
 
-        // 语音录音取证（v2.5）：每局自动保存 WAV + 时间轴日志
-        VoiceRecorder.Configure(Config.VoiceRecordEnabled, Config.VoiceRecordMaxRounds, Config.VoiceRecordDir);
+        // 语音录音 WebDAV 旁路上传（v2.6.0 PEAK）：仅上传定稿 zip
         WebDavUploadService.Init(Config);
         VoiceRecorder.OnZipFinalized = WebDavUploadService.Enqueue;
 
@@ -160,8 +189,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // API Key（v2.6.0 推出，代号 PEAK）：控制面 / 语音 / 控制 WS 鉴权；与 verify_token 双轨
         ApiKeyService.Init(reportConfigDir);
 
-        // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
-        ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
+        // 日志空间使用周期监控（每 60s 扫描五分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
+        LogUsageService.Init(Config, reportConfigDir);
 
         // 插件启用时立即采集一次真实数据，并启动定时循环
         DataCollector.InitData(Config.PushIntervalSeconds);
@@ -169,12 +198,146 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (Config.AutoUpdateCheck)
             UpdateChecker.Start(Version, Config.AutoUpdateInstall, Config.AutoUpdateCheckIntervalHours, reportConfigDir);
 
-        string httpStatus = server != null
-            ? $"HTTP on port {Config.HttpPort}" + (dataPlaneOk ? "" : "（仅控制面，数据口已关闭）")
-            : "HTTP 未绑定";
-        Log.Info($"SLDataAPI v{Version} (2.6.3 Saluton / LabAPI) enabled. {httpStatus}. Control API: {(Config.ControlEnabled ? $"{Config.ControlTransport.ToUpperInvariant()} 模式，API Key" : "关闭")}. Voice: {(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}. {tlsBanner}.");
+        LogStartupBanner(dataPlaneOk);
+        _enabledOnce = true;
     }
 
+    /// <summary>
+    /// 启动横幅：'=' 画框的紧凑信息块，逐行一次日志调用（保证每行前缀一致、框体对齐）。
+    /// developer_mode: false 时只含精简事实（不含完整指纹与长路径）；true 时追加完整细节，长值在框内换行。
+    /// </summary>
+    private void LogStartupBanner(bool dataPlaneOk)
+    {
+        try
+        {
+            var tlsMode = TlsCertificateService.Mode;
+            var term = TerminalService.CurrentSettings;
+            var facts = new BannerFacts
+            {
+                VersionText = "2.6.4 Profundis (LabAPI)",
+                DeveloperMode = Config.DeveloperMode,
+                Language = Localization.Language,
+                ControlEnabled = Config.ControlEnabled,
+                ControlTransport = RuntimeSettings.ControlTransport,
+                HttpPort = Config.HttpPort,
+                HttpBound = server != null,
+                DataPlaneOk = dataPlaneOk,
+                TlsMode = TlsPolicy.ToConfigString(tlsMode),
+                TlsHasCertificate = TlsCertificateService.Current != null,
+                TlsFingerprint = TlsCertificateService.Fingerprint ?? "",
+                VoiceEnabled = Config.VoiceEnabled,
+                VoicePort = Config.VoicePort,
+                RecordEnabled = Config.VoiceRecordEnabled,
+                RecordMaxRounds = Config.VoiceRecordMaxRounds,
+                ReplayEnabled = Config.BetaRoundReplay,
+                ReplayMaxRounds = ReplayFiles.ClampMaxRounds(Config.BetaReplayMaxRounds),
+                ReplayMaxFrameBytes = ReplayFiles.ClampMaxFrameBytes(Config.BetaReplayMaxFrameBytes),
+                DangerEnabled = Config.DangerZoneEnabled,
+                DangerFiles = Config.DangerFilesEnabled,
+                DangerTerminal = Config.DangerTerminalEnabled,
+                DangerRecordings = Config.DangerRecordingsEnabled,
+                DangerPlugins = Config.DangerPluginsEnabled,
+                DangerReplays = Config.DangerReplaysEnabled,
+                BetaAdaptedActions = Config.BetaAdaptedPluginActions,
+                BetaFileRootWs = Config.BetaFileRootWs,
+                FileRootConfigured = !string.IsNullOrWhiteSpace(Config.FileRoot),
+                WebdavEnabled = Config.WebdavUploadEnabled,
+                ApiKeyCount = ApiKeyService.KeyCount,
+                ApiKeyPath = ApiKeyService.ConfigPath ?? "",
+                ConfigDir = _configDir,
+                VoiceRecordDir = VoiceRecorder.EffectiveDir,
+                ReplayDir = ReplayRecorder.EffectiveDir,
+                ControlLogPath = ControlLogService.FilePath,
+                TerminalAuditPath = term.AuditLogPath,
+                DangerAuditPath = DangerAuditService.FilePath,
+                TerminalShell = term.Shell,
+                TerminalEncoding = term.EncodingSetting,
+                TerminalMaxSessions = term.MaxSessions,
+                TerminalExecTimeoutSeconds = term.ExecTimeoutSeconds,
+                TerminalIdleTimeoutSeconds = term.IdleTimeoutSeconds,
+                TerminalMaxSessionSeconds = term.MaxSessionSeconds,
+                TerminalMaxOutputBytes = term.MaxOutputBytes,
+                DangerMaxWholeFileBytes = DangerLimits.ClampWholeFileBytes(Config.DangerMaxWholeFileBytes),
+                DangerMaxChunkBytes = DangerLimits.ClampChunkBytes(Config.DangerMaxChunkBytes),
+                DangerMaxBodyBytes = DangerLimits.ClampBodyBytes(Config.DangerMaxBodyBytes),
+                DangerPluginMaxBytes = DangerLimits.ClampPluginMaxBytes(Config.DangerPluginMaxBytes),
+                DangerRecordingChunkBytes = DangerLimits.ClampRecordingChunkBytes(Config.DangerRecordingChunkBytes),
+                LogSummaryIntervalMinutes = Config.LogSummaryIntervalMinutes,
+                LogThrottleSeconds = Config.LogThrottleSeconds,
+            };
+
+            foreach (string line in StartupBannerContent.Render(facts))
+                Log.Info(line);
+        }
+        catch (Exception ex)
+        {
+            // 横幅只是展示，任何异常都不得影响插件启用
+            Log.Warn($"[SLDataAPI] 启动横幅生成失败（忽略）: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 覆盖 LabAPI 的 <c>LoadConfigs</c>：<c>labapi reload configs</c> 会换掉 <c>Config</c> 实例。
+    /// 这里在换配置之后对比差异：危险区闸门 / 子开关 / 限额 / 终端 / 日志降噪等热生效，
+    /// 端口、TLS、传输方式等启动时一次性绑定的设置仍需重启，并在日志里点名。
+    /// </summary>
+    public override void LoadConfigs()
+    {
+        Config? before = _enabledOnce ? Config : null;
+        base.LoadConfigs();
+
+        if (before == null || !_enabledOnce)
+            return;
+
+        try
+        {
+            ApplyConfigReload(before, Config);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[SLDataAPI] 配置热重载处理异常（已兜底，部分改动可能需要重启）: {ex}");
+        }
+    }
+
+    private void ApplyConfigReload(Config before, Config after)
+    {
+        ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, RuntimeSettings.Startup);
+        if (!diff.HasChanges)
+        {
+            Log.Info(Localization.T("[SLDataAPI] 配置已重新加载，无变化。", "[SLDataAPI] Config reloaded; no changes."));
+            return;
+        }
+
+        if (diff.Applied.Contains("language") && !Localization.SetLanguage(after.Language))
+            Log.Warn($"[SLDataAPI] 配置 language 值非法: \"{after.Language}\"（仅支持 zh-CN / en），已保持原语言。");
+
+        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.BetaAdaptedPluginActions;
+
+        bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
+        TerminalService.Init(after, _configDir, announce: !terminalWasOn);
+
+        if (diff.Applied.Contains("danger_zone_enabled") || diff.Applied.Contains("danger_files_enabled") ||
+            diff.Applied.Contains("danger_plugins_enabled") || diff.Applied.Contains("danger_upload_part_max_age_hours"))
+        {
+            DangerUploadCleanupService.Init(after, _configDir);
+        }
+
+        if (diff.Applied.Count > 0)
+        {
+            Log.Info(Localization.F(
+                "[SLDataAPI] 配置已热重载，立即生效 {0} 项: {1}",
+                "[SLDataAPI] Config reloaded; applied immediately ({0}): {1}",
+                diff.Applied.Count, string.Join(", ", diff.Applied)));
+        }
+
+        if (diff.RestartRequired.Count > 0)
+        {
+            Log.Warn(Localization.F(
+                "[SLDataAPI] 以下 {0} 项需要重启服务器才能生效（当前仍按启动时的值运行）: {1}",
+                "[SLDataAPI] These {0} setting(s) need a server restart to take effect (still running with startup values): {1}",
+                diff.RestartRequired.Count, string.Join(", ", diff.RestartRequired)));
+        }
+    }
     public override void Disable()
     {
         LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers;
@@ -192,16 +355,27 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         VoiceService.Stop();
         VoiceRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿并等待打包完成（回调入队 WebDAV）
         VoiceRecorder.OnZipFinalized = null;
+        ReplayRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿回放并等待打包完成
         WebDavUploadService.Shutdown();
         ReportService.Dispose();
         server?.Stop();
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
         ControlController.ClearFileUploads();  // [内测] 丢弃未完成的分块上传
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
+        WsTerminalService.ShutdownAll();
+        TerminalService.Shutdown();
+        DangerUploadCleanupService.Stop();
+        LogUsageService.Stop();
+        Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
+        DangerAuditService.Shutdown();
+        AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();
         UpdateChecker.Stop();
         CommandOutputCapture.Shutdown();
+
+        _enabledOnce = false;
+        LogNoiseService.Stop();
 
         Instance = null;
     }
@@ -390,6 +564,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     private void OnWaitingForPlayers()
     {
+        ReplayRecorder.EndRound(); // 兜底：若上一局经强制重启结束未触发 RoundEnded，此处后台定稿
         DataCollector.UpdateDataNow();
         MapLayoutService.Clear(); // 上一回合的地图布局失效
         MapLayoutService.CaptureLayout(); // 等待玩家时地图已生成，立即采集（失败自动重试）
@@ -404,6 +579,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             MapLayoutService.CaptureLayout(); // 采集本回合随机布局（LCZ/HCZ 每回合不同）
             if (Config.VoiceEnabled)
                 VoiceRecorder.BeginRound(); // 语音录音取证：本局开始（需语音管线运行）
+            ReplayRecorder.BeginRound(); // 回合移动回放（beta，独立于语音）
             NotifyRecordingHint(); // 录音启用时向所有玩家声明本局将被录音（隐私告知）
             WsControlService.BroadcastEvent("round_started", new JObject
             {
@@ -460,6 +636,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             DataCollector.UpdateDataNow();
             if (Config.VoiceEnabled)
                 VoiceRecorder.EndRound(); // 语音录音取证：定稿本局录音
+            ReplayRecorder.EndRound(); // 回合移动回放（beta）：后台定稿本局回放
             WsControlService.BroadcastEvent("round_ended", new JObject
             {
                 ["leading_team"] = ev.LeadingTeam.ToString(),

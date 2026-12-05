@@ -25,7 +25,7 @@ public sealed class CertRegenCommand : ICommand
 
         bool ok = TlsCertificateService.TryRegenerate(out string oldFp, out string newFp, out string error);
         ControlLogService.Record("console:sldataapi cert regen", "", ok,
-            ok ? $"old={oldFp} new={newFp}" : error, "local-console");
+            ok ? $"old={oldFp} new={newFp}" : error, "local-console", "local");
 
         if (!ok)
         {

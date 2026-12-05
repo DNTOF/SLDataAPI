@@ -24,5 +24,39 @@
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
     <Compile Include="..\..\Services\ErrorCodeEnvelope.cs" Link="ErrorCodeEnvelope.cs" />
     <Compile Include="..\..\Config.cs" Link="Config.cs" />
+    <Compile Include="..\..\Auth\EndpointAcl.cs" Link="EndpointAcl.cs" />
+    <Compile Include="..\..\Auth\RootKeyPolicy.cs" Link="RootKeyPolicy.cs" />
+    <Compile Include="..\..\Auth\ControlAuditView.cs" Link="ControlAuditView.cs" />
+    <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
+    <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
+    <Compile Include="..\..\Services\AuditFileGuard.cs" Link="AuditFileGuard.cs" />
+    <Compile Include="..\..\Services\DangerLimits.cs" Link="DangerLimits.cs" />
+    <Compile Include="..\..\Services\DangerAuditHealth.cs" Link="DangerAuditHealth.cs" />
+    <Compile Include="..\..\Services\DangerAuditStore.cs" Link="DangerAuditStore.cs" />
+    <Compile Include="..\..\Services\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
+    <Compile Include="..\..\Services\TerminalPolicy.cs" Link="TerminalPolicy.cs" />
+    <Compile Include="..\..\Services\TerminalAuditLogger.cs" Link="TerminalAuditLogger.cs" />
+    <Compile Include="..\..\Services\TerminalRunner.cs" Link="TerminalRunner.cs" />
+    <Compile Include="..\..\Services\DangerFileService.cs" Link="DangerFileService.cs" />
+    <Compile Include="..\..\Services\DangerUpload.cs" Link="DangerUpload.cs" />
+    <Compile Include="..\..\Services\DangerUploadIndex.cs" Link="DangerUploadIndex.cs" />
+    <Compile Include="..\..\Services\DangerAuditQuery.cs" Link="DangerAuditQuery.cs" />
+    <Compile Include="..\..\Services\FactoryResetPlan.cs" Link="FactoryResetPlan.cs" />
+    <Compile Include="..\..\Services\LogUsagePolicy.cs" Link="LogUsagePolicy.cs" />
+    <Compile Include="..\..\Voice\RecordingFiles.cs" Link="RecordingFiles.cs" />
+    <Compile Include="..\..\Voice\SpeakerTimelineBuilder.cs" Link="SpeakerTimelineBuilder.cs" />
+    <Compile Include="..\..\Voice\RecordingMixer.cs" Link="RecordingMixer.cs" />
+    <Compile Include="..\..\Voice\RecordingCatalog.cs" Link="RecordingCatalog.cs" />
+    <Compile Include="..\..\Replay\ReplayFiles.cs" Link="ReplayFiles.cs" />
+    <Compile Include="..\..\Replay\ReplayFrameBuilder.cs" Link="ReplayFrameBuilder.cs" />
+    <Compile Include="..\..\Replay\ReplayCatalog.cs" Link="ReplayCatalog.cs" />
+    <Compile Include="..\..\Services\HttpRange.cs" Link="HttpRange.cs" />
+    <Compile Include="..\..\Services\UpdateCheckLogic.cs" Link="UpdateCheckLogic.cs" />
+    <Compile Include="..\..\Services\StrongNameVerifier.cs" Link="StrongNameVerifier.cs" />
+    <Compile Include="..\..\Services\PluginInspector.cs" Link="PluginInspector.cs" />
+    <Compile Include="..\..\Services\TerminalEncoding.cs" Link="TerminalEncoding.cs" />
+    <Compile Include="..\..\Services\ConfigLive.cs" Link="ConfigLive.cs" />
+    <Compile Include="..\..\Services\LogNoise.cs" Link="LogNoise.cs" />
+    <Compile Include="..\..\Services\StartupBanner.cs" Link="StartupBanner.cs" />
   </ItemGroup>
 </Project>

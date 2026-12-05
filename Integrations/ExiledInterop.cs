@@ -27,6 +27,7 @@ public static class ExiledInterop
     private static MemberInfo? _pluginsMember;      // Exiled.Loader.Loader.Plugins（属性或字段）
     private static MethodInfo? _reloadMethod;       // Exiled.Loader.Loader.ReloadPlugins()
     private static PropertyInfo? _serializerProp;   // Exiled.Loader.Loader.Serializer
+    private static MemberInfo? _pathsPluginsMember; // Exiled.API.Features.Paths.Plugins（属性或字段）
 
     private static void Resolve()
     {
@@ -206,5 +207,44 @@ public static class ExiledInterop
         if (_reloadMethod == null) return false;
         try { _reloadMethod.Invoke(null, null); return true; }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// 通过反射读取 EXILED 插件目录（<c>Exiled.API.Features.Paths</c> 的静态属性/字段 <c>Plugins</c>）。
+    /// 服务器未加载 EXILED 时返回 <c>null</c>，绝不抛异常。
+    /// </summary>
+    public static string? GetPluginsDirectory()
+    {
+        try
+        {
+            MemberInfo? member = _pathsPluginsMember;
+            if (member == null)
+            {
+                var asm = AppDomain.CurrentDomain.GetAssemblies()
+                    .FirstOrDefault(a => string.Equals(a.GetName().Name, "Exiled.API", StringComparison.Ordinal));
+                var pathsType = asm?.GetType("Exiled.API.Features.Paths", throwOnError: false);
+                if (pathsType != null)
+                {
+                    const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
+                    member = (MemberInfo?)pathsType.GetProperty("Plugins", flags)
+                             ?? pathsType.GetField("Plugins", flags);
+                    if (member != null)
+                        _pathsPluginsMember = member;
+                }
+            }
+            if (member == null)
+                return null;
+
+            object? val = member is PropertyInfo pi
+                ? pi.GetValue(null)
+                : ((FieldInfo)member).GetValue(null);
+            if (val is string dir && !string.IsNullOrWhiteSpace(dir))
+                return dir.Trim();
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

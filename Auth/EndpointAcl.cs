@@ -107,6 +107,9 @@ public static class EndpointAcl
 {
     public const string AllControlTrue = "all_control_true";
 
+    /// <summary>内部 root 全通哨兵键（永不接受来自 YAML 模板或 endpoints_override 的注入）。</summary>
+    private const string RootWildcardGrantKey = "\0root";
+
     /// <summary>
     /// apikey.config 端点目录格式版本。缺省（旧文件）= 1；新生成 / 保存的文件写 endpoint_catalog_version: 2。
     /// 版本 &lt; 2 的文件会把已知的旧占位默认值迁移为当前默认值（见 LegacyPlaceholderDefaults）。
@@ -168,6 +171,7 @@ public static class EndpointAcl
             // [内测] 适配插件写操作：默认拒绝，admin / all_control_true 也不自动授予，须 endpoints_override 显式放开
             ["/control/adapted/"] = false,
             ["/control/logs"] = true,
+            ["/control/logs/status"] = true,
             ["/control/reports"] = true,
             ["/control/audit/list"] = true,
             ["voice:/ws"] = true,
@@ -184,6 +188,7 @@ public static class EndpointAcl
             ["/control/round/"] = EndpointGrant.FromReadWrite(true, false),
             ["/control/round"] = EndpointGrant.FromReadWrite(true, false),
             ["/control/logs"] = EndpointGrant.FromBool(true),
+            ["/control/logs/status"] = EndpointGrant.FromReadWrite(true, false),
             // 值班不得默认可读全量审计（含其他 Key 的踢人/封禁/控制台/文件请求体）
             ["/control/audit/list"] = EndpointGrant.FromBool(false),
             ["ws:subscribe_events"] = EndpointGrant.FromBool(true),
@@ -237,6 +242,13 @@ public static class EndpointAcl
             ? new Dictionary<string, bool>(catalog.ToDictionary(kv => kv.Key, kv => kv.Value), StringComparer.Ordinal)
             : DefaultCatalog.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
 
+        if (RootKeyPolicy.IsRootTemplate(tmpl))
+        {
+            // root 权限固定全开，完全忽略模板重定义、catalog 与 endpoints_override
+            result[RootWildcardGrantKey] = EndpointGrant.FromBool(true);
+            return result;
+        }
+
         if (tmpl == "admin")
         {
             if (IsAllControlTrueOnly(templateEndpoints))
@@ -247,6 +259,7 @@ public static class EndpointAcl
             {
                 foreach (var kv in templateEndpoints)
                 {
+                    if (kv.Key == RootWildcardGrantKey) continue;
                     if (kv.Value is string sv &&
                         string.Equals(sv, AllControlTrue, StringComparison.OrdinalIgnoreCase))
                     {
@@ -272,6 +285,7 @@ public static class EndpointAcl
             {
                 foreach (var kv in templateEndpoints)
                 {
+                    if (kv.Key == RootWildcardGrantKey) continue;
                     if (kv.Value is string sv &&
                         string.Equals(sv, AllControlTrue, StringComparison.OrdinalIgnoreCase))
                     {
@@ -288,6 +302,7 @@ public static class EndpointAcl
         {
             foreach (var kv in endpointsOverride)
             {
+                if (kv.Key == RootWildcardGrantKey) continue;
                 if (EndpointGrant.TryParse(kv.Value, out var g))
                     result[kv.Key] = g;
             }
@@ -329,6 +344,9 @@ public static class EndpointAcl
     {
         if (grants == null || string.IsNullOrEmpty(path))
             return false;
+
+        if (grants.TryGetValue(RootWildcardGrantKey, out var rootGrant))
+            return rootGrant.Permits(wantWrite);
 
         string? bestKey = null;
         int bestLen = -1;
@@ -375,6 +393,7 @@ public static class EndpointAcl
                 case "/control/map/export":
                 case "/control/moderation/ban_list":
                 case "/control/logs":
+                case "/control/logs/status":
                 case "/control/files/list":
                 case "/control/files/read":
                 case "/control/files/stat":       // [内测] beta_file_root_ws

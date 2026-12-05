@@ -14,6 +14,27 @@ public class Config
     public bool Debug { get; set; } = false;
 
     /// <summary>
+    /// 开发者模式（默认 false）：
+    ///  - 启动横幅在紧凑框之外追加完整细节（完整 TLS SHA-256 指纹、全部文件路径、各项限额，长值在框内自动换行，绝不截断）；
+    ///  - 恢复控制通道逐连接 / 逐次断开的 INFO 日志（默认只输出聚合摘要）。
+    /// 关闭时横幅只显示精简事实，长指纹与长路径整条省略（不是截断）。仅影响控制台日志与横幅，不改变任何接口行为。
+    /// </summary>
+    public bool DeveloperMode { get; set; } = false;
+
+    /// <summary>
+    /// 控制通道建立次数的聚合日志间隔（分钟，默认 5；0 = 关闭聚合摘要；钳制 1..1440）。
+    /// 例如 <c>控制通道 5 分钟内建立 37 次，来自 1 个地址</c>。热重载立即生效。
+    /// </summary>
+    public int LogSummaryIntervalMinutes { get; set; } = 5;
+
+    /// <summary>
+    /// 相同告警（鉴权失败 / 危险区门控拒绝 / 端点未授权，按 来源 IP + 类别）的控制台限频窗口（秒，默认 60；
+    /// ≤0 = 不限频；钳制 ≤86400）。窗口内重复的告警被抑制，窗口结束后的下一条附带"已抑制 N 条"。
+    /// 审计文件不受影响，仍记录每一次请求。热重载立即生效。
+    /// </summary>
+    public int LogThrottleSeconds { get; set; } = 60;
+
+    /// <summary>
     /// 接口输出语言：<c>zh-CN</c>（默认）或 <c>en</c>。
     /// 仅影响本插件生成的 HTTP / WebSocket 文本；游戏昵称、控制台回显、封禁 / 踢出原因等外部内容原样透传。
     /// 默认 <c>zh-CN</c> 时所有既有中文字段与文案保持不变；非法值回退 <c>zh-CN</c> 并在启动日志告警。
@@ -119,15 +140,15 @@ public class Config
     //    v2.5.3 时间轴按频道对齐，代号 Bay of Pigs Invasion / Apollo 11's Tapes；v2.5.3-Patch 稳定性加固，代号 FI-STM） ==================
 
     /// <summary>
-    /// 是否自动保存每局游戏的语音录音：一条混合音轨（WAV 48kHz/16bit/单声道）
-    /// + 一份时间轴日志（谁在什么时候说了多久，含 steamid/角色/频道）。
+    /// 是否自动保存每局游戏的语音录音：按说话人分轨的原始语音 WAV（48kHz/16bit/单声道，&lt;base&gt;.player_&lt;track_id&gt;.wav）
+    /// + 说话人时间轴与状态快照索引（&lt;base&gt;.speakers.json）+ 时间轴日志（&lt;base&gt;.timeline.log）。
     /// 用于游戏不公平问题的取证。需要 voice_enabled=true（复用语音解码管线）。
     /// </summary>
     public bool VoiceRecordEnabled { get; set; } = false;
 
     /// <summary>
-    /// 最多保留多少局游戏的录音（按最近时间排序，超出自动删除最旧的 wav+时间轴）。
-    /// 0 或负数 = 不清理（注意磁盘占用）。参考占用：约 5.5MB/分钟/局。
+    /// 最多保留多少局游戏的录音（按最近时间排序，超出自动删除最旧的整局文件）。
+    /// 0 或负数 = 不清理（注意磁盘占用）。
     /// </summary>
     public int VoiceRecordMaxRounds { get; set; } = 10;
 
@@ -200,7 +221,7 @@ public class Config
     /// <summary>
     /// 是否记录远程控制的主动侵入性操作（命令执行、玩家管理、回合/播报/核弹/波次控制、
     /// 门/电梯/灯光、举报处理、插件启停、封禁、文件写入等）。
-    /// 写入插件配置目录 control_log.json：不计 IP，只记时间 + 端点 + 请求体 + 结果，
+    /// 写入插件配置目录 control_log.json：记录时间 + 调用方 Key id + 远端 IP（仅 root 可见）+ 端点 + 脱敏请求体 + 结果，
     /// 用于管理层问题追责。只读/自动化流程（数据查询、地图布局/导出、日志读取等）不记录。
     /// 默认开启——审计日志不暴露攻击面，默认开启才有追责意义。
     /// </summary>
@@ -232,4 +253,161 @@ public class Config
     /// 仍需配置 file_root。关闭时上述新端点一律 404。默认 false。
     /// </summary>
     public bool BetaFileRootWs { get; set; } = false;
+
+    /// <summary>
+    /// [内测] 回合移动回放录制（独立于语音录音，默认关闭）。
+    /// 开启后每局按 200 ms 采样玩家坐标/朝向/房间（5000 ms 关键帧 + 增量帧），回合结束在后台打包为
+    /// <c>replay_round_&lt;局号&gt;_&lt;开始时间&gt;.sldreplay.zip</c> 存放于与 <c>VoiceRecords</c> 同级的 <c>Replays</c> 目录。
+    /// 读取回放需额外开启 <c>danger_zone_enabled</c> + <c>danger_replays_enabled</c>（仅 root Key + 原生 TLS）。
+    /// </summary>
+    public bool BetaRoundReplay { get; set; } = false;
+
+    /// <summary>
+    /// [内测] 回合移动回放最多保留局数，默认 5（≤0 取默认值，钳制范围 1..50）。
+    /// 新一局定稿后按局基础名分组删除最旧的已定稿回放。
+    /// </summary>
+    public int BetaReplayMaxRounds { get; set; } = 5;
+
+    /// <summary>
+    /// [内测] 单局回放未压缩 <c>frames.jsonl</c> 最大字节数，默认 33554432（32 MiB；≤0 取默认值，钳制范围 1 MiB..512 MiB）。
+    /// 达到上限后停止继续写入帧，在 <c>map.json</c> 标记 <c>truncated: true</c> 并记录一次警告日志。
+    /// </summary>
+    public long BetaReplayMaxFrameBytes { get; set; } = 33554432L;
+
+    // ================== 危险区（默认关闭；仅限 root API Key + SLDataAPI 原生 TLS） ==================
+
+    /// <summary>
+    /// 是否启用危险区（/control/danger/*，包含无沙箱全文件系统、全量审计检索/导出、以及远程系统终端
+    /// POST /control/danger/terminal/exec 与 WSS GET /control/danger/terminal/ws）。默认关闭。
+    /// 开启后仅接受唯一 root API Key 且必须通过 SLDataAPI 自身原生 TLS 连接（不接受明文或反向代理终止 TLS）。
+    /// 远程终端以游戏服务器进程当前的操作系统权限运行（无权限限制）；非必要请保持 false。
+    /// </summary>
+    public bool DangerZoneEnabled { get; set; } = false;
+
+    /// <summary>危险区文件子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/files/* 返回 404 danger_files_disabled。</summary>
+    public bool DangerFilesEnabled { get; set; } = false;
+
+    /// <summary>危险区终端子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/terminal/* 返回 404 danger_terminal_disabled。</summary>
+    public bool DangerTerminalEnabled { get; set; } = false;
+
+    /// <summary>危险区录音子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/recordings/* 返回 404 danger_recordings_disabled。</summary>
+    public bool DangerRecordingsEnabled { get; set; } = false;
+
+    /// <summary>危险区插件管理子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/plugins/* 返回 404 danger_plugins_disabled。</summary>
+    public bool DangerPluginsEnabled { get; set; } = false;
+
+    /// <summary>危险区回放子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/replays/* 返回 404 danger_replays_disabled。</summary>
+    public bool DangerReplaysEnabled { get; set; } = false;
+
+    /// <summary>
+    /// 远程终端使用的 Shell 可执行文件。留空 = 按操作系统自动选择默认值
+    /// （Windows 默认 <c>cmd.exe</c>，也可填 <c>powershell</c>；Linux 优先 <c>/bin/bash</c>，不存在则回退 <c>/bin/sh</c>）。
+    /// </summary>
+    public string TerminalShell { get; set; } = "";
+
+    /// <summary>
+    /// 终端子进程标准流（stdout / stderr / stdin）的编码，默认 <c>auto</c>：
+    /// Windows 下取系统 OEM 代码页（中文系统为 936/GBK，cmd.exe 与 powershell.exe 重定向到管道时都按它输出），
+    /// 其它平台为 UTF-8。可显式设为 <c>utf-8</c> / <c>oem</c> / <c>ansi</c> / 代码页数字（如 <c>936</c>）/ 名称（如 <c>gbk</c>）。
+    /// 无法识别时回退 UTF-8 并在日志告警。适用于 <c>exec</c> 与终端 WebSocket；热重载后新开的会话生效。
+    /// </summary>
+    public string TerminalEncoding { get; set; } = "auto";
+
+    /// <summary>
+    /// 远程终端子进程的工作目录。留空 = 游戏服务器当前工作目录。
+    /// </summary>
+    public string TerminalWorkingDirectory { get; set; } = "";
+
+    /// <summary>
+    /// 单次命令执行（POST /control/danger/terminal/exec）的最大超时秒数，默认 30。
+    /// 请求体传入的超时不能超过此上限；超时后强制终止整棵子进程树。
+    /// </summary>
+    public int TerminalExecTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// 交互式终端会话（WSS GET /control/danger/terminal/ws）的空闲超时秒数，默认 300（5 分钟）。
+    /// 超过该时间无终端输入则自动终止子进程树并断开连接。
+    /// </summary>
+    public int TerminalIdleTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// 交互式终端单次会话的最长存活秒数，默认 1800（30 分钟）。到期强制终止子进程树并断开连接。
+    /// </summary>
+    public int TerminalMaxSessionSeconds { get; set; } = 1800;
+
+    /// <summary>
+    /// 同时允许运行的最大远程终端进程总数（单次 exec 与交互式 WS 会话共用），默认 2。超出返回 429 too_many_requests。
+    /// </summary>
+    public int TerminalMaxSessions { get; set; } = 2;
+
+    /// <summary>
+    /// 单次 exec 响应或单个交互式会话累计输出字节上限（UTF-8），默认 1048576（1 MiB）。
+    /// 超出部分将被截断并标记 <c>truncated: true</c>；交互式 WS 会话在发送最终截断帧后自动终止进程树并以 <c>output_limit</c> 关闭。
+    /// </summary>
+    public int TerminalMaxOutputBytes { get; set; } = 1048576;
+
+    /// <summary>
+    /// 远程终端专用追加式审计日志路径（JSON Lines 格式）。
+    /// 留空 = 插件配置目录下的 <c>terminal-audit.log</c>；相对路径按插件配置目录解析。
+    /// </summary>
+    public string TerminalAuditLog { get; set; } = "";
+
+    /// <summary>
+    /// 危险区调用专用追加式审计日志路径（JSON Lines 格式）。
+    /// 留空 = 插件配置目录下的 <c>danger-audit.log</c>；相对路径按插件配置目录解析。
+    /// </summary>
+    public string DangerAuditLog { get; set; } = "";
+
+    /// <summary>
+    /// 危险区审计日志保留的最大记录条数，默认 100000（≤0 取默认值，最大钳制到 10000000）。
+    /// 写入计数超过上限 10% 以上时原子重写并保留最新的上限条记录。
+    /// </summary>
+    public int DangerAuditMaxRecords { get; set; } = 100000;
+
+    /// <summary>
+    /// 危险区整文件读写（<c>/control/danger/files/read</c> 与 <c>write</c>）单次允许的最大文件字节数，
+    /// 默认 8388608（8 MiB；≤0 取默认值，钳制范围 1024..268435456）。超出返回 413 <c>danger_file_too_large</c>。
+    /// </summary>
+    public long DangerMaxWholeFileBytes { get; set; } = 8388608L;
+
+    /// <summary>
+    /// 危险区分块读写（<c>/control/danger/files/read_chunk</c> 与 <c>write_chunk</c>）单块允许的最大原始字节数，
+    /// 默认 4194304（4 MiB；≤0 取默认值，钳制范围 1024..67108864）。超出返回 413 <c>danger_chunk_too_large</c>。
+    /// </summary>
+    public long DangerMaxChunkBytes { get; set; } = 4194304L;
+
+    /// <summary>
+    /// 危险区文件写入（<c>/control/danger/files/write</c> 与 <c>write_chunk</c>）HTTP 请求体最大字节数，
+    /// 默认 16777216（16 MiB；≤0 取默认值，钳制范围 65536..536870912）。超出在读体前返回 413 <c>payload_too_large</c>。
+    /// </summary>
+    public long DangerMaxBodyBytes { get; set; } = 16777216L;
+
+    /// <summary>
+    /// 危险区录音分块读取（<c>/control/danger/recordings/read_chunk</c>）单块允许的最大原始字节数，
+    /// 默认 4194304（4 MiB；≤0 取默认值，钳制范围 65536..16777216）。超出返回 413 <c>danger_chunk_too_large</c>。
+    /// </summary>
+    public long DangerRecordingChunkBytes { get; set; } = 4194304L;
+
+    /// <summary>
+    /// 危险区插件分块上传（<c>/control/danger/plugins/upload_chunk</c>）允许的单个插件 DLL 最大总字节数，
+    /// 默认 16777216（16 MiB；≤0 取默认值，钳制范围 65536..67108864）。超出返回 413 <c>plugin_too_large</c>。
+    /// </summary>
+    public long DangerPluginMaxBytes { get; set; } = 16777216L;
+
+    /// <summary>
+    /// 危险区可续传分块上传遗弃的 <c>.sldpart</c> 临时文件最大保留小时数（按最后写入时间判定），
+    /// 默认 24（≤0 取默认值，钳制范围 1..8760）。仅追踪并清理本插件在 <c>danger-upload-index.json</c> 中登记的 part 文件。
+    /// </summary>
+    public long DangerUploadPartMaxAgeHours { get; set; } = 24L;
+
+    // ================== 日志空间使用告警（按分类分别计算） ==================
+
+    /// <summary>单分类日志总字节数告警阈值（严格超过触发 <c>too_large</c> / <c>logs_too_large</c>），默认 1 GiB。</summary>
+    public long LogWarnTotalBytes { get; set; } = 1073741824L;
+
+    /// <summary>单分类单个日志文件字节数告警阈值（严格超过触发 <c>file_too_large</c> / <c>logs_file_too_large</c>），默认 100 MiB。</summary>
+    public long LogWarnFileBytes { get; set; } = 104857600L;
+
+    /// <summary>单分类日志文件数告警阈值（严格超过触发 <c>too_many_files</c> / <c>logs_too_many_files</c>），默认 1000。</summary>
+    public int LogWarnFileCount { get; set; } = 1000;
 }

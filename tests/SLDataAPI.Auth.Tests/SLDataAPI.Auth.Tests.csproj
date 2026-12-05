@@ -17,16 +17,21 @@
   <!-- 直接编译纯逻辑源文件（无 Unity / LabAPI 依赖） -->
   <ItemGroup>
     <Compile Include="..\..\Auth\EndpointAcl.cs" Link="EndpointAcl.cs" />
+    <Compile Include="..\..\Auth\RootKeyPolicy.cs" Link="RootKeyPolicy.cs" />
     <Compile Include="..\..\Auth\RemoteCommandGuard.cs" Link="RemoteCommandGuard.cs" />
     <Compile Include="..\..\Auth\ApikeyConsoleGuardLogic.cs" Link="ApikeyConsoleGuardLogic.cs" />
     <Compile Include="..\..\Auth\ApiKeyCreateDelivery.cs" Link="ApiKeyCreateDelivery.cs" />
     <Compile Include="..\..\Auth\ControlAuditView.cs" Link="ControlAuditView.cs" />
     <Compile Include="..\..\Control\ControlAuth.cs" Link="ControlAuth.cs" />
+    <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
     <Compile Include="..\..\Control\WsCallGate.cs" Link="WsCallGate.cs" />
     <Compile Include="..\..\Control\ControlMessageValidation.cs" Link="ControlMessageValidation.cs" />
+    <Compile Include="..\..\Services\AuditFileGuard.cs" Link="AuditFileGuard.cs" />
     <Compile Include="..\..\Services\FileSandbox.cs" Link="FileSandbox.cs" />
     <Compile Include="..\..\Services\FileUploadSessions.cs" Link="FileUploadSessions.cs" />
     <Compile Include="..\..\Services\TlsPolicy.cs" Link="TlsPolicy.cs" />
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
+    <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
+    <Compile Include="..\..\Services\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
   </ItemGroup>
 </Project>

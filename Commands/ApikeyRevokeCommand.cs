@@ -28,9 +28,11 @@ public sealed class ApikeyRevokeCommand : ICommand, IUsageProvider
 
         string id = arguments.Array![arguments.Offset];
 
-        if (!ApiKeyService.TryRevoke(id, out string error))
+        if (!ApiKeyService.TryRevoke(id, out string error, out string errorCode))
         {
-            response = "吊销失败: " + error;
+            response = string.IsNullOrEmpty(errorCode)
+                ? "吊销失败: " + error
+                : $"吊销失败 [{errorCode}]: {error}";
             return false;
         }
 

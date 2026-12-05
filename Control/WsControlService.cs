@@ -101,7 +101,7 @@ public static class WsControlService
         // 传输方式互斥（control_transport）：仅 ws 模式下 WS 通道开放，
         // http 模式下握手直接 404（反向同理：ws 模式下 HTTP /control/* 404）。
         // data.code 是给上游平台的机器可读协商信号。
-        if (!string.Equals(config.ControlTransport, "ws", StringComparison.OrdinalIgnoreCase))
+        if (!RuntimeSettings.IsWsTransport)
         {
             WriteHttpJson(stream, 404, Localization.T("控制接口为 HTTP 模式（control_transport: http），WebSocket 未启用",
                     "Control API is in HTTP mode (control_transport: http); WebSocket is disabled"),
@@ -113,7 +113,7 @@ public static class WsControlService
         string? key = ApiKeyService.ExtractKeyFromHeaders(headers);
         if (!ApiKeyService.TryAuthenticate(remoteIp, key, out var principal, out string authErr, out string authCode) || principal == null)
         {
-            Log.Warn($"[SLDataAPI][WsControl] 鉴权失败 from {remoteIp}: {authErr}");
+            LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][WsControl] 鉴权失败 from {remoteIp}: {authErr}");
             WriteHttpJson(stream, 401, authErr, errorCode: authCode);
             return true;
         }
@@ -158,7 +158,7 @@ public static class WsControlService
         // 长连接不设接收超时（心跳由协议层 ping/pong + 空闲清扫器负责）
         client.ReceiveTimeout = 0;
 
-        var session = new Session(stream, remoteIp, principal, isTls);
+        var session = new Session(stream, remoteIp, principal, isTls, config);
         int current;
         lock (RegistryLock)
         {
@@ -166,7 +166,7 @@ public static class WsControlService
             //   消除连接数 TOCTOU（L-01）；超限的已握手连接直接关闭
             if (Sessions.Count >= MaxClients)
             {
-                Log.Warn($"[SLDataAPI][WsControl] 连接数瞬时超限（{MaxClients}），已拒绝并发握手 from {remoteIp}");
+                LogNoiseService.Warn(remoteIp, "conn_limit", $"[SLDataAPI][WsControl] 连接数瞬时超限（{MaxClients}），已拒绝并发握手 from {remoteIp}");
                 session.Close();
                 return true;
             }
@@ -175,7 +175,7 @@ public static class WsControlService
             EnsureIdleSweeper();
         }
 
-        Log.Info($"[SLDataAPI][WsControl] 控制通道已建立 from {remoteIp}（当前 {current}/{MaxClients}）");
+        LogNoiseService.ControlChannelOpened(remoteIp, current, MaxClients);
 
         try
         {
@@ -198,6 +198,28 @@ public static class WsControlService
         lock (RegistryLock) snapshot = Sessions.ToArray();
         foreach (var s in snapshot)
             s.PushEvent(eventType, data);
+    }
+
+    /// <summary>
+    /// 向所有已连接且有权读取 /control/logs/status 的会话推送日志空间告警事件（不依赖 subscribe_events，线程安全）。
+    /// </summary>
+    public static void BroadcastLogUsageWarning(JObject data)
+    {
+        Session[] snapshot;
+        lock (RegistryLock) snapshot = Sessions.ToArray();
+        foreach (var s in snapshot)
+            s.PushLogUsageWarning(data);
+    }
+
+    /// <summary>
+    /// 向所有已鉴权连接的 /ws/control 会话广播服务器计划重启事件（<c>server.restart_scheduled</c>，不依赖 subscribe_events，线程安全）。
+    /// </summary>
+    public static void BroadcastServerRestartScheduled(JObject data)
+    {
+        Session[] snapshot;
+        lock (RegistryLock) snapshot = Sessions.ToArray();
+        foreach (var s in snapshot)
+            s.PushSystemEvent(PluginInspector.WsEventRestartScheduled, data);
     }
 
     /// <summary>插件停用时由 Plugin.Disable 调用：停清扫器并断开全部会话。</summary>
@@ -228,7 +250,7 @@ public static class WsControlService
             {
                 if ((DateTime.UtcNow - s.LastActivity).TotalMilliseconds > IdleTimeoutMs)
                 {
-                    Log.Info("[SLDataAPI][WsControl] 连接空闲超时，已断开");
+                    LogNoiseService.Verbose("[SLDataAPI][WsControl] 连接空闲超时，已断开");
                     s.Close();
                 }
             }
@@ -283,6 +305,9 @@ public static class WsControlService
         private readonly string _remoteIp;
         private readonly ApiKeyPrincipal _principal;
         private readonly bool _isTls;
+        private readonly Config _fallbackConfig;
+        // 实时配置：labapi reload configs 后危险区闸门随之生效（会话建立时的实例仅作兜底）
+        private Config _config => Plugin.Instance?.Config ?? _fallbackConfig;
         private readonly object _sendLock = new();
         private int _pendingCalls;
         private volatile bool _closed;
@@ -290,12 +315,13 @@ public static class WsControlService
         public DateTime LastActivity = DateTime.UtcNow;
         public volatile bool EventsSubscribed; // 是否订阅服务器事件推送（subscribe_events 消息控制）
 
-        public Session(Stream stream, string remoteIp, ApiKeyPrincipal principal, bool isTls)
+        public Session(Stream stream, string remoteIp, ApiKeyPrincipal principal, bool isTls, Config config)
         {
             _isTls = isTls;
             _stream = stream;
             _remoteIp = remoteIp;
             _principal = principal;
+            _fallbackConfig = config;
         }
 
         public void Close()
@@ -308,6 +334,26 @@ public static class WsControlService
         public void PushEvent(string eventType, JObject data)
         {
             if (_closed || !EventsSubscribed) return;
+            SendEventFrame(eventType, data);
+        }
+
+        /// <summary>向有权限读取 /control/logs/status 的会话推送日志空间告警事件（不要求 subscribe_events）。</summary>
+        public void PushLogUsageWarning(JObject data)
+        {
+            if (_closed || !_principal.Allows("/control/logs/status", wantWrite: false))
+                return;
+            SendEventFrame(LogUsagePolicy.WsEventName, data);
+        }
+
+        /// <summary>向该会话推送系统级事件（如 server.restart_scheduled，不要求 subscribe_events）。</summary>
+        public void PushSystemEvent(string eventType, JObject data)
+        {
+            if (_closed) return;
+            SendEventFrame(eventType, data);
+        }
+
+        private void SendEventFrame(string eventType, JObject data)
+        {
             var o = new JObject
             {
                 ["type"] = "event",
@@ -336,6 +382,21 @@ public static class WsControlService
                     : new JValue(TlsCertificateService.Fingerprint),
                 ["lang"] = Localization.Language,
             });
+
+            // 鉴权建连后：若当前处于日志空间告警态且该 Key 有权读取 /control/logs/status，立即推送一次 logs.size_warning
+            try
+            {
+                if (_principal.Allows("/control/logs/status", wantWrite: false))
+                {
+                    var latest = LogUsageService.GetLatestOrScan();
+                    if (latest != null && latest.Warning)
+                        PushLogUsageWarning(latest.ToDataJObject());
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Debug($"[SLDataAPI][WsControl] 建连日志告警推送异常（忽略）: {ex.Message}");
+            }
 
             var fragments = new List<byte>(1024);
             int messageOpcode = -1;
@@ -431,6 +492,7 @@ public static class WsControlService
             var cfg = Plugin.Instance?.Config;
             if (cfg?.BetaAdaptedPluginActions == true) arr.Add("adapted_actions");
             if (cfg?.BetaFileRootWs == true) arr.Add("file_chunks");
+            if (cfg?.BetaRoundReplay == true) arr.Add("round_replay");
             return arr;
         }
 
@@ -502,13 +564,41 @@ public static class WsControlService
 
             string bodyJson = msg["body"] == null ? "" : JsonConvert.SerializeObject(msg["body"]);
 
-            bool wantWrite = EndpointAcl.IsWriteOperation(path, bodyJson);
-            if (!_principal.Allows(path, wantWrite))
+            if (DangerZoneGate.IsAuthOnlyPath(path))
             {
-                WsCallGate.Exit(ref _pendingCalls);
-                SendResult(reqId, ok: false, status: 403, message: Localization.Forbidden,
-                    code: Localization.CodeForbidden);
-                return;
+                // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控
+            }
+            else if (DangerZoneGate.IsDangerZonePath(path))
+            {
+                DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
+                    path,
+                    authenticated: true,
+                    dangerZoneEnabled: _config.DangerZoneEnabled,
+                    filesEnabled: _config.DangerFilesEnabled,
+                    terminalEnabled: _config.DangerTerminalEnabled,
+                    recordingsEnabled: _config.DangerRecordingsEnabled,
+                    pluginsEnabled: _config.DangerPluginsEnabled,
+                    replaysEnabled: _config.DangerReplaysEnabled,
+                    isNativeTls: _isTls,
+                    isRoot: _principal.IsRoot);
+                if (!gate.Allowed)
+                {
+                    DangerAuditService.RecordGateDenial(gate, _principal.Id, _remoteIp, path, bodyJson);
+                    WsCallGate.Exit(ref _pendingCalls);
+                    SendResult(reqId, ok: false, status: gate.Status, message: gate.Message, code: gate.Code);
+                    return;
+                }
+            }
+            else
+            {
+                bool wantWrite = EndpointAcl.IsWriteOperation(path, bodyJson);
+                if (!_principal.Allows(path, wantWrite))
+                {
+                    WsCallGate.Exit(ref _pendingCalls);
+                    SendResult(reqId, ok: false, status: 403, message: Localization.Forbidden,
+                        code: Localization.CodeForbidden);
+                    return;
+                }
             }
 
             // 分发到线程池：读循环不被慢调用（主线程派发最长 5s）阻塞，可继续处理心跳
@@ -516,7 +606,7 @@ public static class WsControlService
             {
                 try
                 {
-                    var (status, json) = ControlController.Handle(path, bodyJson, _principal.Id);
+                    var (status, json) = ControlController.Handle(path, bodyJson, _principal.Id, _remoteIp, _isTls);
                     JToken data;
                     try { data = JToken.Parse(json); }
                     catch { data = new JObject(); } // 解析失败兜底为空对象，绝不能是 JValue（索引会抛 InvalidOperationException）

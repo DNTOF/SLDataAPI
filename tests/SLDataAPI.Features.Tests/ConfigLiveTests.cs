@@ -1,0 +1,256 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+using System;
+using System.Linq;
+using System.Reflection;
+using SLDataAPI.Services;
+using Xunit;
+
+namespace SLDataAPI.Features.Tests;
+
+public class ConfigLiveTests
+{
+    // ────────────── ConfigAccessor：闸门读实时配置 ──────────────
+
+    [Fact]
+    public void Accessor_ReturnsLiveConfig_AndFollowsReplacement()
+    {
+        var startup = new Config { DangerZoneEnabled = false };
+        Config? live = startup;
+        var acc = new ConfigAccessor(() => live, startup);
+
+        Assert.Same(startup, acc.Current);
+        Assert.False(acc.Current.DangerZoneEnabled);
+
+        // 模拟 labapi reload configs：插件换上新的 Config 实例
+        live = new Config { DangerZoneEnabled = true, DangerPluginsEnabled = true };
+        Assert.True(acc.Current.DangerZoneEnabled);
+        Assert.True(acc.Current.DangerPluginsEnabled);
+    }
+
+    [Fact]
+    public void Accessor_FallsBackToStartupConfig_WhenPluginGone()
+    {
+        var startup = new Config { DangerZoneEnabled = true };
+        var acc = new ConfigAccessor(() => null, startup);
+        Assert.Same(startup, acc.Current);
+    }
+
+    [Fact]
+    public void Accessor_RejectsNulls()
+    {
+        Assert.Throws<ArgumentNullException>(() => new ConfigAccessor(null!, new Config()));
+        Assert.Throws<ArgumentNullException>(() => new ConfigAccessor(() => null, null!));
+    }
+
+    // ────────────── RuntimeSettings：传输方式仅重启生效 ──────────────
+
+    [Theory]
+    [InlineData("ws", true)]
+    [InlineData("WS", true)]
+    [InlineData(" ws ", true)]
+    [InlineData("http", false)]
+    [InlineData("", false)]
+    public void RuntimeSettings_CapturesTransportSnapshot(string configured, bool expectWs)
+    {
+        RuntimeSettings.Capture(new Config { ControlTransport = configured });
+        Assert.Equal(expectWs, RuntimeSettings.IsWsTransport);
+
+        // 之后即使配置对象被改成另一种，快照不变（需重启才生效）
+        var later = new Config { ControlTransport = expectWs ? "http" : "ws" };
+        Assert.Equal(expectWs, RuntimeSettings.IsWsTransport);
+        Assert.NotEqual(later.ControlTransport, RuntimeSettings.ControlTransport);
+        RuntimeSettings.Capture(new Config());
+    }
+
+    // ────────────── ConfigReloadDiff ──────────────
+
+    [Fact]
+    public void Diff_NoChange_IsEmpty()
+    {
+        ConfigReloadResult r = ConfigReloadDiff.Compare(new Config(), new Config());
+        Assert.False(r.HasChanges);
+    }
+
+    [Fact]
+    public void Diff_DangerGatesAndLimits_AreAppliedLive()
+    {
+        var before = new Config();
+        var after = new Config
+        {
+            DangerZoneEnabled = true,
+            DangerTerminalEnabled = true,
+            DangerFilesEnabled = true,
+            DangerMaxBodyBytes = 1024,
+            TerminalMaxSessions = 4,
+            BetaAdaptedPluginActions = true,
+            DeveloperMode = true,
+            LogThrottleSeconds = 5,
+        };
+
+        ConfigReloadResult r = ConfigReloadDiff.Compare(before, after);
+        Assert.Empty(r.RestartRequired);
+        Assert.Contains("danger_zone_enabled", r.Applied);
+        Assert.Contains("danger_terminal_enabled", r.Applied);
+        Assert.Contains("danger_files_enabled", r.Applied);
+        Assert.Contains("danger_max_body_bytes", r.Applied);
+        Assert.Contains("terminal_max_sessions", r.Applied);
+        Assert.Contains("beta_adapted_plugin_actions", r.Applied);
+        Assert.Contains("developer_mode", r.Applied);
+        Assert.Contains("log_throttle_seconds", r.Applied);
+    }
+
+    [Fact]
+    public void Diff_StartupBoundSettings_RequireRestart()
+    {
+        var before = new Config();
+        var after = new Config
+        {
+            HttpPort = before.HttpPort + 1,
+            TlsMode = "required",
+            ControlTransport = "ws",
+            VoicePort = before.VoicePort + 1,
+            VoiceEnabled = !before.VoiceEnabled,
+            BetaRoundReplay = true,
+            DangerAuditLog = "x.log",
+        };
+
+        ConfigReloadResult r = ConfigReloadDiff.Compare(before, after);
+        Assert.Empty(r.Applied);
+        Assert.Equal(
+            new[] { "beta_round_replay", "control_transport", "danger_audit_log", "http_port", "tls_mode", "voice_enabled", "voice_port" },
+            r.RestartRequired.ToArray());
+    }
+
+    [Fact]
+    public void Diff_MixedChanges_AreSplitAndSorted()
+    {
+        var after = new Config { DangerZoneEnabled = true, HttpPort = 9999, DangerReplaysEnabled = true };
+        ConfigReloadResult r = ConfigReloadDiff.Compare(new Config(), after);
+        Assert.Equal(new[] { "danger_replays_enabled", "danger_zone_enabled" }, r.Applied.ToArray());
+        Assert.Equal(new[] { "http_port" }, r.RestartRequired.ToArray());
+    }
+
+    [Fact]
+    public void Diff_NeverContainsConfigValues()
+    {
+        var after = new Config { VerifyToken = "Sup3r$ecret!Value", WebdavPassword = "hunter2-hunter2" };
+        ConfigReloadResult r = ConfigReloadDiff.Compare(new Config(), after);
+        string all = string.Join(",", r.Applied.Concat(r.RestartRequired));
+        Assert.DoesNotContain("Sup3r", all);
+        Assert.DoesNotContain("hunter2", all);
+        Assert.Contains("verify_token", all);
+        Assert.Contains("webdav_password", all);
+    }
+
+    [Fact]
+    public void Diff_NullInputs_AreEmpty()
+    {
+        Assert.False(ConfigReloadDiff.Compare(null, new Config()).HasChanges);
+        Assert.False(ConfigReloadDiff.Compare(new Config(), null).HasChanges);
+    }
+
+    [Theory]
+    [InlineData("DangerZoneEnabled", "danger_zone_enabled")]
+    [InlineData("HttpPort", "http_port")]
+    [InlineData("ApikeyCopyToClipboard", "apikey_copy_to_clipboard")]
+    [InlineData("DeveloperMode", "developer_mode")]
+    [InlineData("Debug", "debug")]
+    public void ToYamlKey_ConvertsPascalToSnake(string prop, string expected)
+    {
+        Assert.Equal(expected, ConfigReloadDiff.ToYamlKey(prop));
+    }
+
+    [Fact]
+    public void RestartOnlyKeys_AllMapToRealConfigProperties()
+    {
+        var keys = typeof(Config)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Select(p => ConfigReloadDiff.ToYamlKey(p.Name))
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (string k in ConfigReloadDiff.RestartOnly)
+            Assert.True(keys.Contains(k), $"RestartOnly 含有不存在的配置键: {k}");
+    }
+
+    [Fact]
+    public void AllDangerSwitchesAndLimits_AreLive()
+    {
+        foreach (PropertyInfo p in typeof(Config).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            string key = ConfigReloadDiff.ToYamlKey(p.Name);
+            if (key.StartsWith("danger_", StringComparison.Ordinal) && key != "danger_audit_log" && key != "danger_audit_max_records")
+                Assert.False(ConfigReloadDiff.RestartOnly.Contains(key), $"{key} 应当热生效");
+        }
+    }
+
+    [Fact]
+    public void Clone_IsIndependentCopy()
+    {
+        var src = new Config { HttpPort = 18081, PushIntervalSeconds = 8, DangerZoneEnabled = true };
+        Config copy = ConfigReloadDiff.Clone(src);
+        Assert.NotSame(src, copy);
+        Assert.Equal(18081, copy.HttpPort);
+        Assert.Equal(8, copy.PushIntervalSeconds);
+        Assert.True(copy.DangerZoneEnabled);
+        src.HttpPort = 1;
+        src.DangerZoneEnabled = false;
+        Assert.Equal(18081, copy.HttpPort);
+        Assert.True(copy.DangerZoneEnabled);
+    }
+
+    [Fact]
+    public void Diff_RestartOnly_RevertingToStartup_IsNotWarned()
+    {
+        var startup = new Config { PushIntervalSeconds = 8, HttpPort = 8081 };
+        var changed = ConfigReloadDiff.Clone(startup);
+        changed.PushIntervalSeconds = 9;
+        changed.DangerZoneEnabled = true;
+
+        ConfigReloadResult r1 = ConfigReloadDiff.Compare(startup, changed, startup);
+        Assert.Equal(new[] { "danger_zone_enabled" }, r1.Applied.ToArray());
+        Assert.Equal(new[] { "push_interval_seconds" }, r1.RestartRequired.ToArray());
+
+        var reverted = ConfigReloadDiff.Clone(changed);
+        reverted.PushIntervalSeconds = 8;
+        ConfigReloadResult r2 = ConfigReloadDiff.Compare(changed, reverted, startup);
+        Assert.Empty(r2.Applied);
+        Assert.Empty(r2.RestartRequired);
+        Assert.False(r2.HasChanges);
+    }
+
+    [Fact]
+    public void Diff_RestartOnly_StillDifferentFromStartup_IsWarned()
+    {
+        var startup = new Config { HttpPort = 8081 };
+        var mid = ConfigReloadDiff.Clone(startup);
+        mid.HttpPort = 8082;
+        var later = ConfigReloadDiff.Clone(mid);
+        later.HttpPort = 8083;
+
+        Assert.Equal(new[] { "http_port" }, ConfigReloadDiff.Compare(startup, mid, startup).RestartRequired.ToArray());
+        Assert.Equal(new[] { "http_port" }, ConfigReloadDiff.Compare(mid, later, startup).RestartRequired.ToArray());
+    }
+
+    [Fact]
+    public void Capture_StoresStartupSnapshot()
+    {
+        var cfg = new Config { ControlTransport = "ws", PushIntervalSeconds = 8 };
+        RuntimeSettings.Capture(cfg);
+        try
+        {
+            Assert.True(RuntimeSettings.IsWsTransport);
+            Assert.NotNull(RuntimeSettings.Startup);
+            Assert.NotSame(cfg, RuntimeSettings.Startup);
+            Assert.Equal(8, RuntimeSettings.Startup!.PushIntervalSeconds);
+            cfg.PushIntervalSeconds = 99;
+            Assert.Equal(8, RuntimeSettings.Startup.PushIntervalSeconds);
+        }
+        finally
+        {
+            RuntimeSettings.Capture(new Config());
+        }
+    }
+}

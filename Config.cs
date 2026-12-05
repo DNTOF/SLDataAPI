@@ -14,6 +14,27 @@ public class Config
     public bool Debug { get; set; } = false;
 
     /// <summary>
+    /// 开发者模式（默认 false）：
+    ///  - 启动横幅在紧凑框之外追加完整细节（完整 TLS SHA-256 指纹、全部文件路径、各项限额，长值在框内自动换行，绝不截断）；
+    ///  - 恢复控制通道逐连接 / 逐次断开的 INFO 日志（默认只输出聚合摘要）。
+    /// 关闭时横幅只显示精简事实，长指纹与长路径整条省略（不是截断）。仅影响控制台日志与横幅，不改变任何接口行为。
+    /// </summary>
+    public bool DeveloperMode { get; set; } = false;
+
+    /// <summary>
+    /// 控制通道建立次数的聚合日志间隔（分钟，默认 5；0 = 关闭聚合摘要；钳制 1..1440）。
+    /// 例如 <c>控制通道 5 分钟内建立 37 次，来自 1 个地址</c>。热重载立即生效。
+    /// </summary>
+    public int LogSummaryIntervalMinutes { get; set; } = 5;
+
+    /// <summary>
+    /// 相同告警（鉴权失败 / 危险区门控拒绝 / 端点未授权，按 来源 IP + 类别）的控制台限频窗口（秒，默认 60；
+    /// ≤0 = 不限频；钳制 ≤86400）。窗口内重复的告警被抑制，窗口结束后的下一条附带"已抑制 N 条"。
+    /// 审计文件不受影响，仍记录每一次请求。热重载立即生效。
+    /// </summary>
+    public int LogThrottleSeconds { get; set; } = 60;
+
+    /// <summary>
     /// 接口输出语言：<c>zh-CN</c>（默认）或 <c>en</c>。
     /// 仅影响本插件生成的 HTTP / WebSocket 文本；游戏昵称、控制台回显、封禁 / 踢出原因等外部内容原样透传。
     /// 默认 <c>zh-CN</c> 时所有既有中文字段与文案保持不变；非法值回退 <c>zh-CN</c> 并在启动日志告警。
@@ -283,6 +304,14 @@ public class Config
     /// （Windows 默认 <c>cmd.exe</c>，也可填 <c>powershell</c>；Linux 优先 <c>/bin/bash</c>，不存在则回退 <c>/bin/sh</c>）。
     /// </summary>
     public string TerminalShell { get; set; } = "";
+
+    /// <summary>
+    /// 终端子进程标准流（stdout / stderr / stdin）的编码，默认 <c>auto</c>：
+    /// Windows 下取系统 OEM 代码页（中文系统为 936/GBK，cmd.exe 与 powershell.exe 重定向到管道时都按它输出），
+    /// 其它平台为 UTF-8。可显式设为 <c>utf-8</c> / <c>oem</c> / <c>ansi</c> / 代码页数字（如 <c>936</c>）/ 名称（如 <c>gbk</c>）。
+    /// 无法识别时回退 UTF-8 并在日志告警。适用于 <c>exec</c> 与终端 WebSocket；热重载后新开的会话生效。
+    /// </summary>
+    public string TerminalEncoding { get; set; } = "auto";
 
     /// <summary>
     /// 远程终端子进程的工作目录。留空 = 游戏服务器当前工作目录。

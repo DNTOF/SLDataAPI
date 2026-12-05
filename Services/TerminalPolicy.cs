@@ -62,6 +62,9 @@ public sealed class TerminalSettings
     public int MaxOutputBytes { get; }
     public string AuditLogPath { get; }
 
+    /// <summary>终端标准流编码设置（<c>auto</c> / <c>utf-8</c> / <c>oem</c> / 代码页等，见 <see cref="TerminalEncoding"/>）。</summary>
+    public string EncodingSetting { get; }
+
     public TerminalSettings(
         bool enabled,
         string? shell,
@@ -72,9 +75,11 @@ public sealed class TerminalSettings
         int maxSessions,
         int maxOutputBytes,
         string? auditLog,
-        string? defaultConfigDir = null)
+        string? defaultConfigDir = null,
+        string? encoding = null)
     {
         Enabled = enabled;
+        EncodingSetting = string.IsNullOrWhiteSpace(encoding) ? TerminalEncoding.AutoSetting : encoding!.Trim();
         Shell = (shell ?? "").Trim();
         WorkingDirectory = (workingDirectory ?? "").Trim();
         ExecTimeoutSeconds = ClampPositiveOrDefault(execTimeoutSeconds, DefaultExecTimeoutSeconds, MaxExecTimeoutSecondsLimit);

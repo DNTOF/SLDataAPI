@@ -83,3 +83,8 @@ C → {"type":"input","line":"exit 3"}
 S → {"type":"exit","exit_code":3,"reason":"process_exited","timed_out":false,"truncated":false,"duration_ms":412,...}
 S → Close 1000 "process_exited"
 ```
+
+## 输出编码 / Stream encoding
+
+- WS 与 `exec` 的 stdout/stderr 均按配置 `terminal_encoding` 解码后以 UTF-8 JSON 下发，`input` 帧文本按同一编码写入子进程 stdin。默认 `auto`：Windows 使用系统 OEM 代码页（简中 936/GBK，修复 `cmd`/`powershell` 中文乱码），其他系统为 UTF-8。可填 `oem` / `ansi` / `utf-8` / 代码页数字或名称；非法值回退 UTF-8 并告警；热重载后新会话生效。
+- Output is decoded with `terminal_encoding` (default `auto`: OEM code page on Windows, UTF-8 elsewhere) and always delivered as UTF-8 JSON; `input` text is encoded the same way.

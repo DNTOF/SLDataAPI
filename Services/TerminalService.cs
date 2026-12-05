@@ -53,10 +53,15 @@ public static class TerminalService
             maxSessions: config.TerminalMaxSessions,
             maxOutputBytes: config.TerminalMaxOutputBytes,
             auditLog: config.TerminalAuditLog,
-            defaultConfigDir: dir);
+            defaultConfigDir: dir,
+            encoding: config.TerminalEncoding);
     }
 
-    public static void Init(Config config, string configDir)
+    /// <summary>
+    /// 初始化 / 热重载终端设置。<paramref name="announce"/>=true（启动）时输出一条精简高危告警；
+    /// 热重载只在"终端启用状态"变化时由调用方再次告警。详细限额与审计路径见启动横幅（developer_mode）。
+    /// </summary>
+    public static void Init(Config config, string configDir, bool announce = true)
     {
         _configDir = configDir ?? "";
         var settings = BuildSettings(config, _configDir);
@@ -65,13 +70,17 @@ public static class TerminalService
         if (settings.Enabled)
         {
             TerminalAuditLogger.Configure(settings.AuditLogPath);
-            Log.Warn(
-                "[SLDataAPI] 高危功能已启用：危险区终端（danger_zone_enabled: true 且 danger_terminal_enabled: true）！" +
-                "持有 root API Key 且通过 SLDataAPI 原生 TLS 连接的客户端可访问无沙箱全文件系统、全量审计与无限制远程终端（以服务器进程当前权限运行）。" +
-                $"终端并发上限(exec+WS)={settings.MaxSessions}，单次超时={settings.ExecTimeoutSeconds}s，" +
-                $"空闲超时={settings.IdleTimeoutSeconds}s，最长会话={settings.MaxSessionSeconds}s，" +
-                $"输出上限={settings.MaxOutputBytes}B，审计文件={settings.AuditLogPath}。" +
-                "非必要请保持关闭，妥善保管 root Key 与自签证书私钥！");
+
+            TerminalEncoding.Resolve(settings.EncodingSetting, TerminalPolicy.IsWindowsPlatform(), out _, out bool encodingValid);
+            if (!encodingValid)
+                Log.Warn($"[SLDataAPI] terminal_encoding 值无法识别或当前运行时不支持: \"{settings.EncodingSetting}\"，终端按 UTF-8 处理。");
+
+            if (announce)
+            {
+                Log.Warn(Localization.T(
+                    "[SLDataAPI] 高危功能：危险区终端已启用 —— root Key + 原生 TLS 可无沙箱访问文件系统并远程执行命令；非必要请关闭，并妥善保管 root Key 与证书私钥。",
+                    "[SLDataAPI] High risk: danger-zone terminal is ON -- root key over native TLS can reach the whole filesystem and run commands remotely; keep it off unless needed and protect the root key and certificate private key."));
+            }
         }
         else
         {

@@ -152,7 +152,7 @@ public static class LogUsageService
         string cfgDir;
         lock (Gate)
         {
-            cfg = _config ?? Plugin.Instance?.Config;
+            cfg = Plugin.Instance?.Config ?? _config; // 实时配置优先（热重载后阈值立即生效）
             cfgDir = _configDir;
         }
 

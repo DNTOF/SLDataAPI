@@ -157,7 +157,7 @@ public static class TerminalRunner
         try
         {
             TerminalShellSpec shellSpec = TerminalPolicy.ResolveShell(settings.Shell, TerminalPolicy.IsWindowsPlatform());
-            ProcessStartInfo psi = CreateExecStartInfo(shellSpec, command, workDir);
+            ProcessStartInfo psi = CreateExecStartInfo(shellSpec, command, workDir, ResolveStreamEncoding(settings));
 
             var process = new Process { StartInfo = psi };
             int trackingKey = Interlocked.Increment(ref _nextTrackingKey);
@@ -266,7 +266,14 @@ public static class TerminalRunner
         }
     }
 
-    internal static ProcessStartInfo CreateExecStartInfo(TerminalShellSpec spec, string command, string workingDirectory)
+    /// <summary>
+    /// 按 <c>terminal_encoding</c> 解析终端标准流编码（auto = Windows 系统 OEM 代码页，其它平台 UTF-8；
+    /// 无法识别时回退 UTF-8，告警由 <c>TerminalService</c> 在配置加载时输出）。
+    /// </summary>
+    internal static Encoding ResolveStreamEncoding(TerminalSettings settings) =>
+        TerminalEncoding.Resolve(settings?.EncodingSetting, TerminalPolicy.IsWindowsPlatform(), out _, out _);
+
+    internal static ProcessStartInfo CreateExecStartInfo(TerminalShellSpec spec, string command, string workingDirectory, Encoding? streamEncoding = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -278,6 +285,12 @@ public static class TerminalRunner
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+
+        if (streamEncoding != null)
+        {
+            psi.StandardOutputEncoding = streamEncoding;
+            psi.StandardErrorEncoding = streamEncoding;
+        }
 
 #if NET5_0_OR_GREATER
         if (spec.Kind == TerminalShellKind.Cmd)
@@ -303,9 +316,9 @@ public static class TerminalRunner
         return psi;
     }
 
-    internal static ProcessStartInfo CreateInteractiveStartInfo(TerminalShellSpec spec, string workingDirectory)
+    internal static ProcessStartInfo CreateInteractiveStartInfo(TerminalShellSpec spec, string workingDirectory, Encoding? streamEncoding = null)
     {
-        return new ProcessStartInfo
+        var psi = new ProcessStartInfo
         {
             FileName = spec.FileName,
             Arguments = spec.InteractiveArguments,
@@ -316,6 +329,14 @@ public static class TerminalRunner
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+
+        if (streamEncoding != null)
+        {
+            psi.StandardOutputEncoding = streamEncoding;
+            psi.StandardErrorEncoding = streamEncoding;
+        }
+
+        return psi;
     }
 
     internal static void IncrementSpawnCounter() => Interlocked.Increment(ref _totalProcessesSpawned);
@@ -545,6 +566,7 @@ public sealed class TerminalInteractiveProcess : IDisposable
     private readonly Process _process;
     private readonly TerminalOutputLimiter _limiter;
     private readonly object _stdinLock = new object();
+    private readonly StreamWriter _stdin;
     private readonly Action<string, string, bool> _onOutput;
     private readonly Action<int> _onProcessExited;
     private readonly Action? _onOutputLimitExceeded;
@@ -558,9 +580,12 @@ public sealed class TerminalInteractiveProcess : IDisposable
         TerminalOutputLimiter limiter,
         Action<string, string, bool> onOutput,
         Action<int> onProcessExited,
-        Action? onOutputLimitExceeded)
+        Action? onOutputLimitExceeded,
+        Encoding inputEncoding)
     {
         _process = process;
+        // 输入与输出使用同一编码（中文系统 cmd.exe 读取 OEM 代码页），避免中文命令被当作乱码；无 BOM 前导
+        _stdin = new StreamWriter(process.StandardInput.BaseStream, inputEncoding) { AutoFlush = true };
         ShellExecutable = shellExecutable;
         _limiter = limiter;
         _onOutput = onOutput;
@@ -594,7 +619,8 @@ public sealed class TerminalInteractiveProcess : IDisposable
         }
 
         TerminalShellSpec spec = TerminalPolicy.ResolveShell(settings.Shell, TerminalPolicy.IsWindowsPlatform());
-        ProcessStartInfo psi = TerminalRunner.CreateInteractiveStartInfo(spec, workDir);
+        Encoding streamEncoding = TerminalRunner.ResolveStreamEncoding(settings);
+        ProcessStartInfo psi = TerminalRunner.CreateInteractiveStartInfo(spec, workDir, streamEncoding);
         var process = new Process { StartInfo = psi };
 
         try
@@ -624,7 +650,8 @@ public sealed class TerminalInteractiveProcess : IDisposable
             limiter,
             onOutput,
             onProcessExited,
-            onOutputLimitExceeded);
+            onOutputLimitExceeded,
+            streamEncoding);
         wrapper.StartPumps();
 
         instance = wrapper;
@@ -705,8 +732,8 @@ public sealed class TerminalInteractiveProcess : IDisposable
             {
                 if (_process.HasExited)
                     return false;
-                _process.StandardInput.Write(data);
-                _process.StandardInput.Flush();
+                _stdin.Write(data);
+                _stdin.Flush();
                 return true;
             }
             catch

@@ -70,7 +70,7 @@ public static class WsTerminalService
         if (!ApiKeyService.TryAuthenticate(remoteIp, apiKey, out var principal, out string authErr, out string authCode) ||
             principal == null)
         {
-            Log.Warn($"[SLDataAPI][WsTerminal] 鉴权失败 from {remoteIp}: {authErr}");
+            LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][WsTerminal] 鉴权失败 from {remoteIp}: {authErr}");
             WriteHttpJson(stream, 401, authErr, errorCode: authCode);
             return true;
         }
@@ -89,7 +89,7 @@ public static class WsTerminalService
         if (!gate.Allowed)
         {
             DangerAuditService.RecordGateDenial(gate, principal.Id, remoteIp, TerminalAccess.WsPath, "");
-            Log.Warn($"[SLDataAPI][WsTerminal] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} from {remoteIp}");
+            LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][WsTerminal] 危险区门控拒绝 key={principal.Id} tls={isTls} code={gate.Code} from {remoteIp}");
             WriteHttpJson(stream, gate.Status, gate.Message, new { code = gate.Code }, errorCode: gate.Code);
             return true;
         }
@@ -174,7 +174,7 @@ public static class WsTerminalService
                 EnsureExpirySweeper();
             }
 
-            Log.Info($"[SLDataAPI][WsTerminal] 终端会话已建立 session={sessionId} key={principal.Id} from {remoteIp}（当前 {SessionLimiter.ActiveCount}/{settings.MaxSessions}）");
+            Log.Info($"[SLDataAPI][WsTerminal] 终端会话开启 #{(sessionId.Length > 8 ? sessionId.Substring(0, 8) : sessionId)} key={principal.Id} from {remoteIp}（{SessionLimiter.ActiveCount}/{settings.MaxSessions}）");
 
             try
             {

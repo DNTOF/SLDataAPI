@@ -405,7 +405,7 @@ public static partial class ControlController
         sw.Stop();
 
         // 全链路诊断（不受 debug 开关限制——控制台回显是核心功能，问题要能一眼定位）
-        Log.Info($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output?.Length ?? 0}，console 长度 {consoleOutput?.Length ?? 0}");
+        LogNoiseService.Verbose($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output?.Length ?? 0}，console 长度 {consoleOutput?.Length ?? 0}");
 
         return (200, Json(true, Localization.T("已执行", "Executed"), new { output, console = consoleOutput }));
     }
@@ -2435,7 +2435,7 @@ public static partial class ControlController
                 code: Localization.CodeInvalidArgument)); }
         }
 
-        string transport = Plugin.Instance?.Config.ControlTransport ?? "http";
+        string transport = RuntimeSettings.ControlTransport;
         var (st, data) = MainThreadExecutor.RunOnMainThread(
             () => PluginEndpointRegistry.HandleActionOnMainThread(pluginId, actionPath, body ?? "", actor ?? "", transport),
             out var err,

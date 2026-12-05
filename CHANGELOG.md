@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### 修复与改进（2.6.4 后续）
+
+- **配置热重载真正生效**：`HttpServer` 与 `/ws/control` 会话此前缓存启动时的 `Config` 实例，导致 `labapi reload configs` 后危险区门控仍按旧值判定（而 `/control/*` 已按新值）。现统一通过实时访问器读取当前配置；`Plugin.LoadConfigs()` 覆写后会对比前后配置，日志给出“立即生效”与“需重启”键名（仅键名）。端口/TLS、`control_transport`、语音、回放录制、WebDAV、上报/控制日志存储、审计路径与自动更新开关保持仅重启生效，并写入 README。新增 `ConfigLiveTests`。
+- **终端中文乱码**：Windows 下 `cmd.exe` / `powershell.exe` 以 OEM 代码页（简中 936/GBK）写管道，按 UTF-8 解码会乱码。`exec` 与 WS 交互终端的 stdout/stderr/stdin 现按 `terminal_encoding`（新增，默认 `auto`：Windows=OEM 代码页，其他系统=UTF-8；可填 `oem`/`ansi`/`utf-8`/代码页）编解码；Unity Mono 缺少 I18N 编码表时使用 Win32 `MultiByteToWideChar` 兜底，并正确处理双字节首字节跨块。非 Windows 行为不变。新增 `TerminalEncodingTests`（含真实 cmd/PowerShell 中文文件名回归）。
+- **日志降噪**：每个控制通道连接的 INFO 降为开发者模式；改为按 `log_summary_interval_minutes`（默认 5）汇总一行 + 同一 IP 每小时首次一行；同一 IP + 同一错误码的重复 WARN 在 `log_throttle_seconds`（默认 60）内节流并带“已抑制 N 条”；终端会话开启 INFO 精简；语音心跳等降为开发者模式。审计文件与 `control_log` 仍逐条完整记录。新增 `LogNoiseTests`。
+- **启动横幅重做**：改为 70 列 `=` 矩形框，按显示宽度对齐（CJK=2），逐行单次日志；长值缩进续行换行，不截断、不省略；版本号、指纹等每项只出现一次；危险终端与内测各保留一条简短 WARN。新增 `developer_mode`（默认 `false`）：关闭时仅输出简要状态（如 `TLS: optional (自签证书)`，完整指纹与长路径完全省略），开启时在同一框内追加完整 TLS 指纹、全部路径与限额，并恢复逐连接 INFO。zh-CN / en 结构一致。新增 `StartupBannerTests`。
+
+### English
+
+- **Hot reload really applies**: `HttpServer` and `/ws/control` sessions cached the startup `Config` instance, so danger gates ignored `labapi reload configs`. They now read the live config; `Plugin.LoadConfigs()` is overridden to diff old/new config and log which keys were applied and which need a restart (key names only). Ports/TLS, `control_transport`, voice, replay recording, WebDAV, report/control-log storage, audit paths and auto-update switches remain restart-only (documented in the README).
+- **Terminal mojibake**: on Windows, `cmd.exe`/`powershell.exe` write the OEM code page (e.g. 936/GBK) to pipes. Exec and the interactive WS terminal now use `terminal_encoding` (new, default `auto`: OEM code page on Windows, UTF-8 elsewhere; also `oem`/`ansi`/`utf-8`/code page). A Win32 `MultiByteToWideChar` fallback covers Unity Mono without I18N tables and handles lead bytes split across chunks. Non-Windows is unchanged.
+- **Log noise**: per-connection control-channel INFO is developer-only; a rate-limited summary (`log_summary_interval_minutes`, default 5) and a first-seen-per-IP line replace it; repeated identical WARNs per IP+code are throttled (`log_throttle_seconds`, default 60) with a suppressed count. Audit files and `control_log` still record everything.
+- **Startup banner**: a 70-column `=` frame aligned by display width (CJK = 2), one log call per line, long values wrapped (never truncated), each fact printed once. New `developer_mode` (default `false`): off prints short facts only (e.g. `TLS: optional (self-signed certificate)`, no fingerprint or long paths); on adds the full TLS fingerprint, all paths and limits inside the same frame and restores per-connection INFO.
+
 ## 2.6.4 Profundis
 
 SLDataAPI **2.6.4 Profundis**（相对 2.6.3 Saluton），发布日期待定。

@@ -101,7 +101,7 @@ public static class WsControlService
         // 传输方式互斥（control_transport）：仅 ws 模式下 WS 通道开放，
         // http 模式下握手直接 404（反向同理：ws 模式下 HTTP /control/* 404）。
         // data.code 是给上游平台的机器可读协商信号。
-        if (!string.Equals(config.ControlTransport, "ws", StringComparison.OrdinalIgnoreCase))
+        if (!RuntimeSettings.IsWsTransport)
         {
             WriteHttpJson(stream, 404, Localization.T("控制接口为 HTTP 模式（control_transport: http），WebSocket 未启用",
                     "Control API is in HTTP mode (control_transport: http); WebSocket is disabled"),
@@ -113,7 +113,7 @@ public static class WsControlService
         string? key = ApiKeyService.ExtractKeyFromHeaders(headers);
         if (!ApiKeyService.TryAuthenticate(remoteIp, key, out var principal, out string authErr, out string authCode) || principal == null)
         {
-            Log.Warn($"[SLDataAPI][WsControl] 鉴权失败 from {remoteIp}: {authErr}");
+            LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][WsControl] 鉴权失败 from {remoteIp}: {authErr}");
             WriteHttpJson(stream, 401, authErr, errorCode: authCode);
             return true;
         }
@@ -166,7 +166,7 @@ public static class WsControlService
             //   消除连接数 TOCTOU（L-01）；超限的已握手连接直接关闭
             if (Sessions.Count >= MaxClients)
             {
-                Log.Warn($"[SLDataAPI][WsControl] 连接数瞬时超限（{MaxClients}），已拒绝并发握手 from {remoteIp}");
+                LogNoiseService.Warn(remoteIp, "conn_limit", $"[SLDataAPI][WsControl] 连接数瞬时超限（{MaxClients}），已拒绝并发握手 from {remoteIp}");
                 session.Close();
                 return true;
             }
@@ -175,7 +175,7 @@ public static class WsControlService
             EnsureIdleSweeper();
         }
 
-        Log.Info($"[SLDataAPI][WsControl] 控制通道已建立 from {remoteIp}（当前 {current}/{MaxClients}）");
+        LogNoiseService.ControlChannelOpened(remoteIp, current, MaxClients);
 
         try
         {
@@ -250,7 +250,7 @@ public static class WsControlService
             {
                 if ((DateTime.UtcNow - s.LastActivity).TotalMilliseconds > IdleTimeoutMs)
                 {
-                    Log.Info("[SLDataAPI][WsControl] 连接空闲超时，已断开");
+                    LogNoiseService.Verbose("[SLDataAPI][WsControl] 连接空闲超时，已断开");
                     s.Close();
                 }
             }
@@ -305,7 +305,9 @@ public static class WsControlService
         private readonly string _remoteIp;
         private readonly ApiKeyPrincipal _principal;
         private readonly bool _isTls;
-        private readonly Config _config;
+        private readonly Config _fallbackConfig;
+        // 实时配置：labapi reload configs 后危险区闸门随之生效（会话建立时的实例仅作兜底）
+        private Config _config => Plugin.Instance?.Config ?? _fallbackConfig;
         private readonly object _sendLock = new();
         private int _pendingCalls;
         private volatile bool _closed;
@@ -319,7 +321,7 @@ public static class WsControlService
             _stream = stream;
             _remoteIp = remoteIp;
             _principal = principal;
-            _config = config;
+            _fallbackConfig = config;
         }
 
         public void Close()

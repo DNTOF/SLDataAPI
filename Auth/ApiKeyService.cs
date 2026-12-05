@@ -447,7 +447,7 @@ public static class ApiKeyService
                     catalogVersion = parsed;
                 var migrated = EndpointAcl.MigrateLegacyCatalog(_catalog, catalogVersion);
                 if (migrated.Count > 0)
-                    Log.Info($"[SLDataAPI] apikey.config 旧占位默认值已迁移：{string.Join(", ", migrated)} → true（文件未改写；如需禁用请写 endpoint_catalog_version: {EndpointAcl.CurrentCatalogVersion} 后再设 false，或用 endpoints_override）");
+                    LogNoiseService.Verbose($"[SLDataAPI] apikey.config 旧占位默认值已迁移：{string.Join(", ", migrated)} → true（文件未改写；如需禁用请写 endpoint_catalog_version: {EndpointAcl.CurrentCatalogVersion} 后再设 false，或用 endpoints_override）");
             }
 
             if (TryGetMap(root, "templates", out var tmplMap))
@@ -491,7 +491,7 @@ public static class ApiKeyService
         }
 
         RebuildIndexUnlocked();
-        Log.Info($"[SLDataAPI] apikey.config 已加载：{_keys.Count} 把 Key，路径 {_path}");
+        Log.Info($"[SLDataAPI] apikey.config 已加载：{_keys.Count} 把 Key" + (LogNoiseService.DeveloperMode ? $"，路径 {_path}" : ""));
     }
 
     private static List<RootKeyRecordInfo> BuildRootSnapshotsUnlocked() =>

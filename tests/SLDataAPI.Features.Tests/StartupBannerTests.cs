@@ -1,0 +1,328 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using SLDataAPI.Services;
+using Xunit;
+
+namespace SLDataAPI.Features.Tests;
+
+public class StartupBannerTests : IDisposable
+{
+    private const string Fingerprint =
+        "BB:41:AD:C4:83:63:B7:9C:D5:7B:1A:07:D8:95:1C:24:7C:DF:4C:27:0F:CD:24:F4:23:0B:AD:71:04:58:82:C0";
+
+    private const string LongDir =
+        @"C:\Users\AllowCache\AppData\Roaming\SCP Secret Laboratory\LabAPI\configs\7779\SLDataAPI";
+
+    public StartupBannerTests() => Localization.SetLanguage("zh-CN");
+
+    public void Dispose() => Localization.SetLanguage("zh-CN");
+
+    private static BannerFacts Facts(bool dev) => new BannerFacts
+    {
+        VersionText = "2.6.4 Profundis (LabAPI)",
+        DeveloperMode = dev,
+        Language = "zh-CN",
+        ControlEnabled = true,
+        ControlTransport = "ws",
+        HttpPort = 18081,
+        HttpBound = true,
+        TlsMode = "optional",
+        TlsHasCertificate = true,
+        TlsFingerprint = Fingerprint,
+        VoiceEnabled = true,
+        VoicePort = 18082,
+        RecordEnabled = true,
+        RecordMaxRounds = 10,
+        ReplayEnabled = true,
+        ReplayMaxRounds = 5,
+        ReplayMaxFrameBytes = 33554432,
+        DangerEnabled = true,
+        DangerFiles = true,
+        DangerTerminal = true,
+        DangerRecordings = true,
+        DangerPlugins = true,
+        DangerReplays = true,
+        BetaAdaptedActions = true,
+        BetaFileRootWs = true,
+        FileRootConfigured = false,
+        WebdavEnabled = false,
+        ConfigDir = LongDir,
+        VoiceRecordDir = LongDir + @"\..\..\..\..\..\SLDataAPI\VoiceRecords",
+        ReplayDir = LongDir + @"\..\Replays",
+        ControlLogPath = LongDir + @"\control_log.json",
+        DangerAuditPath = LongDir + @"\danger-audit.log",
+        TerminalAuditPath = LongDir + @"\terminal-audit.log",
+        TerminalShell = "",
+        TerminalEncoding = "auto",
+        TerminalMaxSessions = 2,
+        TerminalExecTimeoutSeconds = 30,
+        TerminalIdleTimeoutSeconds = 300,
+        TerminalMaxSessionSeconds = 1800,
+        TerminalMaxOutputBytes = 1048576,
+        DangerMaxWholeFileBytes = 8388608,
+        DangerMaxChunkBytes = 4194304,
+        DangerMaxBodyBytes = 16777216,
+        DangerPluginMaxBytes = 16777216,
+        DangerRecordingChunkBytes = 4194304,
+        LogSummaryIntervalMinutes = 5,
+        LogThrottleSeconds = 60,
+    };
+
+    // ────────────── 显示宽度 ──────────────
+
+    [Theory]
+    [InlineData("", 0)]
+    [InlineData("abc", 3)]
+    [InlineData("中文", 4)]
+    [InlineData("端口 18081", 10)]
+    [InlineData("（）", 4)]
+    [InlineData("ＡＢ", 4)]
+    [InlineData("a中b", 4)]
+    public void DisplayWidth_CountsCjkAsTwoColumns(string s, int expected)
+    {
+        Assert.Equal(expected, StartupBanner.DisplayWidth(s));
+    }
+
+    [Fact]
+    public void PadRight_PadsByDisplayWidth()
+    {
+        string p = StartupBanner.PadRight("中文", 10);
+        Assert.Equal(10, StartupBanner.DisplayWidth(p));
+        Assert.Equal("中文      ", p);
+    }
+
+    // ────────────── 换行：不截断、不加省略号 ──────────────
+
+    [Fact]
+    public void Wrap_ShortText_IsSingleLine()
+    {
+        Assert.Equal(new[] { "hello" }, StartupBanner.Wrap("hello", 20));
+    }
+
+    [Fact]
+    public void Wrap_LongFingerprint_IsHardWrapped_WithoutLosingAnyCharacter()
+    {
+        List<string> lines = StartupBanner.Wrap(Fingerprint, StartupBanner.ValueWidth);
+        Assert.True(lines.Count > 1);
+        Assert.All(lines, l => Assert.True(StartupBanner.DisplayWidth(l) <= StartupBanner.ValueWidth));
+        Assert.Equal(Fingerprint, string.Concat(lines));
+        Assert.DoesNotContain(lines, l => l.Contains("…") || l.Contains("..."));
+    }
+
+    [Fact]
+    public void Wrap_LongPath_PrefersSeparatorBreaks_AndKeepsAllText()
+    {
+        List<string> lines = StartupBanner.Wrap(LongDir, 30);
+        Assert.All(lines, l => Assert.True(StartupBanner.DisplayWidth(l) <= 30, l));
+        // 空格处断行会丢掉行尾空格，因此只比较去空白后的内容
+        Assert.Equal(LongDir.Replace(" ", ""), string.Concat(lines).Replace(" ", ""));
+    }
+
+    [Fact]
+    public void Wrap_CjkText_RespectsWidth()
+    {
+        string text = string.Concat(Enumerable.Repeat("中文长文本", 20));
+        List<string> lines = StartupBanner.Wrap(text, 30);
+        Assert.All(lines, l => Assert.True(StartupBanner.DisplayWidth(l) <= 30));
+        Assert.Equal(text, string.Concat(lines));
+    }
+
+    // ────────────── 矩形框 ──────────────
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Render_EveryLine_HasSameDisplayWidth_AndIsFramed(bool dev)
+    {
+        List<string> lines = StartupBannerContent.Render(Facts(dev));
+        Assert.True(lines.Count >= 8);
+        Assert.All(lines, l => Assert.Equal(StartupBanner.TotalWidth, StartupBanner.DisplayWidth(l)));
+
+        string border = new string('=', StartupBanner.TotalWidth);
+        Assert.Equal(border, lines[0]);
+        Assert.Equal(border, lines[^1]);
+        foreach (string l in lines.Where(x => x != border))
+        {
+            Assert.StartsWith("= ", l);
+            Assert.EndsWith(" =", l);
+        }
+    }
+
+    [Fact]
+    public void Render_Title_ShowsVersionOnce()
+    {
+        string all = string.Join("\n", StartupBannerContent.Render(Facts(false)));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(all, "2\\.6\\.4"));
+        Assert.Contains("SLDataAPI 2.6.4 Profundis", all);
+    }
+
+    [Fact]
+    public void Render_DefaultMode_OmitsFingerprintAndPaths_EntirelyWithoutEllipsis()
+    {
+        List<string> lines = StartupBannerContent.Render(Facts(false));
+        string all = string.Join("\n", lines);
+        string compact = all.Replace("\n", "").Replace(" ", "").Replace("=", "");
+
+        Assert.DoesNotContain("BB:41", all);
+        Assert.DoesNotContain("SHA-256", all);
+        Assert.DoesNotContain("C:\\", all);
+        Assert.DoesNotContain("Users", all);
+        Assert.DoesNotContain("terminal-audit", all);
+        Assert.DoesNotContain("…", all);
+        Assert.DoesNotContain("...", all);
+        Assert.DoesNotContain("developer_mode", compact);
+
+        Assert.Contains("TLS", all);
+        Assert.Contains("optional (自签证书)", all);
+        Assert.Contains("18081", all);
+        Assert.Contains("18082", all);
+        Assert.Contains("ws 模式", all);
+        Assert.Contains("files 开", all);
+        Assert.Contains("terminal 开", all);
+        Assert.Contains("replays 开", all);
+        Assert.Contains("round_replay", all);
+    }
+
+    [Fact]
+    public void Render_DeveloperMode_ShowsFullFingerprint_AndAllPaths_WrappedNotCut()
+    {
+        List<string> lines = StartupBannerContent.Render(Facts(true));
+        string all = string.Join("\n", lines);
+
+        Assert.Contains("[developer_mode]", all);
+
+        // 取出"SHA-256"行及其续行，拼回后必须等于完整指纹
+        Assert.Equal(Fingerprint, ReadValue(lines, "SHA-256"));
+        Assert.Equal(LongDir.Replace(" ", ""), ReadValue(lines, "配置目录").Replace(" ", ""));
+        Assert.Contains(@"terminal-audit.log", string.Concat(lines.Select(Inner)));
+        Assert.Contains("danger-audit.log", string.Concat(lines.Select(Inner)));
+        Assert.Contains("并发 2", all);
+        Assert.Contains("8388608B", all);
+        Assert.DoesNotContain("…", all);
+    }
+
+    [Fact]
+    public void Render_FingerprintAppearsExactlyOnce_InDeveloperMode()
+    {
+        List<string> lines = StartupBannerContent.Render(Facts(true));
+        string joined = string.Concat(lines.Select(Inner)).Replace(" ", "");
+        Assert.Equal(1, CountOccurrences(joined, Fingerprint.Replace(" ", "")));
+    }
+
+    [Fact]
+    public void Render_DangerOff_ShowsSingleOffLine()
+    {
+        BannerFacts f = Facts(false);
+        f.DangerEnabled = false;
+        string all = string.Join("\n", StartupBannerContent.Render(f));
+        Assert.Contains("危险区", all);
+        Assert.DoesNotContain("files 开", all);
+        Assert.DoesNotContain("recordings", all);
+    }
+
+    [Fact]
+    public void Render_BetaNone_AndDisabledPieces()
+    {
+        BannerFacts f = Facts(false);
+        f.BetaAdaptedActions = false;
+        f.BetaFileRootWs = false;
+        f.ReplayEnabled = false;
+        f.VoiceEnabled = false;
+        f.RecordEnabled = false;
+        f.TlsMode = "off";
+        f.TlsHasCertificate = false;
+        string all = string.Join("\n", StartupBannerContent.Render(f));
+        Assert.Contains("内测", all);
+        Assert.Contains("无", all);
+        Assert.Contains("TLS", all);
+        Assert.DoesNotContain("自签", all);
+        Assert.DoesNotContain("18082", all);
+    }
+
+    [Fact]
+    public void Render_FileRootEmpty_IsExplained_WhenBetaFileRootWsOn()
+    {
+        string all = string.Join("\n", StartupBannerContent.Render(Facts(false)));
+        Assert.Contains("file_root_ws(file_root 为空)", all);
+    }
+
+    [Fact]
+    public void Render_English_HasSameStructure_AndStillAligned()
+    {
+        List<string> zh = StartupBannerContent.Render(Facts(false));
+        Localization.SetLanguage("en");
+        List<string> en = StartupBannerContent.Render(Facts(false));
+        Localization.SetLanguage("zh-CN");
+
+        Assert.Equal(zh.Count, en.Count);
+        Assert.All(en, l => Assert.Equal(StartupBanner.TotalWidth, StartupBanner.DisplayWidth(l)));
+        string all = string.Join("\n", en);
+        Assert.Contains("self-signed certificate", all);
+        Assert.DoesNotContain("自签", all);
+        Assert.DoesNotContain("端口", all);
+    }
+
+    [Fact]
+    public void Render_HttpNotBound_ReportsIt_AndWeakTokenNote()
+    {
+        BannerFacts f = Facts(false);
+        f.HttpBound = false;
+        Assert.Contains("HTTP 未绑定", string.Join("\n", StartupBannerContent.Render(f)));
+
+        f.HttpBound = true;
+        f.DataPlaneOk = false;
+        Assert.Contains("数据口已关闭", string.Join("\n", StartupBannerContent.Render(f)));
+    }
+
+    // ────────────── 工具 ──────────────
+
+    private static string Inner(string line) => line.Length >= 4 ? line.Substring(2, line.Length - 4).TrimEnd() : line;
+
+    private static int CountOccurrences(string haystack, string needle)
+    {
+        int c = 0, i = 0;
+        while ((i = haystack.IndexOf(needle, i, StringComparison.Ordinal)) >= 0) { c++; i += needle.Length; }
+        return c;
+    }
+
+    /// <summary>读取以 label 开头的行及其后续缩进行的值部分并拼接。</summary>
+    private static string ReadValue(List<string> lines, string label)
+    {
+        var sb = new StringBuilder();
+        bool inRow = false;
+        foreach (string raw in lines)
+        {
+            if (raw.StartsWith("==")) { if (inRow) break; continue; }
+            string inner = Inner(raw);
+            string head = StartupBanner.PadRight(label, StartupBanner.LabelWidth);
+            if (!inRow)
+            {
+                if (inner.StartsWith(head, StringComparison.Ordinal))
+                {
+                    inRow = true;
+                    sb.Append(inner.Substring(head.Length));
+                }
+                continue;
+            }
+
+            // 续行：标签列全是空格
+            if (inner.StartsWith(new string(' ', StartupBanner.LabelWidth), StringComparison.Ordinal) &&
+                inner.Trim().Length > 0)
+            {
+                sb.Append(inner.Substring(StartupBanner.LabelWidth));
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return sb.ToString();
+    }
+}

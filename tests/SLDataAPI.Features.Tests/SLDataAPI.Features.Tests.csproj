@@ -54,5 +54,9 @@
     <Compile Include="..\..\Services\UpdateCheckLogic.cs" Link="UpdateCheckLogic.cs" />
     <Compile Include="..\..\Services\StrongNameVerifier.cs" Link="StrongNameVerifier.cs" />
     <Compile Include="..\..\Services\PluginInspector.cs" Link="PluginInspector.cs" />
+    <Compile Include="..\..\Services\TerminalEncoding.cs" Link="TerminalEncoding.cs" />
+    <Compile Include="..\..\Services\ConfigLive.cs" Link="ConfigLive.cs" />
+    <Compile Include="..\..\Services\LogNoise.cs" Link="LogNoise.cs" />
+    <Compile Include="..\..\Services\StartupBanner.cs" Link="StartupBanner.cs" />
   </ItemGroup>
 </Project>

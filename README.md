@@ -143,6 +143,7 @@ curl -H "Authorization: Bearer <verify_token>" http://<host>:8081/get_sl_data
 
 ```yaml
 debug: false
+developer_mode: false               # 开发者模式：启动横幅输出完整细节（TLS 指纹/全部路径/限额）并恢复逐连接 INFO；默认关，仅输出紧凑横幅
 language: "zh-CN"                   # zh-CN（默认）| en：接口文本语言；zh-CN 下既有输出逐字不变
 verify_token: "your_secret_token"   # 必须改成强随机值；默认/弱口令会 fail-closed 关闭数据口
 http_port: 8081
@@ -182,6 +183,7 @@ danger_recordings_enabled: false    # 危险区录音只读/流式子开关（�
 danger_plugins_enabled: false       # 危险区插件管理子开关（默认关；需 danger_zone_enabled=true）
 danger_replays_enabled: false       # 危险区回放子开关（默认关；需 danger_zone_enabled=true）
 terminal_shell: ""                  # 空 = OS 默认（Windows: cmd.exe；Linux: /bin/bash 或 /bin/sh）
+terminal_encoding: auto             # 终端输出/输入编码：auto（Windows=OEM 代码页，如简中 936/GBK；其他系统=UTF-8）| oem | ansi | utf-8 | 代码页号/名称
 terminal_working_directory: ""      # 空 = 服务器当前工作目录
 terminal_exec_timeout_seconds: 30   # 单次 exec 超时上限（秒）
 terminal_idle_timeout_seconds: 300  # WS 交互终端无输入空闲超时（秒）
@@ -198,6 +200,9 @@ danger_recording_chunk_bytes: 4194304 # 危险区录音 read_chunk 单块上限�
 danger_plugin_max_bytes: 16777216   # 危险区插件上传单个 DLL 总大小上限（16 MiB，钳制 64 KiB..64 MiB；超限 413 plugin_too_large）
 danger_upload_part_max_age_hours: 24 # 遗弃 .sldpart 与过期插件暂存 .dll 最大保留小时数（默认 24，≤0 取 24，钳制 1..8760；按最后写入时间）
 
+log_summary_interval_minutes: 5        # 控制通道建立汇总行的最小间隔（分钟；≤0 取 5）
+log_throttle_seconds: 60            # 同一 IP + 同一错误码的重复 WARN 节流窗口（秒；0 = 不节流）
+
 log_warn_total_bytes: 1073741824    # 单分类日志总字节告警阈值（默认 1 GiB，严格大于触发 logs_too_large）
 log_warn_file_bytes: 104857600      # 单分类单个日志文件字节告警阈值（默认 100 MiB，严格大于触发 logs_file_too_large）
 log_warn_file_count: 1000           # 单分类日志文件数告警阈值（默认 1000，严格大于触发 logs_too_many_files）
@@ -207,6 +212,13 @@ log_warn_file_count: 1000           # 单分类日志文件数告警阈值（默
 
 完整字段、YAML 常见坑、token 写法见 Wiki [Configuration](https://github.com/DNTOF/SLDataAPI/wiki/Configuration)。
 
+### 配置热重载、日志降噪与启动横幅 / Hot reload, log noise & startup banner
+
+- **热重载**：修改 `config.yml` 后执行 `labapi reload configs`，下列设置**立即生效**（HTTP、`/ws/control`、终端、危险区门控都按“当前”配置判定，不再停留在启动时的旧值）：`danger_*` 总/子开关与各上限、`terminal_*`（含 `terminal_encoding`）、`beta_adapted_plugin_actions`、`language`、`developer_mode`、日志降噪参数等。日志会列出“立即生效 N 项”与“需要重启 N 项”的键名（只列键名，不输出值）。
+- **仅重启生效**（热重载后仍按启动值运行，并以 WARN 提示）：监听端口与 TLS（`http_port`、`tls_mode`）、`control_transport`、`push_interval_seconds`、语音服务与录音（`voice_*`）、回放录制（`beta_round_replay`、`beta_replay_*`）、WebDAV（`webdav_*`）、上报与控制日志存储（`report_*`、`control_log_*`）、`danger_audit_log` / `danger_audit_max_records`、`log_directory`、自动更新开关（`auto_update_*`）。
+- **日志降噪**：每条控制通道连接不再各打一行 INFO（审计与 `control_log` 仍逐条完整记录）；改为每 `log_summary_interval_minutes` 分钟一条汇总，外加“同一 IP 每小时首次出现”一行；同一 IP + 同一错误码的重复鉴权/门控 WARN 在 `log_throttle_seconds` 内只输出一次，下一条带“已抑制 N 条相同告警”。开启 `developer_mode` 恢复逐连接 INFO。
+- **启动横幅**：启动完成后输出一个 70 列的 `=` 矩形框，按显示宽度（中日韩字符计 2 列）对齐，每行一次日志调用；长值自动换到缩进续行，绝不截断或省略号；每个事实只出现一次。默认只含简要状态（如 `TLS: optional (自签证书)`）；`developer_mode: true` 在同一框内追加完整 TLS 指纹、全部路径与限额。
+- English: `labapi reload configs` applies danger gates, terminal settings, language, `developer_mode` and log-noise knobs immediately; ports/TLS, transport, voice, replay, WebDAV, report/control-log storage, audit paths and auto-update switches stay restart-only and are listed in a WARN (key names only). Per-connection control-channel INFO is replaced by a rate-limited summary plus a first-seen-per-IP line, and repeated identical WARNs per IP+code are throttled with a suppressed count (`developer_mode: true` restores per-connection INFO). The startup banner is a fixed 70-column `=` frame aligned by display width (CJK = 2 columns); long values wrap onto indented continuation lines and are never truncated; the default shows short facts only, `developer_mode: true` adds the full TLS fingerprint, all paths and limits inside the same frame.
 ### 多语言与稳定 code / Language & stable codes
 
 - `language`：`"zh-CN"`（默认）或 `"en"`。非法值回退 `zh-CN` 并在启动日志告警。仅影响插件生成的 HTTP / WebSocket 文本；玩家昵称、控制台回显、封禁 / 踢出 / 解封原因等外部内容原样透传。
@@ -430,6 +442,10 @@ Content-Type: application/json
 | `beta_replay_max_rounds` | `5` | [内测] 回放保留局数（`≤0` 取 5，钳制 `1..50`）/ Max finalized replays retained (`<=0` -> 5, clamped `1..50`) |
 | `beta_replay_max_frame_bytes` | `33554432` | [内测] 单局未压缩 `frames.jsonl` 上限（32 MiB；`≤0` 取 32 MiB，钳制 `1 MiB..512 MiB`）/ Max uncompressed `frames.jsonl` bytes per round |
 | `terminal_shell` | `""` | Shell 可执行程序；空 = OS 默认 / Shell binary (empty = OS default) |
+| `terminal_encoding` | `"auto"` | 终端 stdout/stderr/stdin 编码。`auto`：Windows 取系统 OEM 代码页（简中 `936`/GBK，避免 `cmd`/`powershell` 中文乱码），非 Windows 为 UTF-8；可填 `oem` / `ansi` / `utf-8` / 代码页数字或名称；非法值回退 UTF-8 并告警。**热重载生效**（新会话）/ Terminal stream encoding: `auto` = OEM code page on Windows (e.g. 936/GBK), UTF-8 elsewhere; hot-reloadable for new sessions |
+| `developer_mode` | `false` | 开发者模式：启动横幅追加完整 TLS SHA-256 指纹、全部路径与限额，并恢复逐连接 INFO；默认关（仅紧凑横幅）。启动时读取，`labapi reload configs` 后新产生的日志立即遵循 / Developer mode: full banner details and per-connection INFO |
+| `log_summary_interval_minutes` | `5` | 控制通道建立汇总日志间隔（分钟，≤0 取 5）/ Control-channel summary interval |
+| `log_throttle_seconds` | `60` | 重复 WARN 节流窗口（秒，`0` 关闭节流）/ Repeated-WARN throttle window |
 | `terminal_working_directory` | `""` | 子进程工作目录；空 = 服务器当前目录 / Working directory |
 | `terminal_exec_timeout_seconds` | `30` | 单次 `exec` 超时上限（秒）/ Max timeout in seconds per `exec` call |
 | `terminal_idle_timeout_seconds` | `300` | WS 会话无输入空闲断开秒数 / WS session idle timeout |

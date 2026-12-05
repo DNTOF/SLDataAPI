@@ -20,7 +20,9 @@ namespace SLDataAPI.Services;
 public class HttpServer
 {
     private readonly int _port;
-    private readonly Config _config;
+    // 实时配置：labapi reload configs 会替换 Plugin.Config 实例，所有闸门判定都经此读取当前配置（启动时的实例仅作兜底）
+    private readonly ConfigAccessor _cfg;
+    private Config _config => _cfg.Current;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptTask;
@@ -41,7 +43,7 @@ public class HttpServer
     public HttpServer(int port, Config config)
     {
         _port = port;
-        _config = config;
+        _cfg = new ConfigAccessor(() => Plugin.Instance?.Config, config);
     }
 
     public void Start()
@@ -270,7 +272,7 @@ public class HttpServer
                                 SendJson(stream, 404, Err(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
                                 return;
                             }
-                            if (string.Equals(_config.ControlTransport, "ws", StringComparison.OrdinalIgnoreCase))
+                            if (RuntimeSettings.IsWsTransport)
                             {
                                 SendJson(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
                                 {
@@ -284,7 +286,7 @@ public class HttpServer
                             string? preKey = SLDataAPI.Auth.ApiKeyService.ExtractKeyFromHeaders(headers);
                             if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, preKey, out var prePrincipal, out string preErr, out string preCode) || prePrincipal == null)
                             {
-                                Log.Warn($"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {preErr}");
+                                LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {preErr}");
                                 SendJson(stream, 401, Err(preErr, preCode));
                                 return;
                             }
@@ -307,7 +309,7 @@ public class HttpServer
                             if (!preGate.Allowed)
                             {
                                 DangerAuditService.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
-                                Log.Warn($"[SLDataAPI][Control] 危险区门控拒绝 key={prePrincipal.Id} template={prePrincipal.Template} tls={isTls} code={preGate.Code} path={path}");
+                                LogNoiseService.Warn(remoteIp, "gate:" + preGate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={prePrincipal.Id} template={prePrincipal.Template} tls={isTls} code={preGate.Code} path={path}");
                                 SendJson(stream, preGate.Status, Err(preGate.Message, preGate.Code, new { code = preGate.Code }));
                                 return;
                             }
@@ -519,7 +521,7 @@ public class HttpServer
                 // 只留 WS 一条通路（http 模式下本检查不触发，HTTP 正常）。
                 // data.code = transport_mismatch 是给上游平台的机器可读协商信号：
                 // 收到后应改走 /ws/control 的 call 通道重试。
-                if (string.Equals(_config.ControlTransport, "ws", StringComparison.OrdinalIgnoreCase))
+                if (RuntimeSettings.IsWsTransport)
                 {
                     SendJson(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
                     {
@@ -535,7 +537,7 @@ public class HttpServer
                 string? apiKey = SLDataAPI.Auth.ApiKeyService.ExtractKeyFromHeaders(headers);
                 if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, apiKey, out var principal, out string authErr, out string authCode))
                 {
-                    Log.Warn($"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
+                    LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
                     SendJson(stream, 401, Err(authErr, authCode));
                     return;
                 }
@@ -566,7 +568,7 @@ public class HttpServer
                     if (!gate.Allowed)
                     {
                         DangerAuditService.RecordGateDenial(gate, principal?.Id, remoteIp, path, body);
-                        Log.Warn($"[SLDataAPI][Control] 危险区门控拒绝 key={principal?.Id} template={principal?.Template} tls={isTls} code={gate.Code} path={path}");
+                        LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={principal?.Id} template={principal?.Template} tls={isTls} code={gate.Code} path={path}");
                         SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }));
                         return;
                     }
@@ -576,7 +578,7 @@ public class HttpServer
                     bool wantWrite = SLDataAPI.Auth.EndpointAcl.IsWriteOperation(path, body);
                     if (principal == null || !principal.Allows(path, wantWrite))
                     {
-                        Log.Warn($"[SLDataAPI][Control] 端点未授权 key={principal?.Id} path={path} write={wantWrite}");
+                        LogNoiseService.Warn(remoteIp, "acl", $"[SLDataAPI][Control] 端点未授权 key={principal?.Id} path={path} write={wantWrite}");
                         SendJson(stream, 403, Err(Localization.Forbidden, Localization.CodeForbidden));
                         return;
                     }
@@ -620,7 +622,7 @@ public class HttpServer
 
         if (!ControlAuth.TryAuthenticate(remoteIp, reqToken, _config.VerifyToken ?? "", out string err, highPrivilege: false))
         {
-            Log.Warn($"[SLDataAPI] {logTag} 鉴权失败 from {remoteIp}: {err} {ControlAuth.DescribeMismatch(reqToken, _config.VerifyToken)}");
+            LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI] {logTag} 鉴权失败 from {remoteIp}: {err} {ControlAuth.DescribeMismatch(reqToken, _config.VerifyToken)}");
             SendJson(stream, 403, Err(err, Localization.ErrorCodeFor(403, err)));
             return false;
         }
@@ -664,7 +666,7 @@ public class HttpServer
             if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, apiKey, out var principal, out string authErr, out string authCode) ||
                 principal == null)
             {
-                Log.Warn($"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
+                LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
                 SendJson(stream, 401, Err(authErr, authCode), omitBody: isHead);
                 return true;
             }
@@ -683,7 +685,7 @@ public class HttpServer
             if (!gate.Allowed)
             {
                 DangerAuditService.RecordGateDenial(gate, principal.Id, remoteIp, RecordingStreamPath, "");
-                Log.Warn($"[SLDataAPI][Control] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} path={RecordingStreamPath}");
+                LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} path={RecordingStreamPath}");
                 SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }), omitBody: isHead);
                 return true;
             }
@@ -1090,7 +1092,7 @@ public class HttpServer
             if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, apiKey, out var principal, out string authErr, out string authCode) ||
                 principal == null)
             {
-                Log.Warn($"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
+                LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
                 SendJson(stream, 401, Err(authErr, authCode), omitBody: isHead);
                 return true;
             }
@@ -1109,7 +1111,7 @@ public class HttpServer
             if (!gate.Allowed)
             {
                 DangerAuditService.RecordGateDenial(gate, principal.Id, remoteIp, ReplayStreamPath, "");
-                Log.Warn($"[SLDataAPI][Control] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} path={ReplayStreamPath}");
+                LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} path={ReplayStreamPath}");
                 SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }), omitBody: isHead);
                 return true;
             }

@@ -94,6 +94,8 @@ public static class ServerLogService
             }
             foreach (string f in found)
             {
+                if (AuditFileGuard.IsProtected(f))
+                    continue;
                 try
                 {
                     var info = new FileInfo(f);
@@ -142,15 +144,20 @@ public static class ServerLogService
             {
                 string? resolved = ResolveRelativeLogPath(path);
                 if (resolved == null)
+                {
+                    AuditFileGuard.EnsureAllowedForNonRoot(path);
                     throw new ArgumentException(Localization.T("日志路径不在服务器日志目录内，拒绝读取",
                     "Log path is outside the server log directory; read refused"));
+                }
                 path = resolved;
             }
 
-            // 安全校验：规范化后必须位于候选日志目录内 + 扩展名白名单（.log/.txt）
+            // 安全校验：规范化后先过审计文件守卫，再校验位于候选日志目录内 + 扩展名白名单（.log/.txt）
             string full;
             try { full = Path.GetFullPath(path); }
             catch { throw new ArgumentException(Localization.T("日志路径非法", "Invalid log path")); }
+
+            AuditFileGuard.EnsureAllowedForNonRoot(full);
 
             string ext = Path.GetExtension(full);
             if (!string.Equals(ext, ".log", StringComparison.OrdinalIgnoreCase) &&
@@ -292,6 +299,8 @@ public static class ServerLogService
 
             foreach (string f in files)
             {
+                if (AuditFileGuard.IsProtected(f))
+                    continue;
                 try
                 {
                     DateTime t = File.GetLastWriteTimeUtc(f);

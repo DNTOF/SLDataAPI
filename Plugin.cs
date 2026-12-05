@@ -122,6 +122,25 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         string tlsBanner = TlsCertificateService.Init(Config.TlsMode, reportConfigDir);
         Log.Info("[SLDataAPI] " + tlsBanner);
 
+        // 审计日志服务与受保护审计文件守卫：必须在 HTTP 服务接受请求前初始化，避免启动竞态
+        // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
+        ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
+
+        // 危险区终端运行时服务（默认关闭，仅限 root Key + 原生 TLS）
+        TerminalService.Init(Config, reportConfigDir);
+
+        // 危险区独立审计日志（JSON Lines，默认 <configDir>/danger-audit.log）
+        DangerAuditService.Init(Config, reportConfigDir);
+
+        // 注册全部审计文件路径至文件守卫（尊重自定义 terminal_audit_log / danger_audit_log 路径）
+        AuditFileGuard.ClearRegisteredPaths();
+        AuditFileGuard.RegisterProtectedPaths(new[]
+        {
+            ControlLogService.FilePath,
+            TerminalService.CurrentSettings.AuditLogPath,
+            DangerAuditService.FilePath,
+        });
+
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
         if (dataPlaneOk || Config.ControlEnabled)
         {
@@ -161,13 +180,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // API Key（v2.6.0 推出，代号 PEAK）：控制面 / 语音 / 控制 WS 鉴权；与 verify_token 双轨
         ApiKeyService.Init(reportConfigDir);
 
-        // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
-        ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
-
-        // 危险区终端运行时服务（默认关闭，仅限 root Key + 原生 TLS）
-        TerminalService.Init(Config, reportConfigDir);
-
-        // 日志空间使用周期监控（每 60s 扫描四分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
+        // 日志空间使用周期监控（每 60s 扫描五分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
         LogUsageService.Init(Config, reportConfigDir);
 
         // 插件启用时立即采集一次真实数据，并启动定时循环
@@ -210,6 +223,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         LogUsageService.Stop();
         Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
+        DangerAuditService.Shutdown();
+        AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();
         UpdateChecker.Stop();
         CommandOutputCapture.Shutdown();

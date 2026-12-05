@@ -289,6 +289,7 @@ public static class ReportService
         Timing.CallDelayed(4f, () => btn.SendButtonUpdate(ButtonIdleText, ButtonHoldSeconds, true, h => h == hub));
     }
 
+    // 审计文件保护核查：本服务仅读写固定路径 <configDir>/reports.json，不接受调用方传入任意文件路径，非 root 无法借此读取受保护审计文件。
     // ────────────────────────── 平台端点支持 ──────────────────────────
 
     /// <summary>读取全部未处理（pending）举报记录。端点 /control/reports action=list。</summary>

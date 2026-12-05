@@ -19,13 +19,14 @@ public class LogUsagePolicyTests : IDisposable
     public void Dispose() => Localization.SetLanguage("zh-CN");
 
     [Fact]
-    public void Evaluate_AlwaysReturnsAllFourCategories_AndExactBoundaryIsNotOver()
+    public void Evaluate_AlwaysReturnsAllFiveCategoriesInOrder_AndExactBoundaryIsNotOver()
     {
         var limits = new LogUsageLimits(totalBytes: 1000, fileBytes: 500, fileCount: 10);
         var measurements = new Dictionary<string, LogCategoryMeasurement>
         {
             [LogUsagePolicy.CategoryControlAudit] = new LogCategoryMeasurement(LogUsagePolicy.CategoryControlAudit, 10, 1000, 500),
             [LogUsagePolicy.CategoryTerminalAudit] = new LogCategoryMeasurement(LogUsagePolicy.CategoryTerminalAudit, 1, 100, 100),
+            [LogUsagePolicy.CategoryDangerAudit] = new LogCategoryMeasurement(LogUsagePolicy.CategoryDangerAudit, 1, 500, 500),
         };
 
         var report = LogUsagePolicy.Evaluate(measurements, limits);
@@ -33,9 +34,9 @@ public class LogUsagePolicyTests : IDisposable
         Assert.Equal("logs_size_warning", report.Code);
         Assert.Equal("warning", report.Level);
         Assert.False(report.Warning);
-        Assert.Equal(4, report.Items.Count);
+        Assert.Equal(5, report.Items.Count);
         Assert.Equal(
-            new[] { "control_audit", "terminal_audit", "sldataapi", "server" },
+            new[] { "control_audit", "terminal_audit", "danger_audit", "sldataapi", "server" },
             report.Items.Select(i => i.Category).ToArray());
 
         foreach (var item in report.Items)
@@ -58,6 +59,7 @@ public class LogUsagePolicyTests : IDisposable
         {
             [LogUsagePolicy.CategoryControlAudit] = new LogCategoryMeasurement(LogUsagePolicy.CategoryControlAudit, 1, 1001, 500),
             [LogUsagePolicy.CategoryTerminalAudit] = new LogCategoryMeasurement(LogUsagePolicy.CategoryTerminalAudit, 11, 500, 100),
+            [LogUsagePolicy.CategoryDangerAudit] = new LogCategoryMeasurement(LogUsagePolicy.CategoryDangerAudit, 1, 1200, 600),
             [LogUsagePolicy.CategorySlDataApi] = new LogCategoryMeasurement(LogUsagePolicy.CategorySlDataApi, 1, 501, 501),
             [LogUsagePolicy.CategoryServer] = new LogCategoryMeasurement(LogUsagePolicy.CategoryServer, 12, 2000, 800),
         };
@@ -79,14 +81,21 @@ public class LogUsagePolicyTests : IDisposable
         Assert.Equal(new[] { "logs_too_many_files" }, t.Codes);
         Assert.Equal("logs_too_many_files", t.Code);
 
+        // danger_audit: totalBytes > 1000 且 largestFileBytes > 500
+        var d = zhReport.Items[2];
+        Assert.Equal("danger_audit", d.Category);
+        Assert.Equal(new[] { "too_large", "file_too_large" }, d.Reasons);
+        Assert.Equal(new[] { "logs_too_large", "logs_file_too_large" }, d.Codes);
+        Assert.Equal("logs_too_large", d.Code);
+
         // sldataapi: 仅 largestFileBytes > 500
-        var s = zhReport.Items[2];
+        var s = zhReport.Items[3];
         Assert.Equal(new[] { "file_too_large" }, s.Reasons);
         Assert.Equal(new[] { "logs_file_too_large" }, s.Codes);
         Assert.Equal("logs_file_too_large", s.Code);
 
         // server: 三项同时超限
-        var srv = zhReport.Items[3];
+        var srv = zhReport.Items[4];
         Assert.Equal(new[] { "too_large", "too_many_files", "file_too_large" }, srv.Reasons);
         Assert.Equal(new[] { "logs_too_large", "logs_too_many_files", "logs_file_too_large" }, srv.Codes);
         Assert.Equal("logs_too_large", srv.Code);
@@ -95,14 +104,14 @@ public class LogUsagePolicyTests : IDisposable
         Localization.SetLanguage("en");
         var enReport = LogUsagePolicy.Evaluate(measurements, limits);
         Assert.Equal("logs_size_warning", enReport.Code);
-        Assert.Equal(zhReport.Items[3].Codes, enReport.Items[3].Codes);
-        Assert.Contains("exceeds limit", enReport.Items[3].Message);
+        Assert.Equal(zhReport.Items[4].Codes, enReport.Items[4].Codes);
+        Assert.Contains("exceeds limit", enReport.Items[4].Message);
 
         JObject data = enReport.ToDataJObject();
         Assert.Equal("logs_size_warning", (string?)data["code"]);
         Assert.True((bool)data["warning"]!);
         Assert.Equal("warning", (string?)data["level"]);
-        Assert.Equal(4, ((JArray)data["items"]!).Count);
+        Assert.Equal(5, ((JArray)data["items"]!).Count);
     }
 
     [Fact]
@@ -157,20 +166,30 @@ public class LogUsagePolicyTests : IDisposable
         {
             string a = Path.Combine(dir, "a.log");
             string b = Path.Combine(dir, "b.log");
-            string excluded = Path.Combine(dir, "terminal-audit.log");
+            string controlAudit = Path.Combine(dir, "control_log.json");
+            string termAudit = Path.Combine(dir, "terminal-audit.log");
+            string dangerAudit = Path.Combine(dir, "danger-audit.log");
             File.WriteAllBytes(a, new byte[120]);
             File.WriteAllBytes(b, new byte[300]);
-            File.WriteAllBytes(excluded, new byte[999]);
+            File.WriteAllBytes(controlAudit, new byte[450]);
+            File.WriteAllBytes(termAudit, new byte[999]);
+            File.WriteAllBytes(dangerAudit, new byte[777]);
 
-            // 传入重复目录路径，不得重复计入；排除 excluded
+            // 传入重复目录路径，不得重复计入；排除全部三类审计文件（control/terminal/danger），避免 sldataapi 重复计数
             var m = LogUsagePolicy.MeasureDirectories(
                 LogUsagePolicy.CategorySlDataApi,
                 new[] { dir, dir + Path.DirectorySeparatorChar },
-                excludeFiles: new[] { excluded });
+                excludeFiles: new[] { controlAudit, termAudit, dangerAudit },
+                fileFilter: f => string.Equals(Path.GetExtension(f), ".log", StringComparison.OrdinalIgnoreCase));
 
             Assert.Equal(2, m.FileCount);
             Assert.Equal(420L, m.TotalBytes);
             Assert.Equal(300L, m.LargestFileBytes);
+
+            var dangerM = LogUsagePolicy.MeasureFiles(LogUsagePolicy.CategoryDangerAudit, new[] { dangerAudit });
+            Assert.Equal(1, dangerM.FileCount);
+            Assert.Equal(777L, dangerM.TotalBytes);
+            Assert.Equal(777L, dangerM.LargestFileBytes);
         }
         finally
         {

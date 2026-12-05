@@ -40,18 +40,22 @@ public sealed class DangerFileResult
     public static DangerFileResult Conflict(string message) =>
         new DangerFileResult(409, false, message, Localization.CodeConflict, null);
 
+    public static DangerFileResult PayloadTooLarge(string message, string code, object data) =>
+        new DangerFileResult(413, false, message, code, data);
+
     public static DangerFileResult InternalError(string message) =>
         new DangerFileResult(500, false, message, Localization.CodeInternalError, null);
 }
 
 /// <summary>
 /// 危险区无沙箱全文件系统服务（<c>/control/danger/files/*</c>）。
-/// 无目录沙箱、无扩展名白名单、无体积上限；仅强制要求绝对路径（相对路径一律 400 <c>bad_request</c>）。
+/// 无目录沙箱、无扩展名白名单；强制要求绝对路径（相对路径一律 400 <c>bad_request</c>），
+/// 并按 <see cref="DangerLimits"/> 强制限制整文件与单块体积（超限在读取/解码前返回 413）。
 /// 纯 IO 逻辑，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接。
 /// </summary>
 public static class DangerFileService
 {
-    public const int DefaultReadChunkLength = 64 * 1024;
+    public const int DefaultReadChunkLength = DangerLimits.DefaultReadChunkCap;
 
     /// <summary>判断路径是否为完整的绝对路径（拒绝相对路径、盘符相对路径如 C:foo、以及 Windows 下单斜杠 \foo）。</summary>
     public static bool IsAbsolutePath(string? path) =>
@@ -212,10 +216,12 @@ public static class DangerFileService
         }
     }
 
-    public static DangerFileResult Read(string? rawPath)
+    public static DangerFileResult Read(string? rawPath, DangerLimits? limits = null)
     {
         if (!TryValidateAbsolutePath(rawPath, out string fullPath, out string pathErr))
             return DangerFileResult.BadRequest(pathErr);
+
+        DangerLimits effectiveLimits = limits ?? DangerLimits.Default;
 
         try
         {
@@ -224,12 +230,66 @@ public static class DangerFileService
             if (!File.Exists(fullPath))
                 return DangerFileResult.NotFound(Localization.F("文件不存在: {0}", "File does not exist: {0}", fullPath));
 
+            long preLen = new FileInfo(fullPath).Length;
+            if (preLen > effectiveLimits.MaxWholeFileBytes)
+            {
+                return DangerFileResult.PayloadTooLarge(
+                    Localization.DangerFileTooLargeRead(preLen, effectiveLimits.MaxWholeFileBytes),
+                    Localization.CodeDangerFileTooLarge,
+                    new
+                    {
+                        code = Localization.CodeDangerFileTooLarge,
+                        limit_bytes = effectiveLimits.MaxWholeFileBytes,
+                        size = preLen,
+                        use = "read_chunk",
+                    });
+            }
+
             byte[] bytes;
             using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var ms = new MemoryStream())
             {
-                fs.CopyTo(ms);
-                bytes = ms.ToArray();
+                long streamLen = fs.Length;
+                if (streamLen > effectiveLimits.MaxWholeFileBytes)
+                {
+                    return DangerFileResult.PayloadTooLarge(
+                        Localization.DangerFileTooLargeRead(streamLen, effectiveLimits.MaxWholeFileBytes),
+                        Localization.CodeDangerFileTooLarge,
+                        new
+                        {
+                            code = Localization.CodeDangerFileTooLarge,
+                            limit_bytes = effectiveLimits.MaxWholeFileBytes,
+                            size = streamLen,
+                            use = "read_chunk",
+                        });
+                }
+
+                int cap = effectiveLimits.MaxWholeFileBytes;
+                using (var ms = new MemoryStream((int)Math.Min(streamLen, cap)))
+                {
+                    byte[] chunkBuf = new byte[Math.Min(65536, Math.Max(1024, cap))];
+                    long totalRead = 0;
+                    int n;
+                    while ((n = fs.Read(chunkBuf, 0, chunkBuf.Length)) > 0)
+                    {
+                        totalRead += n;
+                        if (totalRead > cap)
+                        {
+                            long observed = Math.Max(totalRead, fs.Length);
+                            return DangerFileResult.PayloadTooLarge(
+                                Localization.DangerFileTooLargeRead(observed, cap),
+                                Localization.CodeDangerFileTooLarge,
+                                new
+                                {
+                                    code = Localization.CodeDangerFileTooLarge,
+                                    limit_bytes = cap,
+                                    size = observed,
+                                    use = "read_chunk",
+                                });
+                        }
+                        ms.Write(chunkBuf, 0, n);
+                    }
+                    bytes = ms.ToArray();
+                }
             }
 
             return DangerFileResult.Ok(new
@@ -244,7 +304,7 @@ public static class DangerFileService
         }
     }
 
-    public static DangerFileResult ReadChunk(string? rawPath, long offset, int? requestedLength)
+    public static DangerFileResult ReadChunk(string? rawPath, long offset, int? requestedLength, DangerLimits? limits = null)
     {
         if (!TryValidateAbsolutePath(rawPath, out string fullPath, out string pathErr))
             return DangerFileResult.BadRequest(pathErr);
@@ -252,9 +312,22 @@ public static class DangerFileService
         if (offset < 0)
             return DangerFileResult.BadRequest(Localization.T("offset 不能小于 0", "offset cannot be negative"));
 
-        int length = requestedLength ?? DefaultReadChunkLength;
+        DangerLimits effectiveLimits = limits ?? DangerLimits.Default;
+        int length = requestedLength ?? effectiveLimits.DefaultReadChunkLength;
         if (length < 0)
             return DangerFileResult.BadRequest(Localization.T("length 不能小于 0", "length cannot be negative"));
+
+        if (length > effectiveLimits.MaxChunkBytes)
+        {
+            return DangerFileResult.PayloadTooLarge(
+                Localization.DangerChunkTooLarge(effectiveLimits.MaxChunkBytes),
+                Localization.CodeDangerChunkTooLarge,
+                new
+                {
+                    code = Localization.CodeDangerChunkTooLarge,
+                    limit_bytes = effectiveLimits.MaxChunkBytes,
+                });
+        }
 
         try
         {
@@ -265,17 +338,17 @@ public static class DangerFileService
 
             using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
-                long size = fs.Length;
-                if (offset > size)
+                long totalBytes = fs.Length;
+                if (offset > totalBytes)
                 {
                     return DangerFileResult.BadRequest(Localization.F(
                         "offset 超出文件大小（0..{0}）",
                         "offset exceeds file size (0..{0})",
-                        size));
+                        totalBytes));
                 }
 
                 fs.Seek(offset, SeekOrigin.Begin);
-                int toRead = (int)Math.Min((long)length, size - offset);
+                int toRead = (int)Math.Min((long)length, totalBytes - offset);
                 byte[] buf = toRead == 0 ? Array.Empty<byte>() : new byte[toRead];
                 int got = 0;
                 while (got < toRead)
@@ -285,13 +358,16 @@ public static class DangerFileService
                     got += n;
                 }
 
-                bool eof = offset + got >= size;
+                long nextOffset = offset + got;
+                bool eof = nextOffset >= totalBytes;
                 return DangerFileResult.Ok(new
                 {
                     data_base64 = Convert.ToBase64String(buf, 0, got),
                     offset,
                     length = got,
-                    size,
+                    next_offset = nextOffset,
+                    total_bytes = totalBytes,
+                    size = totalBytes,
                     eof,
                 });
             }
@@ -302,13 +378,28 @@ public static class DangerFileService
         }
     }
 
-    public static DangerFileResult Write(string? rawPath, string? dataBase64, bool overwrite)
+    public static DangerFileResult Write(string? rawPath, string? dataBase64, bool overwrite, DangerLimits? limits = null)
     {
         if (!TryValidateAbsolutePath(rawPath, out string fullPath, out string pathErr))
             return DangerFileResult.BadRequest(pathErr);
 
         if (dataBase64 == null)
             return DangerFileResult.BadRequest(Localization.T("缺少 data_base64 字段", "Missing data_base64 field"));
+
+        DangerLimits effectiveLimits = limits ?? DangerLimits.Default;
+        long estimated = DangerLimits.EstimateBase64DecodedBytes(dataBase64);
+        if (estimated > effectiveLimits.MaxWholeFileBytes)
+        {
+            return DangerFileResult.PayloadTooLarge(
+                Localization.DangerFileTooLargeWrite(effectiveLimits.MaxWholeFileBytes),
+                Localization.CodeDangerFileTooLarge,
+                new
+                {
+                    code = Localization.CodeDangerFileTooLarge,
+                    limit_bytes = effectiveLimits.MaxWholeFileBytes,
+                    use = "write_chunk",
+                });
+        }
 
         byte[] bytes;
         try
@@ -318,6 +409,19 @@ public static class DangerFileService
         catch (FormatException)
         {
             return DangerFileResult.BadRequest(Localization.T("data_base64 不是合法的 base64 编码", "data_base64 is not valid base64"));
+        }
+
+        if (bytes.Length > effectiveLimits.MaxWholeFileBytes)
+        {
+            return DangerFileResult.PayloadTooLarge(
+                Localization.DangerFileTooLargeWrite(effectiveLimits.MaxWholeFileBytes),
+                Localization.CodeDangerFileTooLarge,
+                new
+                {
+                    code = Localization.CodeDangerFileTooLarge,
+                    limit_bytes = effectiveLimits.MaxWholeFileBytes,
+                    use = "write_chunk",
+                });
         }
 
         try
@@ -359,7 +463,7 @@ public static class DangerFileService
         }
     }
 
-    public static DangerFileResult WriteChunk(string? rawPath, long offset, string? dataBase64, bool truncate)
+    public static DangerFileResult WriteChunk(string? rawPath, long offset, string? dataBase64, bool truncate, DangerLimits? limits = null)
     {
         if (!TryValidateAbsolutePath(rawPath, out string fullPath, out string pathErr))
             return DangerFileResult.BadRequest(pathErr);
@@ -370,6 +474,20 @@ public static class DangerFileService
         if (dataBase64 == null)
             return DangerFileResult.BadRequest(Localization.T("缺少 data_base64 字段", "Missing data_base64 field"));
 
+        DangerLimits effectiveLimits = limits ?? DangerLimits.Default;
+        long estimated = DangerLimits.EstimateBase64DecodedBytes(dataBase64);
+        if (estimated > effectiveLimits.MaxChunkBytes)
+        {
+            return DangerFileResult.PayloadTooLarge(
+                Localization.DangerChunkTooLarge(effectiveLimits.MaxChunkBytes),
+                Localization.CodeDangerChunkTooLarge,
+                new
+                {
+                    code = Localization.CodeDangerChunkTooLarge,
+                    limit_bytes = effectiveLimits.MaxChunkBytes,
+                });
+        }
+
         byte[] bytes;
         try
         {
@@ -378,6 +496,18 @@ public static class DangerFileService
         catch (FormatException)
         {
             return DangerFileResult.BadRequest(Localization.T("data_base64 不是合法的 base64 编码", "data_base64 is not valid base64"));
+        }
+
+        if (bytes.Length > effectiveLimits.MaxChunkBytes)
+        {
+            return DangerFileResult.PayloadTooLarge(
+                Localization.DangerChunkTooLarge(effectiveLimits.MaxChunkBytes),
+                Localization.CodeDangerChunkTooLarge,
+                new
+                {
+                    code = Localization.CodeDangerChunkTooLarge,
+                    limit_bytes = effectiveLimits.MaxChunkBytes,
+                });
         }
 
         try
@@ -406,6 +536,8 @@ public static class DangerFileService
                 path = fullPath,
                 offset,
                 written = bytes.Length,
+                next_offset = offset + bytes.Length,
+                total_bytes = finalSize,
                 size = finalSize,
             });
         }

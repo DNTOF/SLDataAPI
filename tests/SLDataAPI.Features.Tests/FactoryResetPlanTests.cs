@@ -46,17 +46,24 @@ public class FactoryResetPlanTests : IDisposable
         string cacheFile = Path.Combine(cfgDir, "cache", "session.tmp");
         string dataState = Path.Combine(dataDir, "extra_state.json");
 
-        // 必须保留的审计文件（控制审计在配置目录内，终端审计同时测试目录内与外部路径）
+        // 必须保留的审计文件（控制审计、终端审计与危险区审计：包含默认名、轮转/备份与自定义外部路径）
         string controlAudit = Path.Combine(cfgDir, "control_log.json");
         string defaultTermAudit = Path.Combine(cfgDir, "terminal-audit.log");
         string customTermAudit = Path.Combine(externalAuditDir, "custom-term.jsonl");
+        string defaultDangerAudit = Path.Combine(cfgDir, "danger-audit.log");
+        string rotatedDangerAudit = Path.Combine(cfgDir, "danger-audit.log.1");
+        string customDangerAudit = Path.Combine(externalAuditDir, "custom-danger.jsonl");
 
-        foreach (string f in new[] { configYml, apikeyCfg, tlsPfx, tlsPwd, reportsJson, updateState, onceFile, cacheFile, dataState, controlAudit, defaultTermAudit, customTermAudit })
+        foreach (string f in new[]
+        {
+            configYml, apikeyCfg, tlsPfx, tlsPwd, reportsJson, updateState, onceFile, cacheFile, dataState,
+            controlAudit, defaultTermAudit, customTermAudit, defaultDangerAudit, rotatedDangerAudit, customDangerAudit
+        })
             File.WriteAllText(f, "content-" + Path.GetFileName(f));
 
         var plan = FactoryResetPlan.ScanDirectories(
             directories: new[] { cfgDir, dataDir },
-            protectedAuditPaths: new[] { controlAudit, customTermAudit },
+            protectedAuditPaths: new[] { controlAudit, customTermAudit, customDangerAudit },
             pluginConfigPath: configYml);
 
         // 校验规划结果
@@ -73,10 +80,16 @@ public class FactoryResetPlanTests : IDisposable
         Assert.DoesNotContain(Path.GetFullPath(controlAudit), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(defaultTermAudit), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(customTermAudit), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(defaultDangerAudit), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(rotatedDangerAudit), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(customDangerAudit), plan.DeleteFiles);
 
         Assert.Contains(Path.GetFullPath(controlAudit), plan.KeepFiles);
         Assert.Contains(Path.GetFullPath(defaultTermAudit), plan.KeepFiles);
         Assert.Contains(Path.GetFullPath(customTermAudit), plan.KeepFiles);
+        Assert.Contains(Path.GetFullPath(defaultDangerAudit), plan.KeepFiles);
+        Assert.Contains(Path.GetFullPath(rotatedDangerAudit), plan.KeepFiles);
+        Assert.Contains(Path.GetFullPath(customDangerAudit), plan.KeepFiles);
 
         // 执行清理
         Assert.True(FactoryResetPlan.ExecutePlan(plan, out var deleted, out var failed));
@@ -99,8 +112,27 @@ public class FactoryResetPlanTests : IDisposable
         Assert.True(File.Exists(controlAudit));
         Assert.True(File.Exists(defaultTermAudit));
         Assert.True(File.Exists(customTermAudit));
+        Assert.True(File.Exists(defaultDangerAudit));
+        Assert.True(File.Exists(rotatedDangerAudit));
+        Assert.True(File.Exists(customDangerAudit));
         Assert.Equal("content-control_log.json", File.ReadAllText(controlAudit));
         Assert.Equal("content-custom-term.jsonl", File.ReadAllText(customTermAudit));
+        Assert.Equal("content-danger-audit.log", File.ReadAllText(defaultDangerAudit));
+        Assert.Equal("content-custom-danger.jsonl", File.ReadAllText(customDangerAudit));
+    }
+
+    [Theory]
+    [InlineData("control_log.json", true)]
+    [InlineData("terminal-audit.log", true)]
+    [InlineData("danger-audit.log", true)]
+    [InlineData("danger-audit.log.1", true)]
+    [InlineData("danger-audit.log.bak", true)]
+    [InlineData("danger-audit-2026.jsonl", true)]
+    [InlineData("config.yml", false)]
+    [InlineData("apikey.config", false)]
+    public void IsKnownAuditFileName_RecognizesDangerAuditPatterns(string fileName, bool expected)
+    {
+        Assert.Equal(expected, FactoryResetPlan.IsKnownAuditFileName(fileName));
     }
 
     [Fact]

@@ -12,10 +12,10 @@ using Newtonsoft.Json.Linq;
 
 namespace SLDataAPI.Services;
 
-/// <summary>合并后的危险区审计记录条目（来自 control_log.json 或 terminal-audit.log）。</summary>
+/// <summary>合并后的危险区审计记录条目（来自 control_log.json、terminal-audit.log 或 danger-audit.log）。</summary>
 public sealed class DangerAuditItem
 {
-    public string Source { get; set; } = "";       // "control" | "terminal"
+    public string Source { get; set; } = "";       // "control" | "terminal" | "danger"
     public DateTime TimestampUtc { get; set; }
     public string TimeUtc { get; set; } = "";
     public string KeyId { get; set; } = "";
@@ -24,8 +24,11 @@ public sealed class DangerAuditItem
     public bool Success { get; set; }
     public string Message { get; set; } = "";
 
-    // control 专属详情
+    // control / danger 共用详情
     public string? Body { get; set; }
+
+    // danger 专属详情
+    public int? Status { get; set; }
 
     // terminal 专属详情
     public string? TerminalEvent { get; set; }
@@ -39,7 +42,9 @@ public sealed class DangerAuditItem
 
     // 稳定排序用（不序列化）
     internal int OriginalIndex { get; set; }
-    internal int SourceRank => string.Equals(Source, DangerAuditQuery.SourceTerminal, StringComparison.Ordinal) ? 1 : 0;
+    internal int SourceRank =>
+        string.Equals(Source, DangerAuditQuery.SourceDanger, StringComparison.Ordinal) ? 2 :
+        string.Equals(Source, DangerAuditQuery.SourceTerminal, StringComparison.Ordinal) ? 1 : 0;
 
     public JObject ToJObject()
     {
@@ -57,6 +62,11 @@ public sealed class DangerAuditItem
         if (string.Equals(Source, DangerAuditQuery.SourceControl, StringComparison.Ordinal))
         {
             o["body"] = Body ?? "";
+        }
+        else if (string.Equals(Source, DangerAuditQuery.SourceDanger, StringComparison.Ordinal))
+        {
+            o["body"] = Body ?? "";
+            o["status"] = Status ?? 0;
         }
         else if (string.Equals(Source, DangerAuditQuery.SourceTerminal, StringComparison.Ordinal))
         {
@@ -148,12 +158,16 @@ public sealed class DangerAuditExportResult
 /// 合并来源：
 ///   - 控制审计（<c>control_log.json</c>），<c>source: "control"</c>
 ///   - 终端审计（<c>terminal-audit.log</c> JSONL），<c>source: "terminal"</c>，<c>endpoint: "terminal:&lt;event&gt;"</c>
+///   - 危险区审计（<c>danger-audit.log</c> JSONL），<c>source: "danger"</c>
 /// </summary>
 public static class DangerAuditQuery
 {
     public const string SourceAll = "all";
     public const string SourceControl = "control";
     public const string SourceTerminal = "terminal";
+    public const string SourceDanger = "danger";
+
+    private const int MaxSourceRank = 2;
 
     public const int DefaultLimit = 100;
     public const int MaxLimit = 1000;
@@ -207,10 +221,10 @@ public static class DangerAuditQuery
         string sourceRaw = (obj["source"]?.ToString() ?? "").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(sourceRaw))
             sourceRaw = SourceAll;
-        if (sourceRaw != SourceAll && sourceRaw != SourceControl && sourceRaw != SourceTerminal)
+        if (sourceRaw != SourceAll && sourceRaw != SourceControl && sourceRaw != SourceTerminal && sourceRaw != SourceDanger)
         {
-            error = Localization.T("source 参数非法（仅支持 all / control / terminal）",
-                "Invalid source parameter (supported: all / control / terminal)");
+            error = Localization.T("source 参数非法（仅支持 all / control / terminal / danger）",
+                "Invalid source parameter (supported: all / control / terminal / danger)");
             return false;
         }
         filter.Source = sourceRaw;
@@ -304,8 +318,11 @@ public static class DangerAuditQuery
         }
     }
 
-    /// <summary>从磁盘文件加载并合并控制审计与终端审计条目（不存在的文件视为空）。</summary>
-    public static List<DangerAuditItem> LoadFromFiles(string? controlLogPath, string? terminalAuditPath)
+    /// <summary>从磁盘文件加载并合并控制审计、终端审计与危险区审计条目（不存在的文件视为空）。</summary>
+    public static List<DangerAuditItem> LoadFromFiles(
+        string? controlLogPath,
+        string? terminalAuditPath,
+        string? dangerAuditPath = null)
     {
         var items = new List<DangerAuditItem>();
 
@@ -316,6 +333,10 @@ public static class DangerAuditQuery
         string? terminalJsonl = ReadTextSharedIfExists(terminalAuditPath);
         if (!string.IsNullOrEmpty(terminalJsonl))
             items.AddRange(ParseTerminalAuditJsonl(terminalJsonl));
+
+        string? dangerJsonl = ReadTextSharedIfExists(dangerAuditPath);
+        if (!string.IsNullOrEmpty(dangerJsonl))
+            items.AddRange(ParseDangerAuditJsonl(dangerJsonl));
 
         return items;
     }
@@ -409,6 +430,51 @@ public static class DangerAuditQuery
                     TimedOut = timedOut,
                     Truncated = truncated,
                     Reason = reason,
+                    OriginalIndex = idx++,
+                });
+            }
+            catch
+            {
+                // 单行畸形 JSON 跳过，不影响其余行
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>解析 danger-audit.log（JSON Lines）文本为统一条目列表。</summary>
+    public static List<DangerAuditItem> ParseDangerAuditJsonl(string? jsonl)
+    {
+        var list = new List<DangerAuditItem>();
+        if (string.IsNullOrWhiteSpace(jsonl))
+            return list;
+
+        int idx = 0;
+        using var reader = new StringReader(jsonl!);
+        string? line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+            try
+            {
+                var e = ParseJObjectRaw(line);
+                string rawUtc = e["utc"]?.ToString() ?? "";
+                DateTime ts = ParseStoredUtcOrMin(rawUtc);
+                int status = e["status"]?.Type == JTokenType.Integer ? e["status"]!.Value<int>() : 0;
+
+                list.Add(new DangerAuditItem
+                {
+                    Source = SourceDanger,
+                    TimestampUtc = ts,
+                    TimeUtc = ts.ToString("o", CultureInfo.InvariantCulture),
+                    KeyId = e["key_id"]?.ToString() ?? "",
+                    Ip = e["ip"]?.ToString() ?? "",
+                    Endpoint = e["endpoint"]?.ToString() ?? "",
+                    Body = e["body"]?.ToString() ?? "",
+                    Success = e["success"]?.Value<bool>() ?? false,
+                    Status = status,
+                    Message = e["message"]?.ToString() ?? "",
                     OriginalIndex = idx++,
                 });
             }
@@ -618,7 +684,7 @@ public static class DangerAuditQuery
                 !int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int skipCount))
                 return false;
 
-            if (ticks < 0 || sourceRank < 0 || sourceRank > 1 || skipCount <= 0)
+            if (ticks < 0 || sourceRank < 0 || sourceRank > MaxSourceRank || skipCount <= 0)
                 return false;
 
             token = new CursorToken(ticks, sourceRank, skipCount);
@@ -677,7 +743,7 @@ public static class DangerAuditQuery
         {
             if (!File.Exists(path))
                 return null;
-            using var fs = new FileStream(path!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var fs = new FileStream(path!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var sr = new StreamReader(fs, Encoding.UTF8);
             return sr.ReadToEnd();
         }

@@ -18,7 +18,6 @@ public class DangerAuditQueryTests
         string controlJson = @"{
           ""entries"": [
             {""time"":""2026-12-05T01:00:00.0000000Z"",""actor"":""admin1"",""ip"":""10.0.0.1"",""endpoint"":""/control/moderation/kick"",""body"":""{\""target\"":\""1\""}"",""success"":true,""message"":""ok""},
-            {""time"":""2026-12-05T01:02:00.0000000Z"",""actor"":""root"",""ip"":""10.0.0.9"",""endpoint"":""/control/danger/files/write"",""body"":""{\""path\"":\""/tmp/a\""}"",""success"":true,""message"":""ok""},
             {""time"":""2026-12-05T01:04:00.0000000Z"",""actor"":""admin2"",""ip"":""10.0.0.2"",""endpoint"":""/control/moderation/ban"",""body"":""{\""target\"":\""2\""}"",""success"":false,""message"":""not found""}
           ]
         }";
@@ -28,36 +27,58 @@ public class DangerAuditQueryTests
             "{\"utc\":\"2026-12-05T01:03:00.0000000Z\",\"event\":\"ws_open\",\"key_id\":\"root\",\"remote_address\":\"10.0.0.9\",\"session_id\":\"s1\",\"command\":null,\"exit_code\":null,\"duration_ms\":null,\"timed_out\":false,\"truncated\":false}\n" +
             "{\"utc\":\"2026-12-05T01:05:00.0000000Z\",\"event\":\"ws_close\",\"key_id\":\"root\",\"remote_address\":\"10.0.0.9\",\"session_id\":\"s1\",\"command\":null,\"exit_code\":0,\"duration_ms\":120000,\"timed_out\":true,\"truncated\":false,\"reason\":\"idle_timeout\"}\n";
 
+        string dangerJsonl =
+            "{\"utc\":\"2026-12-05T01:02:00.0000000Z\",\"key_id\":\"root\",\"ip\":\"10.0.0.9\",\"endpoint\":\"/control/danger/files/write\",\"body\":\"{\\\"path\\\":\\\"/tmp/a\\\",\\\"data_base64\\\":\\\"<base64 4 chars>\\\"}\",\"success\":true,\"status\":200,\"message\":\"ok\"}\n" +
+            "{\"utc\":\"2026-12-05T01:06:00.0000000Z\",\"key_id\":\"admin1\",\"ip\":\"10.0.0.1\",\"endpoint\":\"/control/danger/files/read\",\"body\":\"{\\\"path\\\":\\\"/etc/hosts\\\"}\",\"success\":false,\"status\":403,\"message\":\"root required\"}\n";
+
         var merged = new List<DangerAuditItem>();
         merged.AddRange(DangerAuditQuery.ParseControlLogJson(controlJson));
         merged.AddRange(DangerAuditQuery.ParseTerminalAuditJsonl(terminalJsonl));
+        merged.AddRange(DangerAuditQuery.ParseDangerAuditJsonl(dangerJsonl));
         return merged;
     }
 
     [Fact]
-    public void Query_MergesControlAndTerminal_SortedNewestFirst()
+    public void Query_MergesControlTerminalAndDanger_SortedNewestFirst()
     {
         var items = BuildSampleItems();
         Assert.True(DangerAuditQuery.TryExecuteQuery(items, new DangerAuditQueryFilter(), out var page, out string err), err);
         Assert.NotNull(page);
-        Assert.Equal(6, page!.Items.Count);
+        Assert.Equal(7, page!.Items.Count);
         Assert.Null(page.NextCursor);
 
-        // 01:05 -> 01:04 -> 01:03 -> 01:02 -> 01:01 -> 01:00
-        Assert.Equal("terminal:ws_close", page.Items[0].Endpoint);
-        Assert.Equal("terminal", page.Items[0].Source);
-        Assert.False(page.Items[0].Success); // idle_timeout
-        Assert.Equal("10.0.0.9", page.Items[0].Ip);
+        // 01:06(danger) -> 01:05(terminal) -> 01:04(control) -> 01:03(terminal) -> 01:02(danger) -> 01:01(terminal) -> 01:00(control)
+        Assert.Equal("/control/danger/files/read", page.Items[0].Endpoint);
+        Assert.Equal("danger", page.Items[0].Source);
+        Assert.False(page.Items[0].Success);
+        Assert.Equal(403, page.Items[0].Status);
 
-        Assert.Equal("/control/moderation/ban", page.Items[1].Endpoint);
-        Assert.Equal("control", page.Items[1].Source);
-        Assert.Equal("admin2", page.Items[1].KeyId);
+        JObject dangerJson = page.Items[0].ToJObject();
+        Assert.Equal("danger", (string?)dangerJson["source"]);
+        Assert.Equal("admin1", (string?)dangerJson["key_id"]);
+        Assert.Equal("10.0.0.1", (string?)dangerJson["ip"]);
+        Assert.Equal("/control/danger/files/read", (string?)dangerJson["endpoint"]);
+        Assert.False((bool)dangerJson["success"]!);
+        Assert.Equal("root required", (string?)dangerJson["message"]);
+        Assert.Equal("{\"path\":\"/etc/hosts\"}", (string?)dangerJson["body"]);
+        Assert.Equal(403, (int)dangerJson["status"]!);
 
-        Assert.Equal("terminal:ws_open", page.Items[2].Endpoint);
-        Assert.Equal("/control/danger/files/write", page.Items[3].Endpoint);
-        Assert.Equal("terminal:exec", page.Items[4].Endpoint);
-        Assert.True(page.Items[4].Success);
-        Assert.Equal("/control/moderation/kick", page.Items[5].Endpoint);
+        Assert.Equal("terminal:ws_close", page.Items[1].Endpoint);
+        Assert.Equal("terminal", page.Items[1].Source);
+        Assert.False(page.Items[1].Success); // idle_timeout
+        Assert.Equal("10.0.0.9", page.Items[1].Ip);
+
+        Assert.Equal("/control/moderation/ban", page.Items[2].Endpoint);
+        Assert.Equal("control", page.Items[2].Source);
+        Assert.Equal("admin2", page.Items[2].KeyId);
+
+        Assert.Equal("terminal:ws_open", page.Items[3].Endpoint);
+        Assert.Equal("/control/danger/files/write", page.Items[4].Endpoint);
+        Assert.Equal("danger", page.Items[4].Source);
+        Assert.Equal(200, page.Items[4].Status);
+        Assert.Equal("terminal:exec", page.Items[5].Endpoint);
+        Assert.True(page.Items[5].Success);
+        Assert.Equal("/control/moderation/kick", page.Items[6].Endpoint);
     }
 
     [Fact]
@@ -70,6 +91,18 @@ public class DangerAuditQueryTests
         Assert.True(DangerAuditQuery.TryExecuteQuery(items, fTerm, out var pTerm, out _));
         Assert.Equal(3, pTerm!.Items.Count);
         Assert.All(pTerm.Items, i => Assert.Equal("terminal", i.Source));
+
+        // source=danger
+        Assert.True(DangerAuditQuery.TryParseQueryFilter("{\"source\":\"danger\"}", out var fDanger, out _));
+        Assert.True(DangerAuditQuery.TryExecuteQuery(items, fDanger, out var pDanger, out _));
+        Assert.Equal(2, pDanger!.Items.Count);
+        Assert.All(pDanger.Items, i => Assert.Equal("danger", i.Source));
+
+        // source=control
+        Assert.True(DangerAuditQuery.TryParseQueryFilter("{\"source\":\"control\"}", out var fCtrl, out _));
+        Assert.True(DangerAuditQuery.TryExecuteQuery(items, fCtrl, out var pCtrl, out _));
+        Assert.Equal(2, pCtrl!.Items.Count);
+        Assert.All(pCtrl.Items, i => Assert.Equal("control", i.Source));
 
         // endpoint 前缀匹配 *
         Assert.True(DangerAuditQuery.TryParseQueryFilter("{\"endpoint\":\"/control/moderation/*\"}", out var fPrefix, out _));
@@ -138,6 +171,51 @@ public class DangerAuditQueryTests
     }
 
     [Fact]
+    public void Query_StableCursorPaging_AcrossAllThreeSourcesWithEqualTimestamps()
+    {
+        var t0 = new DateTime(2026, 12, 5, 2, 30, 0, DateTimeKind.Utc);
+        var items = new List<DangerAuditItem>
+        {
+            MakeControl(t0, "k1", "/control/c0", 0),
+            MakeControl(t0, "k1", "/control/c1", 1),
+            MakeTerminal(t0, "root", "terminal:t0", 0),
+            MakeTerminal(t0, "root", "terminal:t1", 1),
+            MakeDanger(t0, "root", "/control/danger/d0", 0),
+            MakeDanger(t0, "root", "/control/danger/d1", 1),
+        };
+
+        var collected = new List<string>();
+        string? cursor = null;
+
+        // limit=2 跨三源同时间戳翻页，且第 1 页后不断插入更新的 danger 审计记录（模拟翻页查询自身写日志）
+        Assert.True(DangerAuditQuery.TryExecuteQuery(items, new DangerAuditQueryFilter { Limit = 2, Cursor = cursor }, out var p1, out string err1), err1);
+        Assert.Equal(2, p1!.Items.Count);
+        Assert.NotNull(p1.NextCursor);
+        collected.AddRange(p1.Items.Select(x => x.Endpoint));
+        cursor = p1.NextCursor;
+
+        items.Add(MakeDanger(t0.AddSeconds(5), "root", "/control/danger/audit/query", 2));
+
+        int safety = 0;
+        while (cursor != null && safety++ < 10)
+        {
+            Assert.True(DangerAuditQuery.TryExecuteQuery(items, new DangerAuditQueryFilter { Limit = 2, Cursor = cursor }, out var next, out string errNext), errNext);
+            collected.AddRange(next!.Items.Select(x => x.Endpoint));
+            cursor = next.NextCursor;
+            items.Add(MakeDanger(t0.AddSeconds(10 + safety), "root", "/control/danger/audit/query", 10 + safety));
+        }
+
+        Assert.Null(cursor);
+        // 降序：SourceRank danger(2) > terminal(1) > control(0)，同源 OriginalIndex 降序
+        Assert.Equal(new[]
+        {
+            "/control/danger/d1", "/control/danger/d0",
+            "terminal:t1", "terminal:t0",
+            "/control/c1", "/control/c0",
+        }, collected);
+    }
+
+    [Fact]
     public void Query_RejectsInvalidSourceLimitAndCursor()
     {
         Assert.False(DangerAuditQuery.TryParseQueryFilter("{\"source\":\"invalid\"}", out _, out _));
@@ -159,19 +237,21 @@ public class DangerAuditQueryTests
         var now = new DateTime(2026, 12, 5, 3, 0, 0, DateTimeKind.Utc);
         var exp = DangerAuditQuery.ExecuteExport(items, now);
 
-        Assert.Equal(6, exp.Count);
+        Assert.Equal(7, exp.Count);
         Assert.Equal("/control/moderation/kick", exp.Items[0].Endpoint);
         Assert.Equal("terminal:exec", exp.Items[1].Endpoint);
-        Assert.Equal("terminal:ws_close", exp.Items[5].Endpoint);
+        Assert.Equal("/control/danger/files/write", exp.Items[2].Endpoint);
+        Assert.Equal("danger", exp.Items[2].Source);
+        Assert.Equal("/control/danger/files/read", exp.Items[6].Endpoint);
 
         JObject data = exp.ToDataJObject();
-        Assert.Equal(6, (int)data["count"]!);
+        Assert.Equal(7, (int)data["count"]!);
         Assert.Equal(now.ToString("o"), (string?)data["exported_utc"]);
-        Assert.Equal(6, ((JArray)data["items"]!).Count);
+        Assert.Equal(7, ((JArray)data["items"]!).Count);
     }
 
     [Fact]
-    public void LoadFromFiles_ReadsControlJsonAndTerminalJsonlFromDisk()
+    public void LoadFromFiles_ReadsControlJsonTerminalJsonlAndDangerJsonlFromDisk()
     {
         string dir = Path.Combine(Path.GetTempPath(), "sld_audit_load_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -179,16 +259,34 @@ public class DangerAuditQueryTests
         {
             string ctrlPath = Path.Combine(dir, "control_log.json");
             string termPath = Path.Combine(dir, "terminal-audit.log");
-            File.WriteAllText(ctrlPath, "{\"entries\":[{\"time\":\"2026-12-05T04:00:00Z\",\"actor\":\"root\",\"ip\":\"127.0.0.1\",\"endpoint\":\"/control/danger/files/mkdir\",\"body\":\"{\\\"path\\\":\\\"/tmp/x\\\"}\",\"success\":true,\"message\":\"ok\"}]}");
+            string dangerPath = Path.Combine(dir, "danger-audit.log");
+            File.WriteAllText(ctrlPath, "{\"entries\":[{\"time\":\"2026-12-05T04:00:00Z\",\"actor\":\"admin1\",\"ip\":\"127.0.0.1\",\"endpoint\":\"/control/moderation/kick\",\"body\":\"{\\\"target\\\":\\\"1\\\"}\",\"success\":true,\"message\":\"ok\"}]}");
             File.WriteAllText(termPath, "{\"utc\":\"2026-12-05T04:01:00Z\",\"event\":\"exec\",\"key_id\":\"root\",\"remote_address\":\"127.0.0.1\",\"session_id\":null,\"command\":\"id\",\"exit_code\":0,\"duration_ms\":5,\"timed_out\":false,\"truncated\":false}\n");
 
-            var items = DangerAuditQuery.LoadFromFiles(ctrlPath, termPath);
-            Assert.Equal(2, items.Count);
+            var dangerStore = new DangerAuditStore(dangerPath, maxRecords: 100);
+            dangerStore.Init();
+            Assert.True(dangerStore.TryAppend(new DangerAuditEntry
+            {
+                Utc = new DateTime(2026, 12, 5, 4, 2, 0, DateTimeKind.Utc),
+                KeyId = "root",
+                Ip = "127.0.0.1",
+                Endpoint = "/control/danger/files/mkdir",
+                Body = "{\"path\":\"/tmp/x\"}",
+                Success = true,
+                Status = 200,
+                Message = "ok",
+            }, out string? appendErr), appendErr);
+
+            var items = DangerAuditQuery.LoadFromFiles(ctrlPath, termPath, dangerPath);
+            Assert.Equal(3, items.Count);
 
             Assert.True(DangerAuditQuery.TryExecuteQuery(items, new DangerAuditQueryFilter(), out var page, out _));
-            Assert.Equal("terminal:exec", page!.Items[0].Endpoint);
-            Assert.Equal("/control/danger/files/mkdir", page.Items[1].Endpoint);
-            Assert.Equal("127.0.0.1", page.Items[1].Ip);
+            Assert.Equal("danger", page!.Items[0].Source);
+            Assert.Equal("/control/danger/files/mkdir", page.Items[0].Endpoint);
+            Assert.Equal(200, page.Items[0].Status);
+            Assert.Equal("terminal:exec", page.Items[1].Endpoint);
+            Assert.Equal("/control/moderation/kick", page.Items[2].Endpoint);
+            Assert.Equal("127.0.0.1", page.Items[2].Ip);
 
             // 也验证已由默认 JObject.Parse 转为 JTokenType.Date 的 token 能被正确解析
             var parsed = JObject.Parse("{\"from\":\"2026-12-05T04:00:30Z\"}");
@@ -211,6 +309,37 @@ public class DangerAuditQueryTests
             Ip = "127.0.0.1",
             Endpoint = endpoint,
             Success = true,
+            Message = "ok",
+            Body = "{}",
+            OriginalIndex = idx,
+        };
+
+    private static DangerAuditItem MakeTerminal(DateTime utc, string keyId, string endpoint, int idx) =>
+        new DangerAuditItem
+        {
+            Source = DangerAuditQuery.SourceTerminal,
+            TimestampUtc = utc,
+            TimeUtc = utc.ToString("o"),
+            KeyId = keyId,
+            Ip = "127.0.0.1",
+            Endpoint = endpoint,
+            Success = true,
+            Message = "",
+            TerminalEvent = "exec",
+            OriginalIndex = idx,
+        };
+
+    private static DangerAuditItem MakeDanger(DateTime utc, string keyId, string endpoint, int idx) =>
+        new DangerAuditItem
+        {
+            Source = DangerAuditQuery.SourceDanger,
+            TimestampUtc = utc,
+            TimeUtc = utc.ToString("o"),
+            KeyId = keyId,
+            Ip = "127.0.0.1",
+            Endpoint = endpoint,
+            Success = true,
+            Status = 200,
             Message = "ok",
             Body = "{}",
             OriginalIndex = idx,

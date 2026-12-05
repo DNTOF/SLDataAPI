@@ -93,7 +93,7 @@ API Key 分级授权、仅存指纹；弱口令 fail-closed；同端口自签 TL
 | **语音转发** | 独立端口 WebSocket，全频道 48 kHz PCM（SPY） |
 | **语音录音** | 分轨 WAV + 时间轴 TSV，按局保留；可选 WebDAV（仅 https）自动上传定稿 zip |
 | **举报** | Esc 服务器设置面板 + `/control/reports`（默认关） |
-| **审计** | 侵入性控制操作与危险区调用写入 `control_log.json`（默认开，记录远端 IP）；`/control/audit/list` 按角色区分 `scope: "self" | "all"`（`admin`/`duty` 仅看自己且不含 IP，`root` 看全量并含 IP） |
+| **审计** | 侵入性常规控制操作写入 `control_log.json`（默认开，记录远端 IP）；全部危险区调用及已鉴权 403 门控拒绝写入独立的受保护 `danger-audit.log`（JSONL，绝不混入 `control_log.json`）；`/control/audit/list` 仅返回常规控制审计并按角色区分 `scope: "self" | "all"`（`admin`/`duty` 仅看自己且不含 IP，`root` 看全量并含 IP） |
 | **自动更新** | 启动时 + 每 72 小时静默检查 GitHub Releases；仅安装经强名称验签的正式包 |
 
 ## 🚀 快速开始
@@ -178,6 +178,11 @@ terminal_max_session_seconds: 1800  # WS 交互终端单会话最长存活（秒
 terminal_max_sessions: 2            # 终端最大并发进程数（单次 exec 与 WS 交互会话共用）
 terminal_max_output_bytes: 1048576  # 单次 exec / 单会话累计输出字节上限（1 MiB；WS 触顶自动以 output_limit 关闭）
 terminal_audit_log: ""              # 空 = 配置目录下 terminal-audit.log（JSON Lines）
+danger_audit_log: ""                # 空 = 配置目录下 danger-audit.log（JSON Lines；受保护，仅 root 危险区可读）
+danger_audit_max_records: 100000    # 危险区审计最大保留条数（≤0 取默认，上限 10000000；超上限 10% 以上时原子裁剪）
+danger_max_whole_file_bytes: 8388608 # 危险区整文件 read/write 上限（8 MiB，钳制 1 KiB..256 MiB；超限 413 danger_file_too_large）
+danger_max_chunk_bytes: 4194304     # 危险区分块 read_chunk/write_chunk 单块上限（4 MiB，钳制 1 KiB..64 MiB；超限 413 danger_chunk_too_large）
+danger_max_body_bytes: 16777216     # 危险区 write/write_chunk HTTP 请求体上限（16 MiB，钳制 64 KiB..512 MiB；超限 413 payload_too_large）
 
 log_warn_total_bytes: 1073741824    # 单分类日志总字节告警阈值（默认 1 GiB，严格大于触发 logs_too_large）
 log_warn_file_bytes: 104857600      # 单分类单个日志文件字节告警阈值（默认 100 MiB，严格大于触发 logs_file_too_large）
@@ -234,13 +239,13 @@ sldataapi factory-reset confirm <code> ERASE
   - *English*: Each server allows at most one `root` key (`id: root`, `template: root`, prefix `sld_root_`), created solely via `sldataapi apikey create-root [note]` on the local server console. A second creation fails with `root_key_exists`. The `root` key is permanently locked: revoking, rotating, editing, or creating via normal `create` fails with `root_key_locked`. Its permissions are fixed (all normal control ACLs pass, ignoring `templates` and `endpoints_override`). If more than one `root` record exists when loading `apikey.config`, SLDataAPI fails closed (none of the root records authenticate) and logs an error instructing the operator to run `sldataapi factory-reset`.
 - **审计变更（`admin` 破坏性变更）/ Audit Breaking Change for `admin`**：
   - 控制审计日志 `control_log.json` 新增 `ip` 字段记录请求远端 IP（HTTP 与 WS 均记录）。
-  - `POST /control/audit/list` 现按调用者角色返回 `data.scope`（`"self"` 或 `"all"`）：**`duty` 与 `admin` 只能看到自己的操作条目（`actor == 自身 key id`，`scope: "self"`），且响应省略 `ip` 字段**；仅 `root` 可查看全量条目（`scope: "all"`）并包含 `ip` 字段。
-  - *English (BREAKING for `admin`)*: Control audit entries now record the remote `ip`. `POST /control/audit/list` now includes `data.scope: "self" | "all"`: both `duty` and `admin` see **only their own entries** (`scope: "self"`) and the `ip` field is omitted; only `root` sees all entries (`scope: "all"`) with `ip` included.
+  - `POST /control/audit/list` 仅返回常规控制审计（绝不包含危险区或终端审计条目），并按调用者角色返回 `data.scope`（`"self"` 或 `"all"`）：**`duty` 与 `admin` 只能看到自己的操作条目（`actor == 自身 key id`，`scope: "self"`），且响应省略 `ip` 字段**；仅 `root` 可查看全量条目（`scope: "all"`）并包含 `ip` 字段。
+  - *English (BREAKING for `admin`)*: Control audit entries now record the remote `ip`. `POST /control/audit/list` only ever returns control audit entries (never danger or terminal audit entries) and includes `data.scope: "self" | "all"`: both `duty` and `admin` see **only their own entries** (`scope: "self"`) and the `ip` field is omitted; only `root` sees all entries (`scope: "all"`) with `ip` included.
 - **出厂重置（仅本地控制台）/ Factory Reset (Local Console Only)**：
   - 唯一清除或重建已锁定 `root` Key 的方式是本地控制台双步确认：`sldataapi factory-reset` 会先列出将删除的文件清单与将保留的审计文件清单，并签发 120 秒有效的 6 位随机确认码；随后执行 `sldataapi factory-reset confirm <code> ERASE` 才会执行清空。错误或过期的确认码一律拒绝且不删除任何文件。
   - **清空**：SLDataAPI 配置与数据目录下的全部状态与配置文件（`apikey.config` 含 `root`、自签 TLS 证书与密码 `sld_tls.pfx`/`sld_tls.pwd`、`reports.json`、`update_check_state.json`、缓存、以及插件 `config.yml`，重启后按默认值重新生成）。
-  - **保留**：控制审计日志与终端审计日志（即使 `terminal_audit_log` 指向外部路径也会保留）。清空后自动调用 LabAPI `Server.Restart()` 重启服务器。无任何 HTTP/WS 端点。
-  - *English*: Factory reset is local-console-only with two-step confirmation (`sldataapi factory-reset` lists exact delete/keep paths and issues a 6-character code valid for 120s; `sldataapi factory-reset confirm <code> ERASE` executes it; wrong/expired codes delete nothing). It wipes all SLDataAPI state and config files (including `apikey.config` / `root`, generated TLS cert/password, reports, caches, and plugin `config.yml`), **keeps** control and terminal audit logs (including custom `terminal_audit_log` paths), and restarts the server via LabAPI. No HTTP/WS endpoint exists.
+  - **保留**：控制审计日志、终端审计日志与危险区审计日志（含 `danger-audit*` 及自定义 `terminal_audit_log` / `danger_audit_log` 路径）。清空后自动调用 LabAPI `Server.Restart()` 重启服务器。无任何 HTTP/WS 端点。
+  - *English*: Factory reset is local-console-only with two-step confirmation (`sldataapi factory-reset` lists exact delete/keep paths and issues a 6-character code valid for 120s; `sldataapi factory-reset confirm <code> ERASE` executes it; wrong/expired codes delete nothing). It wipes all SLDataAPI state and config files (including `apikey.config` / `root`, generated TLS cert/password, reports, caches, and plugin `config.yml`), **keeps** control, terminal, and danger audit logs (including `danger-audit*` and custom `terminal_audit_log` / `danger_audit_log` paths), and restarts the server via LabAPI. No HTTP/WS endpoint exists.
 - 权限插件收窄 RemoteAdmin 时，仍建议同时拒绝 `sldataapi` / `slda` 的其它子命令。
 
 ### 同端口自签 TLS
@@ -324,20 +329,38 @@ Content-Type: application/json
 
 *English*: Every `/control/danger/*` endpoint replaces normal `EndpointAcl` with `DangerZoneGate` (checked in exact order after `tls_mode: required` / `control_enabled` / transport mismatch): (1) unauthenticated → `401 unauthorized`, (2) `danger_zone_enabled: false` → `404 danger_zone_disabled`, (3) not SLDataAPI native TLS (reverse-proxy headers ignored, no toggle) → `403 danger_zone_tls_required`, (4) key is not `root` → `403 danger_zone_root_required`.
 
-所有危险区调用本身都会记入控制审计日志 `control_log.json`（含远端 IP；文件写入的 `data_base64` 仅记长度，终端命令经脱敏器打码）。
+#### 独立受保护的危险区审计与文件保护 / Separate Protected Danger Audit & File Protection
 
-#### 1. 无沙箱全文件系统 / Full Unjailed Fileroot (`/control/danger/files/*`)
+- **独立 JSONL 文件**：所有 `/control/danger/*` 调用（包括只读端点 `files/list|stat|read|read_chunk`、`audit/query`、`audit/export`、`terminal/exec`、`terminal/ws`）以及已鉴权的 403 门控拒绝（来自 HTTP、`/ws/control` `call` 与 `/control/danger/terminal/ws` 握手的 `danger_zone_tls_required` / `danger_zone_root_required`，记为 `success: false`）均追加写入独立的 `danger-audit.log`（不再写入 `control_log.json`）；**不记录**未鉴权 401 与 404 `danger_zone_disabled`。每行 JSON 包含 `utc`（ISO-8601 `"o"`）、`key_id`、`ip`、`endpoint`、`body`（终端命令脱敏，`data_base64` 与其他大字段折叠为 `<base64 N chars>` / `<text N chars>` 长度标记）、`success`、`status`、`message`。
+- **配置与保留策略**：`danger_audit_log`（默认空 = `<配置目录>/danger-audit.log`，相对路径按配置目录解析）；`danger_audit_max_records`（默认 `100000`，`≤0` 取默认，上限钳制 `10000000`）。锁内追加写入并在内存维护行数（启动时扫描初始化）；当行数严格超过上限 10% 时原子重写（临时文件 + 替换）保留最新 `danger_audit_max_records` 条。写盘失败仅记 Error 日志，绝不中断业务请求。
+- **可见性与非 root 文件保护（`AuditFileGuard`）**：仅持有 `root` Key 且经原生 TLS 的调用方可通过 `/control/danger/audit/*` 或 `/control/danger/files/*` 读取审计文件。所有已注册审计文件路径（`control_log.json`、自定义或默认 `terminal_audit_log` / `danger_audit_log` 及其 `.tmp`/`.bak`/轮转变体）以及文件名模式（`control_log*`、`terminal-audit*`、`danger-audit*`，Windows 下大小写不敏感）在全部非 root 文件/日志路径上强制拦截：
+  - 受限 `/control/files/*`（含 `list`/`read`/`write`/`stat`/`read_chunk`/`write_chunk` 及覆盖/写入尝试）一律返回 HTTP `403` `forbidden`（文案不泄露文件内容或路径），且 `files/list` 省略全部受保护文件；
+  - `/control/logs`（名称/相对/绝对路径读取与文件列表）永远不列出、不读取任何受保护审计文件（即使 `log_directory` 指向插件配置目录）；
+  - `/control/audit/list` 仅返回常规控制审计，永不包含危险区或终端审计条目。
+- *English*: Every `/control/danger/*` call (including read-only endpoints `files/list|stat|read|read_chunk`, `audit/query`, `audit/export`, `terminal/exec`, `terminal/ws`) plus authenticated 403 gate denials (`danger_zone_tls_required` / `danger_zone_root_required` across HTTP, WS `call`, and WS terminal handshake, logged with `success: false`) is appended to a dedicated JSON Lines file (`danger_audit_log`, default `<configDir>/danger-audit.log`; **not** `control_log.json`). Unauthenticated 401s and 404 `danger_zone_disabled` are not logged. Each line has `{utc, key_id, ip, endpoint, body, success, status, message}` (commands redacted; `data_base64` and other large fields replaced by length markers). Retention is controlled by `danger_audit_max_records` (default `100000`, `<=0` -> default, clamped max `10000000`): writes are lock-protected and append-only with an in-memory line counter initialized at startup; once count exceeds the cap by more than 10%, the file is atomically rewritten (tmp + replace) keeping the newest cap records. Write errors are logged without failing requests. Only `root` over native TLS can read audit files (via `/control/danger/audit/*` or `/control/danger/files/*`). `AuditFileGuard` blocks all registered audit paths (including custom `terminal_audit_log` / `danger_audit_log`) and `control_log*` / `terminal-audit*` / `danger-audit*` patterns (including rotated/`.tmp`/`.bak` variants, case-insensitive on Windows) on every non-root path: `/control/files/*` refuses with HTTP `403` `forbidden` without leaking contents and omits them from `files/list`; `/control/logs` never lists or reads them even if `log_directory` points at the config directory; `/control/audit/list` never includes danger or terminal entries.
 
-接受任意绝对路径，无目录沙箱、无扩展名白名单、无文件体积上限；相对路径一律 `400` `bad_request`；缺失路径 `404` `not_found`；未设 `overwrite: true` 时目标已存在返回 `409` `conflict`；IO 错误返回 `500` `internal_error`。既有的受限 `/control/files/*` 端点保持不变。
+#### 1. 无沙箱全文件系统与大文件限制 / Full Unjailed Fileroot & Large File Handling (`/control/danger/files/*`)
+
+接受任意绝对路径，无目录沙箱、无扩展名白名单；相对路径一律 `400` `bad_request`；缺失路径 `404` `not_found`；未设 `overwrite: true` 时目标已存在返回 `409` `conflict`；IO 错误返回 `500` `internal_error`。既有的受限 `/control/files/*` 端点保持不变（且对受保护审计文件返回 `403` `forbidden`）。
+
+- **体积上限与 413 错误码**：
+  - `danger_max_whole_file_bytes`（默认 `8388608` = 8 MiB，钳制 `1024..268435456`）：限制整文件 `files/read` 与 `files/write`。
+    - `files/read` 在读取前先检查文件大小；超出返回 `413` `danger_file_too_large`，`data: { code: "danger_file_too_large", limit_bytes, size, use: "read_chunk" }`。
+    - `files/write` 在 base64 解码前先按长度与填充估算解码字节数；超出返回 `413` `danger_file_too_large`，`data: { code: "danger_file_too_large", limit_bytes, use: "write_chunk" }`。
+  - `danger_max_chunk_bytes`（默认 `4194304` = 4 MiB，钳制 `1024..67108864`）：限制单次 `read_chunk` 的 `length`（省略时默认 `min(danger_max_chunk_bytes, 1048576)`）与单次 `write_chunk` 的估算解码载荷；超出在读取/解码前返回 `413` `danger_chunk_too_large`，`data: { code: "danger_chunk_too_large", limit_bytes }`。
+  - `danger_max_body_bytes`（默认 `16777216` = 16 MiB，钳制 `65536..536870912`）：限制 HTTP `POST /control/danger/files/write` 与 `write_chunk` 的请求体大小（其余所有危险区端点仍保持 `64 KiB` 请求体上限）。在 `HttpServer` 完成 `control_enabled` / `transport` / 鉴权 / `POST` / `DangerZoneGate` 预检之后、**分配或读取请求体之前**校验 `Content-Length`；超出返回 `413` `payload_too_large`，`data: { code: "payload_too_large", limit_bytes }`。缺失/非法/重复 `Content-Length` 或 `Transfer-Encoding` 请求均被拒绝，无法绕过上限。
+- **内存与流式行为 / Memory behaviour**：整文件 `read`/`write` 与分块 `write_chunk` 在分配/读取/解码前即拒绝超限请求；`write_chunk` 通过 `FileStream` 按 `offset` 直接流式落盘（不做整文件内存缓冲，保留 `truncate` 语义），大于 `danger_max_whole_file_bytes` 的文件可通过分块读写在有界内存内完整传输。
+- **WS `call` 通道 256 KiB 说明 / WS 256 KiB limit**：`/control`（`/ws/control`）单条 WebSocket 消息仍维持 `256 KiB` 上限；因此经 WS 分块传输时客户端应把单块控制在 **约 `≤ 180 KiB`**（预留 base64 膨胀与 JSON 信封空间），而 HTTP 通道可使用最高达 `danger_max_chunk_bytes` 的单块大小。
+- *English*: Size caps prevent unbounded memory allocation: `danger_max_whole_file_bytes` (default 8 MiB, clamp 1 KiB..256 MiB) guards whole-file `read`/`write` (`413 danger_file_too_large` with `use: "read_chunk"|"write_chunk"`); `danger_max_chunk_bytes` (default 4 MiB, clamp 1 KiB..64 MiB) guards `read_chunk` `length` (default `min(chunk_cap, 1048576)`) and `write_chunk` pre-decode estimated size (`413 danger_chunk_too_large`); `danger_max_body_bytes` (default 16 MiB, clamp 64 KiB..512 MiB) caps HTTP bodies on danger `write`/`write_chunk` (other danger endpoints keep the 64 KiB cap; checked after auth/gate pre-checks and before body allocation/read, returning `413 payload_too_large` with `{limit_bytes}`; missing/invalid `Content-Length` or `Transfer-Encoding` cannot bypass the cap). `files/read` checks file length before reading, `write`/`write_chunk` estimate decoded size from base64 length and padding before decoding, and `write_chunk` streams directly to disk via `FileStream` at `offset` without whole-file buffering. Over the `/ws/control` `call` channel, the 256 KiB WS message limit still applies (use `<= ~180 KiB` chunks over WS; use HTTP for chunks up to `danger_max_chunk_bytes`).
 
 | 端点 | 请求体 | 返回 `data` |
 |------|--------|-------------|
 | `POST /control/danger/files/list` | `{"path"}` | `{"path", "entries": [{"name","path","is_dir","size","modified_utc"}]}` |
 | `POST /control/danger/files/stat` | `{"path"}` | `{"exists","is_dir","size","modified_utc","created_utc"}` |
-| `POST /control/danger/files/read` | `{"path"}` | `{"data_base64","size"}` |
-| `POST /control/danger/files/read_chunk` | `{"path","offset","length"}` | `{"data_base64","offset","length","size","eof"}` |
-| `POST /control/danger/files/write` | `{"path","data_base64","overwrite":false}` | `{"path","size"}`（自动创建父目录） |
-| `POST /control/danger/files/write_chunk` | `{"path","offset","data_base64","truncate":false}` | `{"path","offset","written","size"}` |
+| `POST /control/danger/files/read` | `{"path"}` | `{"data_base64","size"}`（超整文件上限 → `413 danger_file_too_large`） |
+| `POST /control/danger/files/read_chunk` | `{"path","offset","length"?}` | `{"data_base64","offset","length","next_offset","total_bytes","size","eof"}`（`size` 为 `total_bytes` 别名；`length` 默认 `min(chunk_cap, 1048576)`） |
+| `POST /control/danger/files/write` | `{"path","data_base64","overwrite":false}` | `{"path","size"}`（自动创建父目录；超整文件上限 → `413 danger_file_too_large`） |
+| `POST /control/danger/files/write_chunk` | `{"path","offset","data_base64","truncate":false}` | `{"path","offset","written","next_offset","total_bytes","size"}`（超块上限 → `413 danger_chunk_too_large`） |
 | `POST /control/danger/files/delete` | `{"path","recursive":false}` | `{"path","deleted":true,"is_dir"}` |
 | `POST /control/danger/files/mkdir` | `{"path"}` | `{"path","created":true}` |
 | `POST /control/danger/files/move` | `{"from","to","overwrite":false}` | `{"from","to","moved":true}` |
@@ -360,24 +383,30 @@ Content-Type: application/json
 | `terminal_max_session_seconds` | `1800` | WS 单会话最长存活秒数 / Maximum WS session lifetime |
 | `terminal_max_sessions` | `2` | 最大并发终端进程总数（`exec` 与 WS 共用，超限 `429 too_many_requests`）/ Shared max concurrent terminal processes |
 | `terminal_max_output_bytes` | `1048576` | 单次 `exec` 或单会话输出字节上限（1 MiB；WS 触顶以 `output_limit` 自动关闭）/ Output byte cap |
-| `terminal_audit_log` | `""` | 追加式 JSONL 审计日志路径；空 = 配置目录下 `terminal-audit.log` / Terminal audit JSONL path |
+| `terminal_audit_log` | `""` | 追加式 JSONL 终端审计日志路径；空 = 配置目录下 `terminal-audit.log`（受 `AuditFileGuard` 保护）/ Terminal audit JSONL path (protected) |
+| `danger_audit_log` | `""` | 危险区专用追加式 JSONL 审计日志路径；空 = 配置目录下 `danger-audit.log`（受 `AuditFileGuard` 保护）/ Danger audit JSONL path (protected) |
+| `danger_audit_max_records` | `100000` | 危险区审计最大保留条数（≤0 取默认，上限 10000000；超上限 10% 以上原子裁剪）/ Danger audit max retained records |
+| `danger_max_whole_file_bytes` | `8388608` | 危险区整文件 `read`/`write` 字节上限（8 MiB，钳制 1024..268435456；超限 413 `danger_file_too_large`）/ Whole-file read/write cap |
+| `danger_max_chunk_bytes` | `4194304` | 危险区分块 `read_chunk`/`write_chunk` 单块上限（4 MiB，钳制 1024..67108864；超限 413 `danger_chunk_too_large`）/ Single-chunk byte cap |
+| `danger_max_body_bytes` | `16777216` | 危险区 `write`/`write_chunk` HTTP 请求体上限（16 MiB，钳制 65536..536870912；超限 413 `payload_too_large`）/ HTTP body cap for danger writes |
 
 #### 3. 危险区全量合并审计 / Root Audit Query & Export (`/control/danger/audit/*`)
 
-- `POST /control/danger/audit/query`：支持 `{from?, to? (ISO-8601 UTC 或 unix ms), key_id?, endpoint? (精确或末尾 * 前缀), ip?, source? ("all"|"control"|"terminal", 默认 all), cursor?, limit? (默认 100，最大 1000)}`。合并 `control_log.json` 与 `terminal-audit.log`，按时间倒序（最新在前），返回 `data: { items: [...], next_cursor: string|null }`；游标不透明且稳定分页（翻页期间新增记录不会重复）。
-- `POST /control/danger/audit/export`：请求体 `{}`，返回 `data: { items: [...], count, exported_utc }`，包含全部合并记录且按时间正序（最旧在前）。
-- 统一条目字段：`{ source: "control"|"terminal", time_utc, key_id, ip, endpoint (如 "/control/..." 或 "terminal:exec"), success, message, ...来源详情字段 }`。
+- `POST /control/danger/audit/query`：支持 `{from?, to? (ISO-8601 UTC 或 unix ms), key_id?, endpoint? (精确或末尾 * 前缀), ip?, source? ("all"|"control"|"terminal"|"danger", 默认 all), cursor?, limit? (默认 100，最大 1000)}`。合并 `control_log.json`、`terminal-audit.log` 与 `danger-audit.log` 三个来源，按时间倒序（最新在前），返回 `data: { items: [...], next_cursor: string|null }`；游标不透明且在三来源间稳定分页（翻页期间新增记录不会重复）。
+- `POST /control/danger/audit/export`：请求体 `{}`，返回 `data: { items: [...], count, exported_utc }`，包含全部三来源合并记录且按时间正序（最旧在前）。
+- 统一条目字段：`{ source: "control"|"terminal"|"danger", time_utc, key_id, ip, endpoint (如 "/control/..." 或 "terminal:exec"), success, message, ...来源详情字段 }`；其中 `source: "danger"` 条目包含 `{ source: "danger", time_utc, key_id, ip, endpoint, success, message, body, status }`。
+- *English*: `/control/danger/audit/query` accepts `source: "all" | "control" | "terminal" | "danger"` (`all` merges `control_log.json`, `terminal-audit.log`, and `danger-audit.log`) with stable cursor paging across all three sources; `/export` returns all merged entries oldest-first. Danger items have `{source:"danger", time_utc, key_id, ip, endpoint, success, message, body, status}`.
 
 ### 日志空间使用状态与告警 / Log Usage Status & Warning
 
-- 配置阈值（按四个分类独立判定，**严格大于**阈值才告警，等于阈值不算超限）：
+- 配置阈值（按五个分类独立判定，**严格大于**阈值才告警，等于阈值不算超限）：
   - `log_warn_total_bytes`（默认 `1073741824`，1 GiB）→ `reason: "too_large"`，`code: "logs_too_large"`
   - `log_warn_file_bytes`（默认 `104857600`，100 MiB）→ `reason: "file_too_large"`，`code: "logs_file_too_large"`
   - `log_warn_file_count`（默认 `1000`）→ `reason: "too_many_files"`，`code: "logs_too_many_files"`
-- 四个固定分类：`control_audit`、`terminal_audit`、`sldataapi`（SLDataAPI 自身 `.log`，无则为 0）、`server`（既有 `ServerLogService` 日志目录）。
+- 五个固定分类（按序）：`control_audit`、`terminal_audit`、`danger_audit`（仅统计文件数与字节数，绝不暴露任何内容）、`sldataapi`（SLDataAPI 自身 `.log`，已排除上述全部三类审计文件，避免重复计数，无则为 0）、`server`（既有 `ServerLogService` 日志目录，同样排除受保护审计文件）。
 - **`POST /control/logs/status`**（只读，`duty` / `admin` / `root` 默认均可调用）：返回顶层 `"success": true`, `"code": "logs_size_warning"`, `"lang"`, 以及 `"data": { "code": "logs_size_warning", "warning": bool, "level": "warning", "items": [...] }`。每项包含 `category`, `file_count`, `total_bytes`, `largest_file_bytes`, `reasons`, `codes`, `code`（首个 code 或 `""`）, `limit_bytes`, `limit_file_bytes`, `limit_count`, `message`（本地化兜底文案，无告警原因时为 `""`；机器码为稳定契约）。
 - **WS 事件 `logs.size_warning`**（经 `/ws/control` 现有事件帧推送，不自动消除）：后台每 60 秒扫描一次。鉴权建连后若 `warning: true` 且该 Key 有权读取 `/control/logs/status` 则立即推送一次；之后每当告警状态（`warning` 标志或任意分类的 `reasons` 集合）发生变化时（包括恢复为 `warning: false`，仍带 `code: "logs_size_warning"`）向所有已连接且有权读取 `/control/logs/status` 的会话推送一次；状态未变不重复推送。
-- *English*: `POST /control/logs/status` (read-only, allowed by default for `duty`, `admin`, and `root`) reports usage across all 4 categories (`control_audit`, `terminal_audit`, `sldataapi`, `server`) against per-category thresholds (`log_warn_total_bytes`, `log_warn_file_bytes`, `log_warn_file_count`; strict `>`, equal to limit is not over) with stable codes `logs_size_warning`, `logs_too_large`, `logs_too_many_files`, `logs_file_too_large`. Over `/ws/control`, the `logs.size_warning` event (same `data` payload) is pushed once after auth if `warning` is `true`, and on every state transition (including back to `warning: false`) to all authenticated sessions authorized for `/control/logs/status`.
+- *English*: `POST /control/logs/status` (read-only, allowed by default for `duty`, `admin`, and `root`) reports usage counts/sizes only (never file contents) across all 5 categories in order (`control_audit`, `terminal_audit`, `danger_audit`, `sldataapi`, `server`; `sldataapi` and `server` exclude all three audit files to prevent double counting) against per-category thresholds (`log_warn_total_bytes`, `log_warn_file_bytes`, `log_warn_file_count`; strict `>`, equal to limit is not over) with stable codes `logs_size_warning`, `logs_too_large`, `logs_too_many_files`, `logs_file_too_large`. Over `/ws/control`, the `logs.size_warning` event (same `data` payload) is pushed once after auth if `warning` is `true`, and on every state transition (including back to `warning: false`) to all authenticated sessions authorized for `/control/logs/status`.
 
 ## 🌐 生态
 

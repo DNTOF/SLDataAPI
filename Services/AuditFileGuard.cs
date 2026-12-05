@@ -1,0 +1,186 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace SLDataAPI.Services;
+
+/// <summary>
+/// 非 root 文件路径尝试访问受保护审计文件时抛出的异常（由控制面统一映射为 HTTP 403 <c>forbidden</c>）。
+/// </summary>
+public sealed class ProtectedAuditFileException : UnauthorizedAccessException
+{
+    public ProtectedAuditFileException(string message) : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// 受保护审计文件守卫（纯逻辑，仅依赖 BCL + Localization，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接）。
+///
+/// 保护范围（在所有非 root 文件/日志路径上强制拦截，仅限 root-only 的 <c>/control/danger/files/*</c> 与 <c>/control/danger/audit/*</c> 可读）：
+///   1. 已注册的审计文件路径（<c>control_log.json</c>、自定义/默认 <c>terminal_audit_log</c>、自定义/默认 <c>danger_audit_log</c>）及其 <c>.tmp</c>/<c>.bak</c>/轮转后缀变体；
+///   2. 文件名前缀模式：<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>（含轮转 / <c>.tmp</c> / <c>.bak</c> 变体；Windows 大小写不敏感）。
+/// </summary>
+public static class AuditFileGuard
+{
+    private static readonly object RegistryLock = new object();
+    private static readonly List<string> RegisteredPaths = new List<string>();
+
+    private static readonly string[] ProtectedNamePrefixes =
+    {
+        "control_log",
+        "terminal-audit",
+        "danger-audit",
+    };
+
+    /// <summary>注册一个受保护的审计文件路径（插件启用时调用，支持自定义路径）。</summary>
+    public static void RegisterProtectedPath(string? path)
+    {
+        string? normalized = TryNormalizePath(path);
+        if (string.IsNullOrEmpty(normalized))
+            return;
+
+        StringComparison cmp = DefaultComparison;
+        lock (RegistryLock)
+        {
+            for (int i = 0; i < RegisteredPaths.Count; i++)
+            {
+                if (string.Equals(RegisteredPaths[i], normalized, cmp))
+                    return;
+            }
+            RegisteredPaths.Add(normalized!);
+        }
+    }
+
+    /// <summary>批量注册受保护审计文件路径。</summary>
+    public static void RegisterProtectedPaths(IEnumerable<string?>? paths)
+    {
+        if (paths == null)
+            return;
+        foreach (string? p in paths)
+            RegisterProtectedPath(p);
+    }
+
+    /// <summary>清空已注册路径（插件重载或单元测试隔离时调用）。</summary>
+    public static void ClearRegisteredPaths()
+    {
+        lock (RegistryLock)
+            RegisteredPaths.Clear();
+    }
+
+    /// <summary>返回当前已注册的受保护审计路径快照。</summary>
+    public static IReadOnlyList<string> GetRegisteredPaths()
+    {
+        lock (RegistryLock)
+            return RegisteredPaths.ToArray();
+    }
+
+    /// <summary>判断文件名是否命中受保护审计文件模式（<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>）。</summary>
+    public static bool MatchesAuditFileName(string? fileName, bool? caseInsensitive = null)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+            return false;
+
+        string name = fileName!.Trim();
+        StringComparison cmp = GetComparison(caseInsensitive);
+        foreach (string prefix in ProtectedNamePrefixes)
+        {
+            if (name.StartsWith(prefix, cmp))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 判断目标路径是否为受保护的审计文件（命中已注册路径或其后缀变体，或文件名命中受保护模式）。
+    /// </summary>
+    public static bool IsProtected(string? fullPath, bool? caseInsensitive = null)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath))
+            return false;
+
+        string trimmed = fullPath!.Trim();
+        string normalized = TryNormalizePath(trimmed) ?? trimmed;
+        string name = ExtractFileName(normalized);
+        if (MatchesAuditFileName(name, caseInsensitive))
+            return true;
+
+        StringComparison cmp = GetComparison(caseInsensitive);
+        string[] snapshot;
+        lock (RegistryLock)
+            snapshot = RegisteredPaths.ToArray();
+
+        foreach (string reg in snapshot)
+        {
+            if (string.Equals(normalized, reg, cmp))
+                return true;
+            // 同时保护已注册自定义路径的临时/备份/轮转变体（如 custom-term.jsonl.tmp / .bak / .1）
+            if (normalized.Length > reg.Length + 1 &&
+                normalized[reg.Length] == '.' &&
+                normalized.StartsWith(reg, cmp))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>若目标路径属于受保护审计文件，立即抛出 <see cref="ProtectedAuditFileException"/>（不泄露路径或内容）。</summary>
+    public static void EnsureAllowedForNonRoot(string? fullPath, bool? caseInsensitive = null)
+    {
+        if (IsProtected(fullPath, caseInsensitive))
+            throw new ProtectedAuditFileException(Localization.ProtectedAuditFileForbidden);
+    }
+
+    /// <summary>过滤掉列表中所有受保护审计文件（供非 root 文件/日志列表复用与单测）。</summary>
+    public static IEnumerable<string> FilterAllowedPaths(IEnumerable<string>? paths, bool? caseInsensitive = null)
+    {
+        if (paths == null)
+            yield break;
+
+        foreach (string p in paths)
+        {
+            if (!IsProtected(p, caseInsensitive))
+                yield return p;
+        }
+    }
+
+    private static StringComparison DefaultComparison =>
+        Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private static StringComparison GetComparison(bool? caseInsensitive) =>
+        (caseInsensitive ?? (Path.DirectorySeparatorChar == '\\'))
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+    private static string ExtractFileName(string path)
+    {
+        string trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (trimmed.Length == 0)
+            return "";
+        int slash = Math.Max(trimmed.LastIndexOf('/'), trimmed.LastIndexOf('\\'));
+        return slash >= 0 ? trimmed.Substring(slash + 1) : trimmed;
+    }
+
+    private static string? TryNormalizePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try
+        {
+            string full = Path.GetFullPath(path!.Trim());
+            string? root = Path.GetPathRoot(full);
+            if (!string.Equals(full, root, StringComparison.Ordinal))
+                full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return full;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

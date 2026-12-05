@@ -288,6 +288,36 @@ public class Config
     /// </summary>
     public string TerminalAuditLog { get; set; } = "";
 
+    /// <summary>
+    /// 危险区调用专用追加式审计日志路径（JSON Lines 格式）。
+    /// 留空 = 插件配置目录下的 <c>danger-audit.log</c>；相对路径按插件配置目录解析。
+    /// </summary>
+    public string DangerAuditLog { get; set; } = "";
+
+    /// <summary>
+    /// 危险区审计日志保留的最大记录条数，默认 100000（≤0 取默认值，最大钳制到 10000000）。
+    /// 写入计数超过上限 10% 以上时原子重写并保留最新的上限条记录。
+    /// </summary>
+    public int DangerAuditMaxRecords { get; set; } = 100000;
+
+    /// <summary>
+    /// 危险区整文件读写（<c>/control/danger/files/read</c> 与 <c>write</c>）单次允许的最大文件字节数，
+    /// 默认 8388608（8 MiB；≤0 取默认值，钳制范围 1024..268435456）。超出返回 413 <c>danger_file_too_large</c>。
+    /// </summary>
+    public long DangerMaxWholeFileBytes { get; set; } = 8388608L;
+
+    /// <summary>
+    /// 危险区分块读写（<c>/control/danger/files/read_chunk</c> 与 <c>write_chunk</c>）单块允许的最大原始字节数，
+    /// 默认 4194304（4 MiB；≤0 取默认值，钳制范围 1024..67108864）。超出返回 413 <c>danger_chunk_too_large</c>。
+    /// </summary>
+    public long DangerMaxChunkBytes { get; set; } = 4194304L;
+
+    /// <summary>
+    /// 危险区文件写入（<c>/control/danger/files/write</c> 与 <c>write_chunk</c>）HTTP 请求体最大字节数，
+    /// 默认 16777216（16 MiB；≤0 取默认值，钳制范围 65536..536870912）。超出在读体前返回 413 <c>payload_too_large</c>。
+    /// </summary>
+    public long DangerMaxBodyBytes { get; set; } = 16777216L;
+
     // ================== 日志空间使用告警（按分类分别计算） ==================
 
     /// <summary>单分类日志总字节数告警阈值（严格超过触发 <c>too_large</c> / <c>logs_too_large</c>），默认 1 GiB。</summary>

@@ -159,8 +159,10 @@ public static class FileService
 
         foreach (string d in Directory.GetDirectories(full))
         {
-            var info = new DirectoryInfo(d);
             string fullD = Path.GetFullPath(d);
+            if (AuditFileGuard.IsProtected(fullD))
+                continue;
+            var info = new DirectoryInfo(d);
             bool prot = IsProtected(fullD) || IsWindowsDir(fullD) || IsGameDataDir(fullD);
             entries.Add(new
             {
@@ -175,8 +177,10 @@ public static class FileService
 
         foreach (string f in Directory.GetFiles(full))
         {
-            var info = new FileInfo(f);
             string fullF = Path.GetFullPath(f);
+            if (AuditFileGuard.IsProtected(fullF))
+                continue; // 受保护审计文件从非 root 文件列表中完全省略
+            var info = new FileInfo(f);
             bool prot = IsProtected(fullF) || !IsConfigExtension(fullF);
             entries.Add(new
             {

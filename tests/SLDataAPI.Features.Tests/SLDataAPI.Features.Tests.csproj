@@ -26,8 +26,12 @@
     <Compile Include="..\..\Config.cs" Link="Config.cs" />
     <Compile Include="..\..\Auth\EndpointAcl.cs" Link="EndpointAcl.cs" />
     <Compile Include="..\..\Auth\RootKeyPolicy.cs" Link="RootKeyPolicy.cs" />
+    <Compile Include="..\..\Auth\ControlAuditView.cs" Link="ControlAuditView.cs" />
     <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
     <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
+    <Compile Include="..\..\Services\AuditFileGuard.cs" Link="AuditFileGuard.cs" />
+    <Compile Include="..\..\Services\DangerLimits.cs" Link="DangerLimits.cs" />
+    <Compile Include="..\..\Services\DangerAuditStore.cs" Link="DangerAuditStore.cs" />
     <Compile Include="..\..\Services\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
     <Compile Include="..\..\Services\TerminalPolicy.cs" Link="TerminalPolicy.cs" />
     <Compile Include="..\..\Services\TerminalAuditLogger.cs" Link="TerminalAuditLogger.cs" />

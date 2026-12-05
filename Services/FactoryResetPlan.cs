@@ -48,7 +48,7 @@ public sealed class FactoryResetChallenge
 ///
 /// 清理范围：插件配置目录与数据目录下的全部 SLDataAPI 状态与配置文件（apikey.config 含 root、
 /// 自签 TLS 证书与密码文件、reports.json、update_check_state.json、一次性文件、缓存与插件 config.yml）。
-/// 保留范围：控制审计日志与终端审计日志（包括 terminal_audit_log 指向其他路径时）。
+/// 保留范围：控制审计日志、终端审计日志与危险区审计日志（包括自定义路径指向其他目录时）。
 /// </summary>
 public static class FactoryResetPlan
 {
@@ -236,22 +236,28 @@ public static class FactoryResetPlan
         return failedDeletes.Count == 0;
     }
 
-    /// <summary>判断文件名是否为控制/终端审计日志（含可能的轮转文件）。</summary>
+    /// <summary>判断文件名是否为控制/终端/危险区审计日志（含可能的轮转或备份文件）。</summary>
     public static bool IsKnownAuditFileName(string? fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName))
             return false;
         string name = fileName!.Trim();
         if (name.Equals("control_log.json", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("terminal-audit.log", StringComparison.OrdinalIgnoreCase))
+            name.Equals("terminal-audit.log", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("danger-audit.log", StringComparison.OrdinalIgnoreCase))
             return true;
 
         if (name.StartsWith("control_log", StringComparison.OrdinalIgnoreCase) &&
-            (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)))
+            (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) ||
+             name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)))
             return true;
 
         if (name.StartsWith("terminal-audit", StringComparison.OrdinalIgnoreCase) &&
-            (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)))
+            (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ||
+             name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        if (name.StartsWith("danger-audit", StringComparison.OrdinalIgnoreCase))
             return true;
 
         return false;

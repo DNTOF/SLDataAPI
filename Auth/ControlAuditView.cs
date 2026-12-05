@@ -40,6 +40,21 @@ public static class ControlAuditView
     public static string ScopeForViewer(string? viewerTemplate) =>
         IsPrivilegedViewer(viewerTemplate) ? ScopeAll : ScopeSelf;
 
+    /// <summary>条目是否属于常规控制审计（排除危险区路径与终端审计条目，确保 /control/audit/list 永不混入危险区或终端记录）。</summary>
+    public static bool IsControlAuditEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint))
+            return true;
+
+        string ep = endpoint!.Trim();
+        if (ep.Equals("/control/danger", StringComparison.OrdinalIgnoreCase) ||
+            ep.StartsWith("/control/danger/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (ep.StartsWith("terminal:", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
+    }
+
     /// <summary>查看者是否可看到该条审计记录本身（root 看全量，admin / duty 仅看自己）。</summary>
     public static bool CanSeeEntry(string? entryActor, string? viewerId, string? viewerTemplate)
     {

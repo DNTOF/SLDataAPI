@@ -135,22 +135,168 @@ public class DangerFileServiceTests : IDisposable
         Assert.Equal(200, w2.Status);
         Assert.Equal("Hello123ld", File.ReadAllText(path));
 
-        // 读取分块并检查 eof
+        // 读取分块并检查 next_offset / total_bytes / size / eof
         var r1 = ToJObject(DangerFileService.ReadChunk(path, 0, 5).Data!);
         Assert.Equal("Hello", Encoding.ASCII.GetString(Convert.FromBase64String((string)r1["data_base64"]!)));
         Assert.Equal(0L, (long)r1["offset"]!);
         Assert.Equal(5, (int)r1["length"]!);
+        Assert.Equal(5L, (long)r1["next_offset"]!);
+        Assert.Equal(10L, (long)r1["total_bytes"]!);
         Assert.Equal(10L, (long)r1["size"]!);
         Assert.False((bool)r1["eof"]!);
 
         var r2 = ToJObject(DangerFileService.ReadChunk(path, 5, 100).Data!);
         Assert.Equal("123ld", Encoding.ASCII.GetString(Convert.FromBase64String((string)r2["data_base64"]!)));
+        Assert.Equal(10L, (long)r2["next_offset"]!);
+        Assert.Equal(10L, (long)r2["total_bytes"]!);
+        Assert.Equal(10L, (long)r2["size"]!);
         Assert.True((bool)r2["eof"]!);
 
         // truncate=true 截断到 offset + written
         var w3 = DangerFileService.WriteChunk(path, 2, Convert.ToBase64String(Encoding.ASCII.GetBytes("XY")), truncate: true);
         Assert.Equal(200, w3.Status);
+        var w3Obj = ToJObject(w3.Data!);
+        Assert.Equal(2L, (long)w3Obj["offset"]!);
+        Assert.Equal(2, (int)w3Obj["written"]!);
+        Assert.Equal(4L, (long)w3Obj["next_offset"]!);
+        Assert.Equal(4L, (long)w3Obj["total_bytes"]!);
+        Assert.Equal(4L, (long)w3Obj["size"]!);
         Assert.Equal("HeXY", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void WholeFileAndChunkCaps_EnforceExactBoundariesAndRefuseBeforeDecodeOrRead()
+    {
+        var limits = new DangerLimits(maxWholeFileBytes: 2048, maxChunkBytes: 1024, maxBodyBytes: 65536);
+
+        // 1. 整文件写：恰好等于 cap（2048）允许，cap+1（2049）返回 413 danger_file_too_large
+        string exactFile = Path.Combine(_tempDir, "exact.bin");
+        byte[] exactData = new byte[2048];
+        for (int i = 0; i < exactData.Length; i++) exactData[i] = (byte)(i % 251);
+
+        var writeExact = DangerFileService.Write(exactFile, Convert.ToBase64String(exactData), overwrite: true, limits);
+        Assert.Equal(200, writeExact.Status);
+
+        byte[] overWhole = new byte[2049];
+        var writeOver = DangerFileService.Write(exactFile, Convert.ToBase64String(overWhole), overwrite: true, limits);
+        Assert.Equal(413, writeOver.Status);
+        Assert.Equal(Localization.CodeDangerFileTooLarge, writeOver.Code);
+        var writeOverData = ToJObject(writeOver.Data!);
+        Assert.Equal(2048, (int)writeOverData["limit_bytes"]!);
+        Assert.Equal("write_chunk", (string?)writeOverData["use"]);
+
+        // 证明在 base64 解码前即拒绝：传入超长非法 base64（若先解码会回 400 bad_request，此处必回 413）
+        string oversizedGarbageB64 = new string('!', 4000);
+        var writeGarbage = DangerFileService.Write(exactFile, oversizedGarbageB64, overwrite: true, limits);
+        Assert.Equal(413, writeGarbage.Status);
+        Assert.Equal(Localization.CodeDangerFileTooLarge, writeGarbage.Code);
+
+        // 2. 整文件读：恰好等于 cap（2048）允许，cap+1（2049）在读取前返回 413 danger_file_too_large
+        var readExact = DangerFileService.Read(exactFile, limits);
+        Assert.Equal(200, readExact.Status);
+        Assert.Equal(exactData, Convert.FromBase64String((string)ToJObject(readExact.Data!)["data_base64"]!));
+
+        string largeFile = Path.Combine(_tempDir, "over_whole.bin");
+        File.WriteAllBytes(largeFile, overWhole);
+        var readOver = DangerFileService.Read(largeFile, limits);
+        Assert.Equal(413, readOver.Status);
+        Assert.Equal(Localization.CodeDangerFileTooLarge, readOver.Code);
+        var readOverData = ToJObject(readOver.Data!);
+        Assert.Equal(2048, (int)readOverData["limit_bytes"]!);
+        Assert.Equal(2049L, (long)readOverData["size"]!);
+        Assert.Equal("read_chunk", (string?)readOverData["use"]);
+
+        // 3. 分块读：省略 length 时默认取 min(chunkCap, 1048576) = 1024；== chunkCap 允许，chunkCap+1 返回 413 danger_chunk_too_large
+        var readDefaultChunk = DangerFileService.ReadChunk(largeFile, 0, requestedLength: null, limits);
+        Assert.Equal(200, readDefaultChunk.Status);
+        var readDefData = ToJObject(readDefaultChunk.Data!);
+        Assert.Equal(1024, (int)readDefData["length"]!);
+        Assert.Equal(1024L, (long)readDefData["next_offset"]!);
+        Assert.Equal(2049L, (long)readDefData["total_bytes"]!);
+        Assert.Equal(2049L, (long)readDefData["size"]!);
+        Assert.False((bool)readDefData["eof"]!);
+
+        var readExactChunk = DangerFileService.ReadChunk(largeFile, 0, requestedLength: 1024, limits);
+        Assert.Equal(200, readExactChunk.Status);
+
+        var readOverChunk = DangerFileService.ReadChunk(largeFile, 0, requestedLength: 1025, limits);
+        Assert.Equal(413, readOverChunk.Status);
+        Assert.Equal(Localization.CodeDangerChunkTooLarge, readOverChunk.Code);
+        Assert.Equal(1024, (int)ToJObject(readOverChunk.Data!)["limit_bytes"]!);
+
+        // 4. 分块写：== chunkCap 允许，chunkCap+1 与超大非法 base64 在解码前即返回 413 danger_chunk_too_large
+        string chunkTarget = Path.Combine(_tempDir, "chunk_cap.bin");
+        Assert.Equal(200, DangerFileService.WriteChunk(chunkTarget, 0, Convert.ToBase64String(new byte[1024]), truncate: true, limits).Status);
+
+        var wcOver = DangerFileService.WriteChunk(chunkTarget, 0, Convert.ToBase64String(new byte[1025]), truncate: false, limits);
+        Assert.Equal(413, wcOver.Status);
+        Assert.Equal(Localization.CodeDangerChunkTooLarge, wcOver.Code);
+        Assert.Equal(1024, (int)ToJObject(wcOver.Data!)["limit_bytes"]!);
+
+        var wcGarbage = DangerFileService.WriteChunk(chunkTarget, 0, new string('!', 2000), truncate: false, limits);
+        Assert.Equal(413, wcGarbage.Status);
+        Assert.Equal(Localization.CodeDangerChunkTooLarge, wcGarbage.Code);
+    }
+
+    [Fact]
+    public void FileLargerThanWholeCap_CanBeWrittenAndReadBackViaChunks()
+    {
+        // wholeCap = 4096, chunkCap = 1024；写入并读回 10000 字节（> wholeCap）的二进制文件
+        var limits = new DangerLimits(maxWholeFileBytes: 4096, maxChunkBytes: 1024, maxBodyBytes: 65536);
+        string bigPath = Path.Combine(_tempDir, "streamed_big.bin");
+
+        byte[] expected = new byte[10_000];
+        for (int i = 0; i < expected.Length; i++)
+            expected[i] = (byte)((i * 31 + 17) & 0xFF);
+
+        // 整文件写被 413 拒绝
+        Assert.Equal(413, DangerFileService.Write(bigPath, Convert.ToBase64String(expected), overwrite: true, limits).Status);
+
+        // 通过 write_chunk 逐块流式落盘
+        long offset = 0;
+        while (offset < expected.Length)
+        {
+            int sliceLen = (int)Math.Min(limits.MaxChunkBytes, expected.Length - offset);
+            byte[] slice = new byte[sliceLen];
+            Array.Copy(expected, offset, slice, 0, sliceLen);
+            bool isLast = offset + sliceLen >= expected.Length;
+
+            var wr = DangerFileService.WriteChunk(bigPath, offset, Convert.ToBase64String(slice), truncate: isLast, limits);
+            Assert.Equal(200, wr.Status);
+            var wrObj = ToJObject(wr.Data!);
+            Assert.Equal(offset, (long)wrObj["offset"]!);
+            Assert.Equal(sliceLen, (int)wrObj["written"]!);
+            Assert.Equal(offset + sliceLen, (long)wrObj["next_offset"]!);
+            Assert.Equal((long)wrObj["total_bytes"]!, (long)wrObj["size"]!);
+
+            offset = (long)wrObj["next_offset"]!;
+        }
+
+        // 整文件读被 413 拒绝
+        var wholeRead = DangerFileService.Read(bigPath, limits);
+        Assert.Equal(413, wholeRead.Status);
+        Assert.Equal(Localization.CodeDangerFileTooLarge, wholeRead.Code);
+
+        // 通过 read_chunk 逐块读回并拼装校验字节级一致
+        using var reconstructed = new MemoryStream();
+        long readOffset = 0;
+        bool eof = false;
+        int iterations = 0;
+        while (!eof && iterations++ < 50)
+        {
+            var rr = DangerFileService.ReadChunk(bigPath, readOffset, requestedLength: null, limits);
+            Assert.Equal(200, rr.Status);
+            var rrObj = ToJObject(rr.Data!);
+            byte[] part = Convert.FromBase64String((string)rrObj["data_base64"]!);
+            reconstructed.Write(part, 0, part.Length);
+            Assert.Equal(expected.Length, (long)rrObj["total_bytes"]!);
+            Assert.Equal(expected.Length, (long)rrObj["size"]!);
+            readOffset = (long)rrObj["next_offset"]!;
+            eof = (bool)rrObj["eof"]!;
+        }
+
+        Assert.True(eof);
+        Assert.Equal(expected, reconstructed.ToArray());
     }
 
     [Fact]

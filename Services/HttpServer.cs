@@ -199,13 +199,26 @@ public class HttpServer
                         string rawTarget = parts[1];
 
                         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        bool hasDuplicateContentLength = false;
+                        bool hasTransferEncoding = false;
                         for (int i = 1; i < headLines.Length; i++)
                         {
                             string line = headLines[i].TrimEnd('\r');
                             if (line.Length == 0) continue;
                             int idx = line.IndexOf(':');
                             if (idx <= 0) continue;
-                            headers[line.Substring(0, idx).Trim()] = line.Substring(idx + 1).Trim();
+                            string hName = line.Substring(0, idx).Trim();
+                            string hVal = line.Substring(idx + 1).Trim();
+                            if (string.Equals(hName, "Content-Length", StringComparison.OrdinalIgnoreCase) &&
+                                headers.ContainsKey("Content-Length"))
+                            {
+                                hasDuplicateContentLength = true;
+                            }
+                            if (string.Equals(hName, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasTransferEncoding = true;
+                            }
+                            headers[hName] = hVal;
                         }
 
                         string path = rawTarget;
@@ -224,26 +237,33 @@ public class HttpServer
                             return;
                         }
 
-                        // ---- 读请求体（Content-Length；普通请求上限 64KB，已通过原生 TLS + root 门控的危险区文件写入不受体积上限限制） ----
-                        long contentLength = 0;
-                        if (headers.TryGetValue("Content-Length", out var clStr) &&
-                            long.TryParse(clStr, out long cl) && cl > 0)
-                            contentLength = cl;
+                        // ---- 读请求体（Content-Length 严格校验；普通请求上限 64 KiB，危险区 write/write_chunk 经预检后受 danger_max_body_bytes 约束） ----
+                        headers.TryGetValue("Content-Length", out string? rawContentLength);
+                        if (!DangerLimits.TryParseHttpContentLength(
+                                rawContentLength,
+                                hasDuplicateContentLength,
+                                hasTransferEncoding,
+                                headLen - headEnd,
+                                out long contentLength,
+                                out string clErr))
+                        {
+                            SendJson(stream, 400, Err(clErr, Localization.CodeBadRequest));
+                            return;
+                        }
 
                         bool allowLargeDangerUpload = false;
-                        if (contentLength > 65536)
+                        if (contentLength > DangerLimits.StandardHttpBodyLimitBytes)
                         {
-                            bool isDangerFileWrite =
-                                string.Equals(path, "/control/danger/files/write", StringComparison.OrdinalIgnoreCase) ||
-                                string.Equals(path, "/control/danger/files/write_chunk", StringComparison.OrdinalIgnoreCase);
-
-                            if (!isDangerFileWrite)
+                            if (!DangerLimits.IsLargeBodyDangerPath(path))
                             {
-                                SendJson(stream, 413, Err(Localization.T("payload too large", "payload too large"), Localization.CodePayloadTooLarge));
+                                SendJson(stream, 413, Err(
+                                    Localization.PayloadTooLargeWithLimit(DangerLimits.StandardHttpBodyLimitBytes),
+                                    Localization.CodePayloadTooLarge,
+                                    new { code = Localization.CodePayloadTooLarge, limit_bytes = DangerLimits.StandardHttpBodyLimitBytes }));
                                 return;
                             }
 
-                            // 仅在危险区文件写入先通过 control_enabled / transport / auth / POST / DangerZoneGate 后才放行大请求体（防止未鉴权内存 DoS）
+                            // 仅在危险区文件写入先通过 control_enabled / transport / auth / POST / DangerZoneGate 后才校验大请求体上限（防止未鉴权内存 DoS）
                             if (!_config.ControlEnabled)
                             {
                                 SendJson(stream, 404, Err(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
@@ -279,12 +299,27 @@ public class HttpServer
                                 isRoot: prePrincipal.IsRoot);
                             if (!preGate.Allowed)
                             {
-                                SendJson(stream, preGate.Status, Err(preGate.Message, preGate.Code));
+                                DangerAuditService.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
+                                Log.Warn($"[SLDataAPI][Control] 危险区门控拒绝 key={prePrincipal.Id} template={prePrincipal.Template} tls={isTls} code={preGate.Code} path={path}");
+                                SendJson(stream, preGate.Status, Err(preGate.Message, preGate.Code, new { code = preGate.Code }));
                                 return;
                             }
-                            if (contentLength > int.MaxValue)
+                            int maxDangerBody = DangerLimits.ClampBodyBytes(_config.DangerMaxBodyBytes);
+                            if (contentLength > maxDangerBody)
                             {
-                                SendJson(stream, 413, Err(Localization.T("payload too large", "payload too large"), Localization.CodePayloadTooLarge));
+                                string tooLargeMsg = Localization.PayloadTooLargeWithLimit(maxDangerBody);
+                                DangerAuditService.Record(
+                                    prePrincipal.Id,
+                                    remoteIp,
+                                    path,
+                                    $"<payload too large: {contentLength} bytes>",
+                                    success: false,
+                                    status: 413,
+                                    message: tooLargeMsg);
+                                SendJson(stream, 413, Err(
+                                    tooLargeMsg,
+                                    Localization.CodePayloadTooLarge,
+                                    new { code = Localization.CodePayloadTooLarge, limit_bytes = maxDangerBody }));
                                 return;
                             }
                             allowLargeDangerUpload = true;
@@ -505,8 +540,9 @@ public class HttpServer
                         isRoot: principal?.IsRoot == true);
                     if (!gate.Allowed)
                     {
+                        DangerAuditService.RecordGateDenial(gate, principal?.Id, remoteIp, path, body);
                         Log.Warn($"[SLDataAPI][Control] 危险区门控拒绝 key={principal?.Id} template={principal?.Template} tls={isTls} code={gate.Code} path={path}");
-                        SendJson(stream, gate.Status, Err(gate.Message, gate.Code));
+                        SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }));
                         return;
                     }
                 }
@@ -610,11 +646,12 @@ public class HttpServer
         }
     }
 
-    private static string Err(string message, string? code = null) =>
+    private static string Err(string message, string? code = null, object? data = null) =>
         Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
         {
             success = false,
             message = message,
+            data = data,
             code = code ?? Localization.ErrorCodeFor(400, message),
         });
 

@@ -103,7 +103,7 @@ public sealed class LogCategoryStatusItem
     };
 }
 
-/// <summary>四分类日志空间使用状态汇总（同时用于 HTTP /control/logs/status 与 WS logs.size_warning 事件）。</summary>
+/// <summary>五分类日志空间使用状态汇总（同时用于 HTTP /control/logs/status 与 WS logs.size_warning 事件）。</summary>
 public sealed class LogUsageStatusReport
 {
     public string Code { get; } = LogUsagePolicy.CodeLogsSizeWarning;
@@ -152,7 +152,7 @@ public sealed class LogUsageStatusReport
 /// 日志空间使用评估、文件统计与状态跃迁检测（纯逻辑，无 Unity / LabAPI 依赖，可供单元测试直接链接）。
 ///
 /// 契约：
-///   - 固定包含 4 个分类：<c>control_audit</c>、<c>terminal_audit</c>、<c>sldataapi</c>、<c>server</c>；
+///   - 固定包含 5 个分类（按序）：<c>control_audit</c>、<c>terminal_audit</c>、<c>danger_audit</c>、<c>sldataapi</c>、<c>server</c>；
 ///   - 阈值严格大于（<c>&gt;</c>）才触发告警，等于阈值（<c>==</c>）不算超限；
 ///   - 稳定机器码：<c>logs_size_warning</c>、<c>logs_too_large</c>、<c>logs_too_many_files</c>、<c>logs_file_too_large</c>；
 ///   - <c>message</c> 仅作本地化兜底（无告警原因时为空串），机器码为稳定契约。
@@ -173,6 +173,7 @@ public static class LogUsagePolicy
 
     public const string CategoryControlAudit = "control_audit";
     public const string CategoryTerminalAudit = "terminal_audit";
+    public const string CategoryDangerAudit = "danger_audit";
     public const string CategorySlDataApi = "sldataapi";
     public const string CategoryServer = "server";
 
@@ -184,11 +185,12 @@ public static class LogUsagePolicy
     {
         CategoryControlAudit,
         CategoryTerminalAudit,
+        CategoryDangerAudit,
         CategorySlDataApi,
         CategoryServer,
     };
 
-    /// <summary>按固定四分类顺序评估日志占用状态（缺失分类自动补零）。</summary>
+    /// <summary>按固定五分类顺序评估日志占用状态（缺失分类自动补零）。</summary>
     public static LogUsageStatusReport Evaluate(
         IReadOnlyDictionary<string, LogCategoryMeasurement>? measurements,
         LogUsageLimits limits)
@@ -374,7 +376,7 @@ public sealed class LogUsageTransitionTracker
 
     public LogUsageTransitionTracker()
     {
-        // 默认初始基线：warning=false，四分类均无 reason
+        // 默认初始基线：warning=false，五分类均无 reason
         _lastSignature = LogUsagePolicy.Evaluate(null, LogUsageLimits.Default).ComputeStateSignature();
     }
 

@@ -17,7 +17,7 @@ namespace SLDataAPI.Commands;
 
 /// <summary>
 /// sldataapi factory-reset：仅限服务器本地控制台（ServerConsoleSender），双步确认后清空 SLDataAPI 配置与数据
-/// （含 root Key、TLS 证书与插件 config.yml），保留控制与终端审计日志，然后自动重启游戏服务器。
+/// （含 root Key、TLS 证书与插件 config.yml），保留控制、终端与危险区审计日志，然后自动重启游戏服务器。
 /// 不提供任何 HTTP / WS 端点。
 /// </summary>
 public sealed class FactoryResetCommand : ICommand, IUsageProvider
@@ -114,6 +114,7 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         // 先停止后台写状态的服务，避免文件删除后又立即被后台任务写回
         try { WsTerminalService.ShutdownAll(); } catch { /* ignore */ }
         try { TerminalService.Shutdown(); } catch { /* ignore */ }
+        try { DangerAuditService.Shutdown(); } catch { /* ignore */ }
         try { WsControlService.ShutdownAll(); } catch { /* ignore */ }
         try { ControlController.ClearFileUploads(); } catch { /* ignore */ }
         try { ControlController.ClearPluginStaged(); } catch { /* ignore */ }
@@ -187,6 +188,18 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         }
         if (!string.IsNullOrWhiteSpace(termAuditPath))
             protectedAudit.Add(termAuditPath);
+
+        string dangerAuditPath = DangerAuditService.FilePath;
+        if (string.IsNullOrWhiteSpace(dangerAuditPath))
+        {
+            var cfg = Plugin.Instance?.Config;
+            dangerAuditPath = DangerAuditStore.ResolveLogPath(cfg?.DangerAuditLog, ApiKeyService.ConfigDirectory);
+        }
+        if (!string.IsNullOrWhiteSpace(dangerAuditPath))
+            protectedAudit.Add(dangerAuditPath);
+
+        foreach (string reg in AuditFileGuard.GetRegisteredPaths())
+            protectedAudit.Add(reg);
 
         return FactoryResetPlan.ScanDirectories(dirs, protectedAudit, pluginConfigPath);
     }

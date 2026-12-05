@@ -290,6 +290,8 @@ public static class Localization
     public const string CodeDangerZoneDisabled = "danger_zone_disabled";
     public const string CodeDangerZoneTlsRequired = "danger_zone_tls_required";
     public const string CodeDangerZoneRootRequired = "danger_zone_root_required";
+    public const string CodeDangerFileTooLarge = "danger_file_too_large";
+    public const string CodeDangerChunkTooLarge = "danger_chunk_too_large";
     public const string CodeRootKeyExists = "root_key_exists";
     public const string CodeRootKeyLocked = "root_key_locked";
     public const string CodeLogsSizeWarning = "logs_size_warning";
@@ -317,6 +319,8 @@ public static class Localization
                 "missing api key", "invalid api key", "token is missing", "token is invalid"))
             return CodeUnauthorized;
         if (Contains(m, "请求头过大", "request header")) return CodeRequestHeaderTooLarge;
+        if (Contains(m, "单次读写上限", "whole-file limit")) return CodeDangerFileTooLarge;
+        if (Contains(m, "单块上限", "single-chunk limit")) return CodeDangerChunkTooLarge;
         if (Contains(m, "payload too large", "内容过大", "文件过大", "too large"))
             return CodePayloadTooLarge;
         if (Contains(m, "method not allowed")) return CodeMethodNotAllowed;
@@ -394,6 +398,30 @@ public static class Localization
     public static string DangerZoneRootRequired =>
         T("危险区仅允许 root API Key 访问",
           "Danger zone only allows the root API key");
+
+    public static string ProtectedAuditFileForbidden =>
+        T("未授权访问受保护的审计文件",
+          "Not authorized to access protected audit file");
+
+    public static string DangerFileTooLargeRead(long size, long limitBytes) =>
+        F("文件过大（{0} 字节 > 单次读写上限 {1} 字节），请改用 read_chunk 分块读取",
+          "File is too large ({0} bytes > whole-file limit {1} bytes); use read_chunk for chunked reading",
+          size, limitBytes);
+
+    public static string DangerFileTooLargeWrite(long limitBytes) =>
+        F("写入内容过大（超过单次读写上限 {0} 字节），请改用 write_chunk 分块写入",
+          "Write payload is too large (exceeds whole-file limit {0} bytes); use write_chunk for chunked writing",
+          limitBytes);
+
+    public static string DangerChunkTooLarge(long limitBytes) =>
+        F("分块大小过大（超过单块上限 {0} 字节）",
+          "Chunk size is too large (exceeds single-chunk limit {0} bytes)",
+          limitBytes);
+
+    public static string PayloadTooLargeWithLimit(long limitBytes) =>
+        F("请求内容过大（上限 {0} 字节）",
+          "Request payload is too large (limit {0} bytes)",
+          limitBytes);
 
     public static string InternalError => T("内部错误", "Internal error");
 

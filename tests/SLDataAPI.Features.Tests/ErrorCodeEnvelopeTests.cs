@@ -70,4 +70,27 @@ public class ErrorCodeEnvelopeTests : System.IDisposable
         const string invalid = "not-json";
         Assert.Equal(invalid, ErrorCodeEnvelope.EnsureErrorCode(400, invalid));
     }
+
+    [Fact]
+    public void Danger413Errors_KeepAndPromoteCodesInBothLanguages()
+    {
+        foreach (string lang in new[] { "zh-CN", "en" })
+        {
+            Localization.SetLanguage(lang);
+            string fileMsg = Localization.DangerFileTooLargeRead(9_000_000, 8_388_608);
+            string chunkMsg = Localization.DangerChunkTooLarge(4_194_304);
+
+            Assert.Equal(Localization.CodeDangerFileTooLarge, Localization.ErrorCodeFor(413, fileMsg));
+            Assert.Equal(Localization.CodeDangerChunkTooLarge, Localization.ErrorCodeFor(413, chunkMsg));
+
+            // data.code 提升至顶层 code
+            string fromData = "{\"success\":false,\"message\":\"x\",\"data\":{\"code\":\"danger_file_too_large\",\"limit_bytes\":8388608,\"use\":\"read_chunk\"}}";
+            string ensured = ErrorCodeEnvelope.EnsureErrorCode(413, fromData);
+            Assert.EndsWith(",\"code\":\"danger_file_too_large\"}", ensured);
+
+            // 已有顶层 code 原样保留
+            string alreadyHasCode = "{\"success\":false,\"message\":\"x\",\"data\":{\"code\":\"danger_chunk_too_large\",\"limit_bytes\":4194304},\"code\":\"danger_chunk_too_large\"}";
+            Assert.Equal(alreadyHasCode, ErrorCodeEnvelope.EnsureErrorCode(413, alreadyHasCode));
+        }
+    }
 }

@@ -36,6 +36,7 @@ public static class WebDavUploadService
         Log.Info($"[SLDataAPI] WebDAV 自动上传已启用: {WebDavUploader.DescribeTarget(opt.Url)}");
     }
 
+    // 审计文件保护核查：WebDAV 上传源文件路径仅由内部 VoiceRecorder.OnZipFinalized 传入（固定 voice_round_*.zip），无外部端点可指定源文件，非 root 无法借此读取受保护审计文件。
     /// <summary>zip 路径入队；未启用或未初始化时立即返回。</summary>
     public static void Enqueue(string zipPath)
     {

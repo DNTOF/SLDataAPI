@@ -11,7 +11,7 @@ using SLDataAPI.Control;
 namespace SLDataAPI.Services;
 
 /// <summary>
-/// 日志空间使用周期监控服务：每 60 秒在后台线程枚举四个日志分类的磁盘占用，
+/// 日志空间使用周期监控服务：每 60 秒在后台线程枚举五个日志分类的磁盘占用，
 /// 状态变化时向所有已鉴权且有权读取 <c>/control/logs/status</c> 的 <c>/ws/control</c> 会话推送 <c>logs.size_warning</c> 事件。
 /// </summary>
 public static class LogUsageService
@@ -74,7 +74,7 @@ public static class LogUsageService
         return ScanNow(broadcastIfChanged: false);
     }
 
-    /// <summary>立即扫描四个日志分类并评估阈值；状态变化时可推送 WS 事件。</summary>
+    /// <summary>立即扫描五个日志分类并评估阈值；状态变化时可推送 WS 事件。</summary>
     public static LogUsageStatusReport ScanNow(bool broadcastIfChanged = true)
     {
         var report = EvaluateCurrent();
@@ -135,6 +135,10 @@ public static class LogUsageService
         if (string.IsNullOrWhiteSpace(terminalAuditPath))
             terminalAuditPath = TerminalPolicy.ResolveAuditLogPath(cfg?.TerminalAuditLog, cfgDir);
 
+        string dangerAuditPath = DangerAuditService.FilePath;
+        if (string.IsNullOrWhiteSpace(dangerAuditPath))
+            dangerAuditPath = DangerAuditStore.ResolveLogPath(cfg?.DangerAuditLog, cfgDir);
+
         var controlFiles = new List<string>();
         if (!string.IsNullOrWhiteSpace(controlAuditPath))
             controlFiles.Add(controlAuditPath);
@@ -143,24 +147,31 @@ public static class LogUsageService
         if (!string.IsNullOrWhiteSpace(terminalAuditPath))
             terminalFiles.Add(terminalAuditPath);
 
+        var dangerFiles = new List<string>();
+        if (!string.IsNullOrWhiteSpace(dangerAuditPath))
+            dangerFiles.Add(dangerAuditPath);
+
         var controlMeasurement = LogUsagePolicy.MeasureFiles(LogUsagePolicy.CategoryControlAudit, controlFiles);
         var terminalMeasurement = LogUsagePolicy.MeasureFiles(LogUsagePolicy.CategoryTerminalAudit, terminalFiles);
+        var dangerMeasurement = LogUsagePolicy.MeasureFiles(LogUsagePolicy.CategoryDangerAudit, dangerFiles);
 
-        // sldataapi 自身日志文件（配置目录内除 control_audit / terminal_audit 以外的 .log 文件，无则为 0）
+        // sldataapi 自身日志文件（配置目录内排除 control_audit / terminal_audit / danger_audit 三类审计文件后的 .log 文件，避免重复计数）
         var sldataDirs = new List<string>();
         if (!string.IsNullOrWhiteSpace(cfgDir))
             sldataDirs.Add(cfgDir);
         var excludeAudit = new List<string>();
         excludeAudit.AddRange(controlFiles);
         excludeAudit.AddRange(terminalFiles);
+        excludeAudit.AddRange(dangerFiles);
 
         var sldataMeasurement = LogUsagePolicy.MeasureDirectories(
             LogUsagePolicy.CategorySlDataApi,
             sldataDirs,
             excludeAudit,
-            filePath => string.Equals(Path.GetExtension(filePath), ".log", StringComparison.OrdinalIgnoreCase));
+            filePath => string.Equals(Path.GetExtension(filePath), ".log", StringComparison.OrdinalIgnoreCase) &&
+                        !AuditFileGuard.IsProtected(filePath));
 
-        // server 日志：复用 ServerLogService 的目录清单（.log / .txt）
+        // server 日志：复用 ServerLogService 的目录清单（.log / .txt），排除全部受保护审计文件
         var serverDirs = ServerLogService.GetLogDirectories();
         var serverMeasurement = LogUsagePolicy.MeasureDirectories(
             LogUsagePolicy.CategoryServer,
@@ -168,6 +179,8 @@ public static class LogUsageService
             excludeAudit,
             filePath =>
             {
+                if (AuditFileGuard.IsProtected(filePath))
+                    return false;
                 string ext = Path.GetExtension(filePath);
                 return string.Equals(ext, ".log", StringComparison.OrdinalIgnoreCase) ||
                        string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase);
@@ -177,6 +190,7 @@ public static class LogUsageService
         {
             [LogUsagePolicy.CategoryControlAudit] = controlMeasurement,
             [LogUsagePolicy.CategoryTerminalAudit] = terminalMeasurement,
+            [LogUsagePolicy.CategoryDangerAudit] = dangerMeasurement,
             [LogUsagePolicy.CategorySlDataApi] = sldataMeasurement,
             [LogUsagePolicy.CategoryServer] = serverMeasurement,
         };

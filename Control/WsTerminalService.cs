@@ -82,6 +82,7 @@ public static class WsTerminalService
             isRoot: principal.IsRoot);
         if (!gate.Allowed)
         {
+            DangerAuditService.RecordGateDenial(gate, principal.Id, remoteIp, TerminalAccess.WsPath, "");
             Log.Warn($"[SLDataAPI][WsTerminal] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} from {remoteIp}");
             WriteHttpJson(stream, gate.Status, gate.Message, new { code = gate.Code }, errorCode: gate.Code);
             return true;
@@ -89,19 +90,23 @@ public static class WsTerminalService
 
         if (method != "GET" || !IsWebSocketUpgrade(headers))
         {
+            string upgradeMsg = Localization.T(
+                "该路径需要 WebSocket GET 升级请求（Upgrade: websocket）",
+                "This path requires a WebSocket GET upgrade request (Upgrade: websocket)");
+            DangerAuditService.Record(principal.Id, remoteIp, TerminalAccess.WsPath, "", success: false, status: 400, message: upgradeMsg);
             WriteHttpJson(
                 stream,
                 400,
-                Localization.T(
-                    "该路径需要 WebSocket GET 升级请求（Upgrade: websocket）",
-                    "This path requires a WebSocket GET upgrade request (Upgrade: websocket)"),
+                upgradeMsg,
                 errorCode: Localization.CodeBadRequest);
             return true;
         }
 
         if (!headers.TryGetValue("Sec-WebSocket-Key", out string? wsKey) || string.IsNullOrEmpty(wsKey))
         {
-            WriteHttpJson(stream, 400, Localization.T("缺少 Sec-WebSocket-Key", "Missing Sec-WebSocket-Key"),
+            string keyMsg = Localization.T("缺少 Sec-WebSocket-Key", "Missing Sec-WebSocket-Key");
+            DangerAuditService.Record(principal.Id, remoteIp, TerminalAccess.WsPath, "", success: false, status: 400, message: keyMsg);
+            WriteHttpJson(stream, 400, keyMsg,
                 errorCode: Localization.CodeBadRequest);
             return true;
         }
@@ -109,13 +114,15 @@ public static class WsTerminalService
         TerminalSettings settings = TerminalService.BuildSettings(config);
         if (!SessionLimiter.TryAcquire(settings.MaxSessions, out IDisposable? lease) || lease == null)
         {
+            string limitMsg = Localization.F(
+                "远程终端并发会话数已达上限（上限 {0}）",
+                "Remote terminal concurrent session limit reached (max {0})",
+                settings.MaxSessions);
+            DangerAuditService.Record(principal.Id, remoteIp, TerminalAccess.WsPath, "", success: false, status: 429, message: limitMsg);
             WriteHttpJson(
                 stream,
                 429,
-                Localization.F(
-                    "远程终端并发会话数已达上限（上限 {0}）",
-                    "Remote terminal concurrent session limit reached (max {0})",
-                    settings.MaxSessions),
+                limitMsg,
                 new { code = Localization.CodeTooManyRequests, max_sessions = settings.MaxSessions },
                 errorCode: Localization.CodeTooManyRequests);
             return true;
@@ -128,6 +135,7 @@ public static class WsTerminalService
 
             if (!session.TryStartProcess(out string spawnErr, out string spawnCode))
             {
+                DangerAuditService.Record(principal.Id, remoteIp, TerminalAccess.WsPath, "", success: false, status: 500, message: spawnErr);
                 WriteHttpJson(stream, 500, spawnErr, errorCode: spawnCode);
                 return true;
             }
@@ -354,13 +362,14 @@ public static class WsTerminalService
                 Truncated = false,
             });
 
-            ControlLogService.Record(
+            DangerAuditService.Record(
+                _keyId,
+                _remoteIp,
                 TerminalAccess.WsPath,
                 "{\"event\":\"ws_open\",\"session_id\":\"" + _sessionId + "\"}",
-                true,
-                "ok",
-                _keyId,
-                _remoteIp);
+                success: true,
+                status: 101,
+                message: "ok");
 
             SendJson(new JObject
             {

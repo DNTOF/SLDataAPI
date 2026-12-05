@@ -161,6 +161,7 @@ public static class PluginEndpointRegistry
         return true;
     }
 
+    // 审计文件保护核查：适配插件路由与动作注册表本身不执行任何文件 IO，仅把单段路由/动作名派发给进程内插件回调，SLDataAPI 路由层不向非 root 暴露配置目录任意文件读取。
     /// <summary>
     /// Dispatch a read-only GET subpath. Must be invoked via MainThreadExecutor from HttpServer.
     /// Returns HTTP status + JSON body.

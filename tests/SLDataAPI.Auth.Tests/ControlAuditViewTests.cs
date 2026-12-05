@@ -87,4 +87,21 @@ public class ControlAuditViewTests
         Assert.Contains("Bearer ***", redacted);
         Assert.Contains("\"***\"", redacted);
     }
+
+    [Theory]
+    [InlineData("/control/moderation/kick", true)]
+    [InlineData("/control/console/command", true)]
+    [InlineData("console:sldataapi cert regen", true)]
+    [InlineData("/control/danger", false)]
+    [InlineData("/control/danger/files/read", false)]
+    [InlineData("/control/danger/files/write", false)]
+    [InlineData("/control/danger/audit/query", false)]
+    [InlineData("/control/danger/terminal/exec", false)]
+    [InlineData("/CONTROL/DANGER/TERMINAL/WS", false)]
+    [InlineData("terminal:exec", false)]
+    [InlineData("terminal:ws_open", false)]
+    public void IsControlAuditEndpoint_ExcludesDangerAndTerminalEntries(string endpoint, bool expected)
+    {
+        Assert.Equal(expected, ControlAuditView.IsControlAuditEndpoint(endpoint));
+    }
 }

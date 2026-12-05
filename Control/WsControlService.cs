@@ -552,6 +552,7 @@ public static class WsControlService
                     isRoot: _principal.IsRoot);
                 if (!gate.Allowed)
                 {
+                    DangerAuditService.RecordGateDenial(gate, _principal.Id, _remoteIp, path, bodyJson);
                     WsCallGate.Exit(ref _pendingCalls);
                     SendResult(reqId, ok: false, status: gate.Status, message: gate.Message, code: gate.Code);
                     return;

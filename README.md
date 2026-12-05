@@ -31,7 +31,7 @@ LabAPI 原生插件 · 数据查询 · 远程控制 · 实时事件流 · 语音
 
 <div align="center">
 
-| **40+** | **19** | **48 kHz** | **1** | **180+** |
+| **40+** | **19** | **48 kHz** | **1** | **1200+** |
 |:---:|:---:|:---:|:---:|:---:|
 | 控制端点 | 实时事件类型 | 全频道语音转发 | 端口同时承载 HTTP / WS / TLS | 自动化回归用例 |
 
@@ -64,7 +64,7 @@ LabAPI 原生插件 · 数据查询 · 远程控制 · 实时事件流 · 语音
 <td width="33%" valign="top">
 
 ### 🎙️ 语音转发与取证
-全频道 48 kHz PCM 实时转发；分轨 WAV + 时间轴 TSV 按局归档，可自动上传到 WebDAV。
+全频道 48 kHz PCM 实时转发；按玩家分轨 WAV 与说话人索引按局归档，服务端可按需混音，也可自动上传到 WebDAV。
 
 </td>
 <td width="33%" valign="top">
@@ -87,7 +87,7 @@ API Key 分级授权、仅存指纹；弱口令 fail-closed；同端口自签 TL
 | 模块 | 能力 |
 |------|------|
 | **数据查询** | `GET /get_sl_data`：人数、回合、核弹、玩家（SteamID / 坐标）、`game_version` / `active_holiday`、DNT_OF 插件状态；`GET /plugins/adapted` 发现适配插件 |
-| **控制面** | `/control/*`：玩家 / 物品栏 / 管理 / 回合 / 地图（设施状态快照、灯光颜色、布局导出）/ CASSIE / 全服广播 / 管理聊天 / 控制台 / 插件 / 文件 / 日志（含 `/control/logs/status` 空间告警）/ 举报 / 假人；可选危险区 `/control/danger/*`（默认关，仅唯一 `root` Key + SLDataAPI 原生 TLS，含无沙箱全文件系统、全量审计与无限制远程终端）；`/control/player/data` 含生命、护盾、体力、物品、弹药、当前效果与 TemporaryBypass 开门权限 |
+| **控制面** | `/control/*`：玩家 / 物品栏 / 管理 / 回合 / 地图（设施状态快照、灯光颜色、布局导出）/ CASSIE / 全服广播 / 管理聊天 / 控制台 / 插件 / 文件 / 日志（含 `/control/logs/status` 空间告警）/ 举报 / 假人；可选危险区 `/control/danger/*`（默认关，仅唯一 `root` Key + SLDataAPI 原生 TLS，含无沙箱全文件系统（可续传上传）、全量审计、远程终端、插件安装、录音读取与回合回放）；`/control/player/data` 含生命、护盾、体力、物品、弹药、当前效果与 TemporaryBypass 开门权限 |
 | **事件流** | 控制 WS 订阅：回合开始 / 结束、进出、死亡、角色变化、逃脱、封禁 / 踢出、重生波次、核弹、去污、发电机、SCP 收容播报、举报等；并自动向有权限会话推送 `logs.size_warning` 日志空间告警事件 |
 | **节日玩法** | 万圣节糖果 / 棉花糖人 / 节日物品：跟随游戏当前节日自动启用，未开启时返回结构化 `409 holiday_inactive`，无需改代码 |
 | **语音转发** | 独立端口 WebSocket，全频道 48 kHz PCM（SPY） |
@@ -471,7 +471,7 @@ Content-Type: application/json
 
 #### 4. 危险区语音录音、按玩家分轨与服务端实时混音 / Danger-Zone Recordings, Per-Player Tracks & On-the-Fly Mix (`/control/danger/recordings/*`)
 
-需同时开启 `danger_zone_enabled: true` 与 `danger_recordings_enabled: true`（仅 `root` Key + SLDataAPI 原生 TLS）。录音 ID 必须严格匹配 `^voice_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$`（否则 `400 invalid_recording_id`），`track_id` 必须严格匹配 `^(p[0-9]{1,9}|n[0-9]{1,10})$`，绝不接受客户端传入路径；仅 `<id>.zip` 存在时视为 `finalized: true`（进行中回合 `layout: null`、`finalized: false`，`timeline`/`read_chunk`/`stream` 返回 `409 recording_not_finalized`）；旧版 2.6.3 频道分轨 zip 仍可列出并下载（`layout: "legacy_channels"`、`mix_available: false`）。完整字段、`speakers.json` v2、放置规则与示例见 [docs/danger-recordings-replay-plugins.md](docs/danger-recordings-replay-plugins.md)。
+需同时开启 `danger_zone_enabled: true` 与 `danger_recordings_enabled: true`（仅 `root` Key + SLDataAPI 原生 TLS）。录音 ID 必须严格匹配 `^voice_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$`（否则 `400 invalid_recording_id`），`track_id` 必须严格匹配 `^(p[0-9]{1,9}|n[0-9]{1,10})$`，绝不接受客户端传入路径；仅 `<id>.zip` 存在时视为 `finalized: true`（进行中回合 `layout: null`、`finalized: false`，`timeline`/`read_chunk`/`stream` 返回 `409 recording_not_finalized`）；旧版按频道分轨的 zip 仍可列出并下载（`layout: "legacy_channels"`、`mix_available: false`）。完整字段、`speakers.json` v2、放置规则与示例见 [docs/danger-recordings-replay-plugins.md](docs/danger-recordings-replay-plugins.md)。
 
 | 端点 | 请求参数 | 返回 / 行为 |
 |---|---|---|
@@ -480,7 +480,7 @@ Content-Type: application/json
 | `POST /control/danger/recordings/read_chunk` | `{"id","file":"mix"\|"track"\|"zip"\|"speakers","track_id"?,"include"?,"exclude"?,"offset","length"?}` | `data: {"id","file","offset","length","next_offset","total_bytes","eof","data_base64","content_type",...}`（`mix` 返回确定性 48 kHz WAV 与 `unknown_ids`，`track` 需 `track_id`；超限 `413 danger_chunk_too_large`，`offset > total` → `416 range_not_satisfiable`，缺轨 `404 recording_track_not_found`，不可混音 `409 recording_mix_unavailable`） |
 | `GET` / `HEAD /control/danger/recordings/stream` | 查询串 `?id=<id>&file=mix\|track\|zip[&track_id=][&include=p1,p2][&exclude=7][&t_ms=<ms>]`（API Key 仅限请求头，绝不读查询串） | 忽略 `control_transport`，按 64 KiB 块直接流式输出（`mix` 实时窗口混音不落内存/磁盘）；支持单范围 `206`（含奇数偏移）、无 `Range` 时的 `t_ms` 时间跳转 `206`（起点字节 `44 + round(t_ms*48)*2`）、多范围忽略回 `200` 全量、不可满足回 `416 range_not_satisfiable`；`Content-Disposition` 为 `attachment`；`HEAD` 仅返回头；仅无 `Range` 或范围从 `0` 开始时记一条 `danger-audit.log` |
 
-- *English*: `/control/danger/recordings/{list,timeline,read_chunk}` (HTTP POST and `/ws/control` `call`) and `GET`/`HEAD /control/danger/recordings/stream?id=<id>&file=mix|track|zip[&track_id=][&include=][&exclude=][&t_ms=]` (native TLS byte stream, intentionally ignoring `control_transport`, header-only API key) require `root` + native TLS + `danger_zone_enabled` + `danger_recordings_enabled`. Relative to 2.6.3 per-channel WAV archives, recordings now use per-player tracks (`layout: "player_tracks"`) with deterministic on-the-fly 48 kHz / 16-bit / mono WAV mixing (solo/mute via `include`/`exclude`, stateless soft clipper linear up to `|x| <= 24576`, streamed in 64 KiB windows without materializing the full mix), while legacy 2.6.3 channel-split zips stay listable and downloadable with `layout: "legacy_channels"` and `mix_available: false`. `stream` also accepts optional `t_ms` (when no `Range` header is present) to start a `206` response at byte `44 + round(t_ms * 48) * 2`. Stable codes: `danger_recordings_disabled`, `danger_plugins_disabled`, `danger_replays_disabled`, `invalid_recording_id`, `recording_not_found`, `recording_not_finalized`, `recording_speakers_missing`, `recording_file_missing`, `recording_track_not_found`, `recording_mix_unavailable`, `danger_chunk_too_large`, `range_not_satisfiable`. Full specification in [docs/danger-recordings-replay-plugins.md](docs/danger-recordings-replay-plugins.md).
+- *English*: `/control/danger/recordings/{list,timeline,read_chunk}` (HTTP POST and `/ws/control` `call`) and `GET`/`HEAD /control/danger/recordings/stream?id=<id>&file=mix|track|zip[&track_id=][&include=][&exclude=][&t_ms=]` (native TLS byte stream, intentionally ignoring `control_transport`, header-only API key) require `root` + native TLS + `danger_zone_enabled` + `danger_recordings_enabled`. Recordings use per-player tracks (`layout: "player_tracks"`) with deterministic on-the-fly 48 kHz / 16-bit / mono WAV mixing (solo/mute via `include`/`exclude`, stateless soft clipper linear up to `|x| <= 24576`, streamed in 64 KiB windows without materializing the full mix), while legacy channel-split zips stay listable and downloadable with `layout: "legacy_channels"` and `mix_available: false`. `stream` also accepts optional `t_ms` (when no `Range` header is present) to start a `206` response at byte `44 + round(t_ms * 48) * 2`. Stable codes: `danger_recordings_disabled`, `danger_plugins_disabled`, `danger_replays_disabled`, `invalid_recording_id`, `recording_not_found`, `recording_not_finalized`, `recording_speakers_missing`, `recording_file_missing`, `recording_track_not_found`, `recording_mix_unavailable`, `danger_chunk_too_large`, `range_not_satisfiable`. Full specification in [docs/danger-recordings-replay-plugins.md](docs/danger-recordings-replay-plugins.md).
 
 #### 5. 危险区插件上传、检查、安装与确认重启 / Danger-Zone Plugins Upload, Inspect, Install & Confirmed Restart (`/control/danger/plugins/*`)
 
@@ -526,17 +526,17 @@ Content-Type: application/json
 
 ### 语音录音按玩家分轨与服务端实时混音 / Per-Player Voice Tracks & Server-Side On-the-Fly Mix
 
-开启 `voice_enabled: true` 与 `voice_record_enabled: true` 时，自 2.6.4 起录音从 2.6.3 的按频道分轨 WAV 归档升级为按说话人保存原始保真音轨并由服务端按需实时混音：
+开启 `voice_enabled: true` 与 `voice_record_enabled: true` 时，录音按说话人保存原始保真音轨，并由服务端按需实时混音：
 
 - **`<base>.player_<track_id>.wav`（按玩家分轨原始语音 WAV）**：48 kHz / 16-bit / 单声道 PCM WAV，`track_id` 为 `p<PlayerId>`（`PlayerId > 0`）或 `n<netId>`。仅保存该说话人按到达顺序拼接的原始解码采样（无静默填充、无降采样、无增益），跨频道共用同一音轨。所有磁盘写入在后台写盘线程完成，主线程仅在帧实际入队时推进样本游标。定稿打包进 `.zip` 后，**散件音轨保留在 zip 同目录**以支持流式读取与实时混音。
 - **`<base>.speakers.json`（v2 说话人索引与状态快照）**：UTF-8 无 BOM，与 `.zip` 同目录保留并在 `.zip` 内附带副本（`version: 2`，`layout: "player_tracks"`，`started_at` 为 ISO-8601 UTC，`timebase: "round_wall_ms"`）。记录 `audio` 参数、各玩家音轨元数据（含 `samples` / `size_bytes` / `sha256`）、去重快照表 `snapshots`（`s1`/`s2`…；开段与每 1000 ms 最多惰性重评一次，变化即切段）、`segments`（静默 > 800 ms / 频道切换 / 快照变化开新段，允许不同说话人重叠，附 `track_id` / `sample_offset` / `byte_offset` 与墙钟放置锚点 `parts`）以及 `participants`。
 - **服务端按需确定性混音（支持独奏 / 静音）**：通过 `read_chunk` / `stream` 的 `file=mix` 实时生成确定性 48 kHz / 16-bit / 单声道 WAV（`size = 44 + round(duration_ms * 48) * 2`），支持 `include` / `exclude` 按 `track_id` 或 `player_id` 独奏或静音任意玩家。窗口内重叠采样在 `int32` 求和后经无状态软削波（`|x| <= 24576` 严格线性，其上平滑膝盖永不回绕），按 64 KiB 子窗口直接流式写出，绝不整轨落内存或落盘。
-- **归档、WebDAV 与保留清理**：`<base>.zip`（经 `.zip.sldtmp` 原子改名）包含全部玩家音轨、`timeline.log`（散件在打包后删除）与 `speakers.json`；WebDAV 回调仍只上传 `.zip`；`voice_record_max_rounds` 按局基础名将 `.zip`、`.zip.sldtmp`、`.player_<track_id>.wav`、`.speakers.json`、`.timeline.log` 与遗留频道 WAV 一并清理。旧版 2.6.3 频道分轨 `.zip` 仍可在列表中以 `layout: "legacy_channels"` 查看并下载。
+- **归档、WebDAV 与保留清理**：`<base>.zip`（经 `.zip.sldtmp` 原子改名）包含全部玩家音轨、`timeline.log`（散件在打包后删除）与 `speakers.json`；WebDAV 回调仍只上传 `.zip`；`voice_record_max_rounds` 按局基础名将 `.zip`、`.zip.sldtmp`、`.player_<track_id>.wav`、`.speakers.json`、`.timeline.log` 与遗留频道 WAV 一并清理。旧版按频道分轨的 `.zip` 仍可在列表中以 `layout: "legacy_channels"` 查看并下载。
 - **非 root 文件守卫与出厂重置**：`AuditFileGuard` 保护 `voice_round_*` / `replay_round_*` 文件名模式与已注册的生效录音/回放目录（`VoiceRecords` / `Replays`），所有非 root 路径（`/control/files/*`、`/control/logs`）一律返回 `403 forbidden` 且从列表中省略；`root` + 原生 TLS 的 `/control/danger/files/*` 不受此限制。录音与回放属于用户数据，`sldataapi factory-reset` 原样保留不删除。
-- *English*: When `voice_enabled` and `voice_record_enabled` are enabled, 2.6.4 replaces the 2.6.3 per-channel WAV zips with per-player speech-only tracks and deterministic server-side on-the-fly mixing:
+- *English*: When `voice_enabled` and `voice_record_enabled` are enabled, recordings use per-player speech-only tracks and deterministic server-side on-the-fly mixing:
   - **`<base>.player_<track_id>.wav`**: 48 kHz / 16-bit / mono PCM WAV (`track_id` = `p<PlayerId>` when `PlayerId > 0`, else `n<netId>`) containing only the original decoded samples concatenated in arrival order (no silence padding, no resampling, no gain; one track per speaker across channels; written strictly on the background writer thread with main-thread cursors advanced only on successful enqueue). Loose tracks and `speakers.json` stay next to `<base>.zip` (built atomically via `.zip.sldtmp`, containing all tracks, `timeline.log`, and `speakers.json`; loose `timeline.log` is deleted; WebDAV uploads the zip only).
   - **`<base>.speakers.json` (v2)**: UTF-8 (no BOM) index (`version: 2`, `layout: "player_tracks"`, ISO-8601 UTC `started_at`, `timebase: "round_wall_ms"`) storing `audio` params, per-track metadata (`samples`, `duration_ms`, `size_bytes`, `sha256`), deduplicated `snapshots` (`s1`/`s2`/… evaluated lazily at most once per 1000 ms), `segments` (800 ms gap / channel change / snapshot change, overlapping speakers allowed, with `sample_offset`/`byte_offset` and wall-clock alignment `parts` re-anchoring when cursor drifts >100 ms behind or >1000 ms ahead), and `participants`.
-  - **On-the-fly server mix (solo/mute)**: `file=mix` on `read_chunk`/`stream` deterministically mixes only the requested 64 KiB window into a 48 kHz / 16-bit / mono WAV (`44 + round(duration_ms * 48) * 2` bytes) using `include`/`exclude` track/player selectors and a stateless per-sample soft clipper (linear up to `|x| <= 24576`), never materializing the whole round in memory or on disk. Legacy 2.6.3 channel-split zips remain listable and downloadable with `layout: "legacy_channels"` and `mix_available: false`.
+  - **On-the-fly server mix (solo/mute)**: `file=mix` on `read_chunk`/`stream` deterministically mixes only the requested 64 KiB window into a 48 kHz / 16-bit / mono WAV (`44 + round(duration_ms * 48) * 2` bytes) using `include`/`exclude` track/player selectors and a stateless per-sample soft clipper (linear up to `|x| <= 24576`), never materializing the whole round in memory or on disk. Legacy channel-split zips remain listable and downloadable with `layout: "legacy_channels"` and `mix_available: false`.
   - **Retention, guard & factory reset**: `voice_record_max_rounds` groups `.zip`, `.zip.sldtmp`, `.player_<track_id>.wav`, `.speakers.json`, `.timeline.log`, and legacy channel WAVs per round. `AuditFileGuard` blocks all non-root file/log endpoints (`403 forbidden`), and `sldataapi factory-reset` keeps recordings untouched as user data.
 
 ## 🌐 生态
@@ -610,9 +610,9 @@ dotnet test tests/SLDataAPI.WebDav.Tests/SLDataAPI.WebDav.Tests.csproj -c Releas
 <details>
 <summary><b>CI 说明</b></summary>
 
-推送、Pull Request 和手动 `workflow_dispatch` 会触发 `.github/workflows/functional-tests.yml`：在 GitHub 托管的 `ubuntu-24.04` 上分别运行四套测试。任一失败会使该检查失败，其余套件仍会跑完；控制台日志和作业摘要中有每套的通过 / 失败 / 跳过数量。
+推送（含版本 tag）、Pull Request 和手动 `workflow_dispatch` 会触发 `.github/workflows/functional-tests.yml`：在 GitHub 托管的 `ubuntu-24.04` 上分别运行四套测试，并核对本仓库必需文档与 `SLDataAPI.csproj` 的版本标记。任一测试套件失败会使该检查失败，其余套件仍会跑完；控制台日志和作业摘要中有每套的通过 / 失败 / 跳过数量。Pull Request 优先检出 `refs/pull/<n>/merge`，若该引用已随合并消失则回退到 PR head。推送 `v<主.次.修订>[-preview|-patch][_代号]` 形式的 tag 时，还会核对 tag 与程序集版本、预发布标记是否一致。
 
-仓库的 Actions 策略只允许 DNTOF 拥有的 action，所以工作流用 git 检出、官方 `dotnet-install.sh` 安装 .NET 8，不调用其他组织的 action。可下载的 TRX 制品目前不可用，要等所有者允许官方的 artifact action 之后才能保留。
+仓库的 Actions 策略只允许 DNTOF 拥有的 action，所以工作流用 git 检出、官方 `dotnet-install.sh` 安装 .NET 8，不调用其他组织的 action。可下载的 TRX 制品目前不可用，要等所有者允许官方的 artifact action 之后才能保留。官方插件 DLL 仍在本机签名与打包，CI 不构建、不上传 `SLDataAPI.dll`。
 
 </details>
 

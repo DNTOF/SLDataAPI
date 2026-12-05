@@ -2,23 +2,23 @@
 
 ## Unreleased
 
-### 修复与改进（2.6.4 后续）
+## 2.6.4-preview Profundis
+
+SLDataAPI **2.6.4-preview Profundis**（相对 2.6.3 Saluton）。以 GitHub **预发布（Pre-release）** 形式发布，发布日期待定。同号正式版发布后，预发布构建的更新检查会提示升级。
+
+### 修复与改进（预发布纳入）
 
 - **配置热重载真正生效**：`HttpServer` 与 `/ws/control` 会话此前缓存启动时的 `Config` 实例，导致 `labapi reload configs` 后危险区门控仍按旧值判定（而 `/control/*` 已按新值）。现统一通过实时访问器读取当前配置；`Plugin.LoadConfigs()` 覆写后会对比前后配置，日志给出“立即生效”与“需重启”键名（仅键名）；重启项与启动时的配置快照比较，改回启动值不再告警。端口/TLS、`control_transport`、语音、回放录制、WebDAV、上报/控制日志存储、审计路径与自动更新开关保持仅重启生效，并写入 README。新增 `ConfigLiveTests`。
 - **终端中文乱码**：Windows 下 `cmd.exe` / `powershell.exe` 以 OEM 代码页（简中 936/GBK）写管道，按 UTF-8 解码会乱码。`exec` 与 WS 交互终端的 stdout/stderr/stdin 现按 `terminal_encoding`（新增，默认 `auto`：Windows=OEM 代码页，其他系统=UTF-8；可填 `oem`/`ansi`/`utf-8`/代码页）编解码；Unity Mono 缺少 I18N 编码表时使用 Win32 `MultiByteToWideChar` 兜底，并正确处理双字节首字节跨块。非 Windows 行为不变。新增 `TerminalEncodingTests`（含真实 cmd/PowerShell 中文文件名回归）。
 - **日志降噪**：每个控制通道连接的 INFO 降为开发者模式；改为按 `log_summary_interval_minutes`（默认 5）汇总一行 + 同一 IP 每小时首次一行；同一 IP + 同一错误码的重复 WARN 在 `log_throttle_seconds`（默认 60）内节流并带“已抑制 N 条”；终端会话开启 INFO 精简；语音心跳等降为开发者模式。审计文件与 `control_log` 仍逐条完整记录。新增 `LogNoiseTests`。
 - **启动横幅重做**：改为 70 列 `=` 矩形框，按显示宽度对齐（CJK=2），逐行单次日志；长值缩进续行换行，不截断、不省略；版本号、指纹等每项只出现一次。新增 `developer_mode`（默认 `false`）：关闭时把端口/传输/TLS、语音/录音/回放、危险区与子开关、内测压缩到尽量少的几行（学第三方插件紧凑 INFO 风格，仍保留矩形框），内测说明与 API Key 数量写入框内，危险区终端最多保留一条短 WARN，完整指纹与长路径完全省略；开启时输出带标签的完整详情框（指纹、全部路径与限额），并恢复逐连接 INFO。zh-CN / en 对齐规则一致。新增 `StartupBannerTests`。
 
-### English
+### English (fixes included in this preview)
 
 - **Hot reload really applies**: `HttpServer` and `/ws/control` sessions cached the startup `Config` instance, so danger gates ignored `labapi reload configs`. They now read the live config; `Plugin.LoadConfigs()` is overridden to diff old/new config and log which keys were applied and which need a restart (key names only). Restart-only keys are compared against the startup snapshot, so reverting to the startup value no longer warns. Ports/TLS, `control_transport`, voice, replay recording, WebDAV, report/control-log storage, audit paths and auto-update switches remain restart-only (documented in the README).
 - **Terminal mojibake**: on Windows, `cmd.exe`/`powershell.exe` write the OEM code page (e.g. 936/GBK) to pipes. Exec and the interactive WS terminal now use `terminal_encoding` (new, default `auto`: OEM code page on Windows, UTF-8 elsewhere; also `oem`/`ansi`/`utf-8`/code page). A Win32 `MultiByteToWideChar` fallback covers Unity Mono without I18N tables and handles lead bytes split across chunks. Non-Windows is unchanged.
 - **Log noise**: per-connection control-channel INFO is developer-only; a rate-limited summary (`log_summary_interval_minutes`, default 5) and a first-seen-per-IP line replace it; repeated identical WARNs per IP+code are throttled (`log_throttle_seconds`, default 60) with a suppressed count. Audit files and `control_log` still record everything.
 - **Startup banner**: a 70-column `=` frame aligned by display width (CJK = 2), one log call per line, long values wrapped (never truncated), each fact printed once. New `developer_mode` (default `false`): off packs related facts onto a few lines (ports/TLS, voice/record/replay, danger zone, beta), folds the beta note and API Key count into the frame, and keeps at most one short WARN for the danger terminal; on keeps the full labeled block (fingerprint, all paths and limits) and restores per-connection INFO.
-
-## 2.6.4 Profundis
-
-SLDataAPI **2.6.4 Profundis**（相对 2.6.3 Saluton），发布日期待定。
 
 ### 危险区重构（Danger Zone）、唯一 `root` Key、出厂重置、日志空间告警、按玩家分轨录音与服务端实时混音、插件上传安装及回合移动回放（beta）
 
@@ -72,7 +72,7 @@ SLDataAPI **2.6.4 Profundis**（相对 2.6.3 Saluton），发布日期待定。
   - 新增配置 `danger_upload_part_max_age_hours`（默认 `24`，`≤0` 取 `24`，钳制 `1..8760`），按 `LastWriteTimeUtc < nowUtc - maxAge` 判定过期；启动时异步清扫一次，之后每小时清扫一次；清扫强制校验「绝对路径且以 `.sldpart` 结尾」（篡改索引绝不会删除其他文件），删除失败保留索引待重试，缺失文件静默移除索引
   - 每个自动清理的 part 文件均向危险区审计写入一条记录（`key_id: "system"`、`endpoint: "system:upload_part_cleanup"`、`body: {"path","age_hours","bytes"}`）
   - `AuditFileGuard` 同步保护 `danger-upload-index*` 前缀（非 root 无法经受限文件或日志端点读取）；出厂重置**不保留** `danger-upload-index.json`（索引丢失或重置前遗留的孤儿 `.sldpart` 不会被自动发现，需手工通过 `upload_abort` 或 `files/delete` 清理）
-- **版本升级**：版本号升级至 **2.6.4 Profundis**（`2.6.4` / `2.6.4.0`）
+- **版本升级**：版本号升级至 **2.6.4-preview Profundis**（`Version` `2.6.4-preview` / `AssemblyVersion` `2.6.4.0` / `InformationalVersion` `2.6.4-preview Profundis`）；同号正式版将视为可升级
 
 - **危险区子开关、探测端点与可续传上传**：
   - 新增 `danger_files_enabled`、`danger_terminal_enabled`（默认均为 `false`，仅在 `danger_zone_enabled: true` 时有意义）；门控顺序在原有 `401` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required` 之后追加子开关判定：`404 danger_files_disabled`（`files/*`）、`404 danger_terminal_disabled`（`terminal/*`，含 WSS 握手）；`audit/*` 仅受总开关控制
@@ -114,7 +114,7 @@ SLDataAPI **2.6.4 Profundis**（相对 2.6.3 Saluton），发布日期待定。
 
 ### English
 
-SLDataAPI **2.6.4 Profundis** (since 2.6.3 Saluton), release date TBD.
+SLDataAPI **2.6.4-preview Profundis** (since 2.6.3 Saluton), published as a GitHub **Pre-release**, release date TBD. A later formal 2.6.4 build is treated as an upgrade by the update checker.
 
 - **Round movement replay (beta, off by default, root-only read `/control/danger/replays/*`)**:
   - **Config & storage**: added `beta_round_replay` (default `false`, independent of voice recording), `beta_replay_max_rounds` (default `5`, `<=0` -> 5, clamped `1..50`), and `beta_replay_max_frame_bytes` (default `33554432` = 32 MiB, `<=0` -> 32 MiB, clamped `1 MiB..512 MiB`). Replays are stored in `Replays/` next to `VoiceRecords`, logged in startup summary, protected from non-root paths via `AuditFileGuard`, and kept untouched by `factory-reset`.
@@ -153,7 +153,7 @@ SLDataAPI **2.6.4 Profundis** (since 2.6.3 Saluton), release date TBD.
 - **Danger-audit write-failure warning (fail-open)**: danger-audit write failures continue to fail open (danger operations keep running since `root` already has full control, while operators are alerted immediately). Added pure `DangerAuditHealth` (lock-free fast path on success via volatile flag; stores no error text to avoid leaking paths), new reason `write_failed` and stable code `danger_audit_write_failed`, and an always-present `write_failure: {active, failure_count, total_failures, last_failure_utc}` object on the `danger_audit` item of `/control/logs/status` and `logs.size_warning` (omitted on other categories). First failure and recovery trigger an immediate async thread-pool push via `LogUsageService.NotifyStateChange()` (repeated failures do not spam because the state signature uses `reasons` only). Clears on the next successful danger-audit write or via the 60s background 0-byte writable probe (`DangerAuditStore.TryProbeWritable`, only run while active, appends no records).
 - **Auto-clean abandoned `.sldpart` upload parts**: bounded persisted index `<configDir>/danger-upload-index.json` (`{"parts":[...]}` — no disk scans), enabled only when `danger_zone_enabled && danger_files_enabled`. New config `danger_upload_part_max_age_hours` (default `24`, `<=0` -> `24`, clamped `1..8760`). Sweeps asynchronously on startup and hourly by `LastWriteTimeUtc`, strictly deleting only absolute paths ending in `.sldpart`, and records each cleanup in `danger-audit.log` (`key_id: "system"`, `endpoint: "system:upload_part_cleanup"`, `body: {"path","age_hours","bytes"}`). `AuditFileGuard` also protects prefix `danger-upload-index*`; factory reset deletes `danger-upload-index.json` (not kept, so pre-index or post-reset orphan parts must be removed via `upload_abort` or `files/delete`).
 - **Danger zone sub-switches, probes & resumable upload**: added `danger_files_enabled` and `danger_terminal_enabled` (default `false`; evaluated after the 401/404/403 gate as `404 danger_files_disabled` / `404 danger_terminal_disabled`; `audit/*` depends only on `danger_zone_enabled`), authenticated-only probes `POST /control/danger/status` and `POST /control/whoami` (bypass ACL & danger gate, not audited), `write_chunk` resumable upload mode (`upload_id`, `409 danger_upload_offset_mismatch`, `final` + streaming `sha256` -> `422 danger_upload_checksum_mismatch`, `upload_status`, `upload_abort`), distinct terminal WS close codes (`1000` / `1001` / `4001` / `4002` / `4003`, see `docs/terminal-websocket.md`), and Windows 8.3 short-name blocking in `AuditFileGuard`.
-- **Version bump**: bumped version to **2.6.4 Profundis** (`2.6.4` / `2.6.4.0`).
+- **Version bump**: bumped version to **2.6.4-preview Profundis** (`Version` `2.6.4-preview` / `AssemblyVersion` `2.6.4.0` / `InformationalVersion` `2.6.4-preview Profundis`). A later formal 2.6.4 release is treated as an upgrade.
 
 - **Danger zone & remote terminal**: all high-risk features live under `/control/danger/*` behind `danger_zone_enabled` (default `false`), requiring SLDataAPI's native TLS (reverse-proxy TLS headers ignored) and the single `root` key, evaluated in exact order: `401 unauthorized` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required`. New optional remote terminal (`POST /control/danger/terminal/exec`, `WSS /control/danger/terminal/ws`) runs with the server process's OS privileges (no privilege detection or command blocklist) and keeps terminal JSONL audit logging, redaction (including `sld_root_*`), timeouts, shared session caps (`429`) and output byte caps (`output_limit`). The development-only `terminal_enabled` switch and `/control/terminal/*` paths were never released and are gone.
 - **Single locked `root` key**: created only on the local server console via `sldataapi apikey create-root [note]` (`id: root`, `template: root`, prefix `sld_root_`, one-time file delivery). Second creation fails with `root_key_exists`; revoking/modifying/normal-creating fails with `root_key_locked`; passes all normal ACLs ignoring templates and overrides; duplicate root records in `apikey.config` fail closed and log an error telling the operator to run `sldataapi factory-reset`.

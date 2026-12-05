@@ -312,6 +312,43 @@ public sealed class DangerAuditStore
         }
     }
 
+    /// <summary>
+    /// 轻量可写性探测（供日志状态后台任务在写失败告警激活期间检测恢复）：
+    /// 在 store 锁内以追加模式打开文件并写入 0 字节后刷盘，不追加任何审计记录、不改变行数。
+    /// </summary>
+    public bool TryProbeWritable(out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(_filePath))
+        {
+            error = "danger audit log path is empty";
+            return false;
+        }
+
+        lock (_lock)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(_filePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+
+                using (var fs = new FileStream(_filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    fs.Write(Array.Empty<byte>(), 0, 0);
+                    fs.Flush();
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+    }
+
     private int CountExistingLinesUnlocked()
     {
         if (string.IsNullOrEmpty(_filePath) || !File.Exists(_filePath))

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using SLDataAPI.Control;
 
 namespace SLDataAPI.Services;
@@ -19,6 +20,7 @@ public static class LogUsageService
     private const int ScanIntervalMs = 60_000;
 
     private static readonly object Gate = new object();
+    private static readonly object ScanLock = new object();
     private static readonly LogUsageTransitionTracker Tracker = new LogUsageTransitionTracker();
 
     private static Config? _config;
@@ -74,13 +76,42 @@ public static class LogUsageService
         return ScanNow(broadcastIfChanged: false);
     }
 
+    /// <summary>状态跃迁（如危险区审计写失败或恢复）时在线程池异步触发立即扫描与 WS 广播，绝不阻塞调用方。</summary>
+    public static void NotifyStateChange()
+    {
+        try
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    ScanNow(broadcastIfChanged: true);
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug($"[SLDataAPI] 状态变更触发 logs.size_warning 扫描异常（忽略）: {ex.Message}");
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"[SLDataAPI] 派发 logs.size_warning 异步扫描异常（忽略）: {ex.Message}");
+        }
+    }
+
     /// <summary>立即扫描五个日志分类并评估阈值；状态变化时可推送 WS 事件。</summary>
     public static LogUsageStatusReport ScanNow(bool broadcastIfChanged = true)
     {
-        var report = EvaluateCurrent();
-        _latest = report;
+        LogUsageStatusReport report;
+        bool shouldBroadcast;
+        lock (ScanLock)
+        {
+            report = EvaluateCurrent();
+            _latest = report;
+            shouldBroadcast = Tracker.Update(report) && broadcastIfChanged;
+        }
 
-        if (Tracker.Update(report) && broadcastIfChanged)
+        if (shouldBroadcast)
         {
             try
             {
@@ -101,6 +132,8 @@ public static class LogUsageService
             return;
         try
         {
+            // 仅在危险区审计处于写失败激活态时执行 0 字节可写性恢复探测
+            DangerAuditService.TryProbeRecoveryIfActive();
             ScanNow(broadcastIfChanged: true);
         }
         catch (Exception ex)
@@ -195,6 +228,6 @@ public static class LogUsageService
             [LogUsagePolicy.CategoryServer] = serverMeasurement,
         };
 
-        return LogUsagePolicy.Evaluate(map, limits);
+        return LogUsagePolicy.Evaluate(map, limits, DangerAuditService.HealthSnapshot());
     }
 }

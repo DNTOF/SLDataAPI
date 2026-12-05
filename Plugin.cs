@@ -27,9 +27,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private HttpServer? server;
 
     public override string Name => "SLDataAPI";
-    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.3，代号 Saluton）";
+    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.4，代号 Profundis）";
     public override string Author => "DNT_OF";
-    public override Version Version => new Version(2, 6, 3);
+    public override Version Version => new Version(2, 6, 4);
     public override Version RequiredApiVersion => new Version(1, 1, 7);
 
     public override void Enable()
@@ -132,6 +132,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 危险区独立审计日志（JSON Lines，默认 <configDir>/danger-audit.log）
         DangerAuditService.Init(Config, reportConfigDir);
 
+        // 危险区可续传分块上传遗弃 .sldpart 索引与自动清理（仅在 danger_zone_enabled && danger_files_enabled 时启用）
+        DangerUploadCleanupService.Init(Config, reportConfigDir);
+
         // 注册全部审计文件路径至文件守卫（尊重自定义 terminal_audit_log / danger_audit_log 路径）
         AuditFileGuard.ClearRegisteredPaths();
         AuditFileGuard.RegisterProtectedPaths(new[]
@@ -192,7 +195,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         string httpStatus = server != null
             ? $"HTTP on port {Config.HttpPort}" + (dataPlaneOk ? "" : "（仅控制面，数据口已关闭）")
             : "HTTP 未绑定";
-        Log.Info($"SLDataAPI v{Version} (2.6.3 Saluton / LabAPI) enabled. {httpStatus}. Control API: {(Config.ControlEnabled ? $"{Config.ControlTransport.ToUpperInvariant()} 模式，API Key" : "关闭")}. Voice: {(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}. {tlsBanner}.");
+        Log.Info($"SLDataAPI v{Version} (2.6.4 Profundis / LabAPI) enabled. {httpStatus}. Control API: {(Config.ControlEnabled ? $"{Config.ControlTransport.ToUpperInvariant()} 模式，API Key" : "关闭")}. Voice: {(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}. {tlsBanner}.");
     }
 
     public override void Disable()
@@ -220,6 +223,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         WsTerminalService.ShutdownAll();
         TerminalService.Shutdown();
+        DangerUploadCleanupService.Stop();
         LogUsageService.Stop();
         Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();

@@ -60,6 +60,15 @@ public static class DangerFileService
 {
     public const int DefaultReadChunkLength = DangerLimits.DefaultReadChunkCap;
 
+    private static volatile DangerUploadIndex? _uploadIndex;
+
+    /// <summary>可选的可续传上传 <c>.sldpart</c> 索引（由运行时清理服务挂接，未启用或单测中可为 null）。</summary>
+    public static DangerUploadIndex? UploadIndex
+    {
+        get => _uploadIndex;
+        set => _uploadIndex = value;
+    }
+
     /// <summary>判断路径是否为完整的绝对路径（拒绝相对路径、盘符相对路径如 C:foo、以及 Windows 下单斜杠 \foo）。</summary>
     public static bool IsAbsolutePath(string? path) =>
         IsAbsolutePath(path, Path.DirectorySeparatorChar == '\\');
@@ -637,6 +646,8 @@ public static class DangerFileService
                 newReceived = fs.Length;
             }
 
+            _uploadIndex?.Register(partPath);
+
             if (!final)
             {
                 return DangerFileResult.Ok(new
@@ -655,7 +666,15 @@ public static class DangerFileService
             string expected = sha256!.ToLowerInvariant();
             if (!string.Equals(actual, expected, StringComparison.Ordinal))
             {
-                try { File.Delete(partPath); } catch { /* 尽力清理 */ }
+                bool discarded = false;
+                try
+                {
+                    File.Delete(partPath);
+                    discarded = true;
+                }
+                catch { /* 尽力清理 */ }
+                if (discarded || !File.Exists(partPath))
+                    _uploadIndex?.Unregister(partPath);
                 return DangerFileResult.Fail(422,
                     Localization.T("整文件 sha256 校验失败，已丢弃上传临时文件", "Whole-file sha256 mismatch; the upload part file was discarded"),
                     Localization.CodeDangerUploadChecksumMismatch,
@@ -672,6 +691,7 @@ public static class DangerFileService
             if (File.Exists(fullPath))
                 File.Delete(fullPath);
             File.Move(partPath, fullPath);
+            _uploadIndex?.Unregister(partPath);
 
             return DangerFileResult.Ok(new
             {
@@ -732,6 +752,7 @@ public static class DangerFileService
                 File.Delete(partPath);
                 deleted = true;
             }
+            _uploadIndex?.Unregister(partPath);
             return DangerFileResult.Ok(new { path = fullPath, upload_id = uploadId, deleted });
         }
         catch (Exception ex) when (IsIoError(ex))
@@ -750,6 +771,8 @@ public static class DangerFileService
             if (File.Exists(fullPath))
             {
                 File.Delete(fullPath);
+                if (fullPath.EndsWith(DangerUpload.PartSuffix, StringComparison.OrdinalIgnoreCase))
+                    _uploadIndex?.Unregister(fullPath);
                 return DangerFileResult.Ok(new { path = fullPath, deleted = true, is_dir = false });
             }
 

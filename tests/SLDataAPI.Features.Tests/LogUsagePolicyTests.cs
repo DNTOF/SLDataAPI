@@ -196,4 +196,144 @@ public class LogUsagePolicyTests : IDisposable
             try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void Evaluate_DangerAuditAlwaysHasWriteFailureField_AndOtherCategoriesDoNot()
+    {
+        var limits = new LogUsageLimits(totalBytes: 1000, fileBytes: 500, fileCount: 10);
+        var report = LogUsagePolicy.Evaluate(null, limits);
+        Assert.False(report.Warning);
+
+        JObject data = report.ToDataJObject();
+        var items = (JArray)data["items"]!;
+        Assert.Equal(5, items.Count);
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = (JObject)items[i];
+            string cat = (string)item["category"]!;
+            if (cat == LogUsagePolicy.CategoryDangerAudit)
+            {
+                var wf = item["write_failure"] as JObject;
+                Assert.NotNull(wf);
+                Assert.False(wf!["active"]!.Value<bool>());
+                Assert.Equal(0, wf["failure_count"]!.Value<int>());
+                Assert.Equal(0L, wf["total_failures"]!.Value<long>());
+                Assert.Equal(JTokenType.Null, wf["last_failure_utc"]!.Type);
+            }
+            else
+            {
+                Assert.Null(item["write_failure"]);
+            }
+        }
+    }
+
+    [Fact]
+    public void Evaluate_DangerAuditWriteFailure_AddsReasonCodeLocalizedMessageAndWriteFailureJson()
+    {
+        var limits = new LogUsageLimits(totalBytes: 1000, fileBytes: 500, fileCount: 10);
+        var lastFailUtc = new DateTime(2026, 12, 5, 14, 25, 36, DateTimeKind.Utc);
+        var activeHealth = new DangerAuditHealthSnapshot(
+            active: true,
+            failureCount: 3,
+            totalFailures: 7,
+            lastFailureUtc: lastFailUtc,
+            lastSuccessUtc: lastFailUtc.AddMinutes(-5));
+
+        // 场景 A：体积未超限，仅写失败激活 -> warning=true，code=danger_audit_write_failed
+        Localization.SetLanguage("zh-CN");
+        var zhOnlyFail = LogUsagePolicy.Evaluate(null, limits, activeHealth);
+        Assert.True(zhOnlyFail.Warning);
+        var zhDanger = zhOnlyFail.Items.Single(i => i.Category == LogUsagePolicy.CategoryDangerAudit);
+        Assert.Equal(new[] { "write_failed" }, zhDanger.Reasons);
+        Assert.Equal(new[] { "danger_audit_write_failed" }, zhDanger.Codes);
+        Assert.Equal("danger_audit_write_failed", zhDanger.Code);
+        Assert.Contains("危险区审计日志写入失败", zhDanger.Message);
+        Assert.Contains("3", zhDanger.Message);
+        Assert.Contains("2026-12-05 14:25:36", zhDanger.Message);
+        Assert.Contains("危险操作仍继续执行", zhDanger.Message);
+
+        Localization.SetLanguage("en");
+        var enOnlyFail = LogUsagePolicy.Evaluate(null, limits, activeHealth);
+        Assert.True(enOnlyFail.Warning);
+        var enDanger = enOnlyFail.Items.Single(i => i.Category == LogUsagePolicy.CategoryDangerAudit);
+        Assert.Equal(new[] { "write_failed" }, enDanger.Reasons);
+        Assert.Equal(new[] { "danger_audit_write_failed" }, enDanger.Codes);
+        Assert.Equal("danger_audit_write_failed", enDanger.Code);
+        Assert.Contains("danger audit log write failed", enDanger.Message);
+        Assert.Contains("3 consecutive", enDanger.Message);
+        Assert.Contains("2026-12-05 14:25:36", enDanger.Message);
+        Assert.Contains("danger operations continue", enDanger.Message);
+
+        JObject enDangerJson = enDanger.ToJObject();
+        var wfJson = (JObject)enDangerJson["write_failure"]!;
+        Assert.True(wfJson["active"]!.Value<bool>());
+        Assert.Equal(3, wfJson["failure_count"]!.Value<int>());
+        Assert.Equal(7L, wfJson["total_failures"]!.Value<long>());
+        Assert.Equal(lastFailUtc.ToString("o"), wfJson["last_failure_utc"]!.Value<string>());
+
+        // 场景 B：同时存在体积超限与写失败 -> write_failed 排在体积原因之后，code 保持首个 code
+        var overMeasurements = new Dictionary<string, LogCategoryMeasurement>
+        {
+            [LogUsagePolicy.CategoryDangerAudit] = new LogCategoryMeasurement(LogUsagePolicy.CategoryDangerAudit, 1, 2000, 600),
+        };
+        var combined = LogUsagePolicy.Evaluate(overMeasurements, limits, activeHealth);
+        var combDanger = combined.Items.Single(i => i.Category == LogUsagePolicy.CategoryDangerAudit);
+        Assert.Equal(new[] { "too_large", "file_too_large", "write_failed" }, combDanger.Reasons);
+        Assert.Equal(new[] { "logs_too_large", "logs_file_too_large", "danger_audit_write_failed" }, combDanger.Codes);
+        Assert.Equal("logs_too_large", combDanger.Code);
+
+        // 场景 C：故障清除后，warning 回到 false，write_failure 保留 total_failures 与 last_failure_utc
+        var clearedHealth = new DangerAuditHealthSnapshot(
+            active: false,
+            failureCount: 0,
+            totalFailures: 7,
+            lastFailureUtc: lastFailUtc,
+            lastSuccessUtc: lastFailUtc.AddMinutes(1));
+        var cleared = LogUsagePolicy.Evaluate(null, limits, clearedHealth);
+        Assert.False(cleared.Warning);
+        var clearedDanger = cleared.Items.Single(i => i.Category == LogUsagePolicy.CategoryDangerAudit);
+        Assert.Empty(clearedDanger.Reasons);
+        Assert.Empty(clearedDanger.Codes);
+        Assert.Equal("", clearedDanger.Code);
+        Assert.Equal("", clearedDanger.Message);
+        var clearedWf = (JObject)clearedDanger.ToJObject()["write_failure"]!;
+        Assert.False(clearedWf["active"]!.Value<bool>());
+        Assert.Equal(0, clearedWf["failure_count"]!.Value<int>());
+        Assert.Equal(7L, clearedWf["total_failures"]!.Value<long>());
+        Assert.Equal(lastFailUtc.ToString("o"), clearedWf["last_failure_utc"]!.Value<string>());
+    }
+
+    [Fact]
+    public void TransitionTracker_DangerAuditWriteFailure_PushesOnFailureAndRecovery_NotRepeatedFailure()
+    {
+        var limits = new LogUsageLimits(totalBytes: 1000, fileBytes: 500, fileCount: 10);
+        var tracker = new LogUsageTransitionTracker();
+        var health = new DangerAuditHealth();
+        var t0 = new DateTime(2026, 12, 5, 15, 0, 0, DateTimeKind.Utc);
+
+        // 初始健康态：不推送
+        Assert.False(tracker.Update(LogUsagePolicy.Evaluate(null, limits, health.Snapshot())));
+
+        // 首次失败：签名变化 -> 推送
+        Assert.True(health.RecordFailure(t0));
+        var r1 = LogUsagePolicy.Evaluate(null, limits, health.Snapshot());
+        Assert.True(r1.Warning);
+        Assert.True(tracker.Update(r1));
+
+        // 连续第二次失败：failure_count 递增但 reasons 未变 -> 不重复推送
+        Assert.False(health.RecordFailure(t0.AddSeconds(5)));
+        var r2 = LogUsagePolicy.Evaluate(null, limits, health.Snapshot());
+        Assert.True(r2.Warning);
+        Assert.False(tracker.Update(r2));
+
+        // 恢复：签名变化 -> 推送回落事件
+        Assert.True(health.RecordSuccess(t0.AddSeconds(10)));
+        var r3 = LogUsagePolicy.Evaluate(null, limits, health.Snapshot());
+        Assert.False(r3.Warning);
+        Assert.True(tracker.Update(r3));
+
+        // 持续健康：不再推送
+        Assert.False(tracker.Update(LogUsagePolicy.Evaluate(null, limits, health.Snapshot())));
+    }
 }

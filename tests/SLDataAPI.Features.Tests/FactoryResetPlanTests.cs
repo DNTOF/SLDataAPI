@@ -130,9 +130,35 @@ public class FactoryResetPlanTests : IDisposable
     [InlineData("danger-audit-2026.jsonl", true)]
     [InlineData("config.yml", false)]
     [InlineData("apikey.config", false)]
+    [InlineData("danger-upload-index.json", false)]
     public void IsKnownAuditFileName_RecognizesDangerAuditPatterns(string fileName, bool expected)
     {
         Assert.Equal(expected, FactoryResetPlan.IsKnownAuditFileName(fileName));
+    }
+
+    [Fact]
+    public void ScanAndExecute_DeletesDangerUploadIndex_NotInKeepList()
+    {
+        string cfgDir = Path.Combine(_tempRoot, "cfg_idx");
+        Directory.CreateDirectory(cfgDir);
+
+        string uploadIndex = Path.Combine(cfgDir, "danger-upload-index.json");
+        string dangerAudit = Path.Combine(cfgDir, "danger-audit.log");
+        File.WriteAllText(uploadIndex, "{\"parts\":[]}");
+        File.WriteAllText(dangerAudit, "{}");
+
+        var plan = FactoryResetPlan.ScanDirectories(
+            directories: new[] { cfgDir },
+            protectedAuditPaths: new[] { dangerAudit });
+
+        Assert.Contains(Path.GetFullPath(uploadIndex), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(uploadIndex), plan.KeepFiles);
+        Assert.Contains(Path.GetFullPath(dangerAudit), plan.KeepFiles);
+
+        Assert.True(FactoryResetPlan.ExecutePlan(plan, out _, out var failed));
+        Assert.Empty(failed);
+        Assert.False(File.Exists(uploadIndex));
+        Assert.True(File.Exists(dangerAudit));
     }
 
     [Fact]

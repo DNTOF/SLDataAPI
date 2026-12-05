@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
@@ -61,6 +62,7 @@ public sealed class LogCategoryStatusItem
     public long LimitFileBytes { get; }
     public int LimitCount { get; }
     public string Message { get; }
+    public DangerAuditHealthSnapshot? WriteFailure { get; }
 
     public LogCategoryStatusItem(
         string category,
@@ -72,7 +74,8 @@ public sealed class LogCategoryStatusItem
         long limitBytes,
         long limitFileBytes,
         int limitCount,
-        string message)
+        string message,
+        DangerAuditHealthSnapshot? writeFailure = null)
     {
         Category = category;
         FileCount = fileCount;
@@ -85,22 +88,42 @@ public sealed class LogCategoryStatusItem
         LimitFileBytes = limitFileBytes;
         LimitCount = limitCount;
         Message = message ?? "";
+        WriteFailure = writeFailure;
     }
 
-    public JObject ToJObject() => new JObject
+    public JObject ToJObject()
     {
-        ["category"] = Category,
-        ["file_count"] = FileCount,
-        ["total_bytes"] = TotalBytes,
-        ["largest_file_bytes"] = LargestFileBytes,
-        ["reasons"] = new JArray(Reasons),
-        ["codes"] = new JArray(Codes),
-        ["code"] = Code,
-        ["limit_bytes"] = LimitBytes,
-        ["limit_file_bytes"] = LimitFileBytes,
-        ["limit_count"] = LimitCount,
-        ["message"] = Message,
-    };
+        var obj = new JObject
+        {
+            ["category"] = Category,
+            ["file_count"] = FileCount,
+            ["total_bytes"] = TotalBytes,
+            ["largest_file_bytes"] = LargestFileBytes,
+            ["reasons"] = new JArray(Reasons),
+            ["codes"] = new JArray(Codes),
+            ["code"] = Code,
+            ["limit_bytes"] = LimitBytes,
+            ["limit_file_bytes"] = LimitFileBytes,
+            ["limit_count"] = LimitCount,
+            ["message"] = Message,
+        };
+
+        if (WriteFailure.HasValue)
+        {
+            var wf = WriteFailure.Value;
+            obj["write_failure"] = new JObject
+            {
+                ["active"] = wf.Active,
+                ["failure_count"] = wf.FailureCount,
+                ["total_failures"] = wf.TotalFailures,
+                ["last_failure_utc"] = wf.LastFailureUtc.HasValue
+                    ? new JValue(wf.LastFailureUtc.Value.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture))
+                    : JValue.CreateNull(),
+            };
+        }
+
+        return obj;
+    }
 }
 
 /// <summary>五分类日志空间使用状态汇总（同时用于 HTTP /control/logs/status 与 WS logs.size_warning 事件）。</summary>
@@ -154,7 +177,8 @@ public sealed class LogUsageStatusReport
 /// 契约：
 ///   - 固定包含 5 个分类（按序）：<c>control_audit</c>、<c>terminal_audit</c>、<c>danger_audit</c>、<c>sldataapi</c>、<c>server</c>；
 ///   - 阈值严格大于（<c>&gt;</c>）才触发告警，等于阈值（<c>==</c>）不算超限；
-///   - 稳定机器码：<c>logs_size_warning</c>、<c>logs_too_large</c>、<c>logs_too_many_files</c>、<c>logs_file_too_large</c>；
+///   - 稳定机器码：<c>logs_size_warning</c>、<c>logs_too_large</c>、<c>logs_too_many_files</c>、<c>logs_file_too_large</c>、<c>danger_audit_write_failed</c>；
+///   - <c>danger_audit</c> 分类始终携带 <c>write_failure</c> 对象，写失败激活时追加 <c>write_failed</c> / <c>danger_audit_write_failed</c>；
 ///   - <c>message</c> 仅作本地化兜底（无告警原因时为空串），机器码为稳定契约。
 /// </summary>
 public static class LogUsagePolicy
@@ -166,10 +190,12 @@ public static class LogUsagePolicy
     public const string CodeLogsTooLarge = Localization.CodeLogsTooLarge;
     public const string CodeLogsTooManyFiles = Localization.CodeLogsTooManyFiles;
     public const string CodeLogsFileTooLarge = Localization.CodeLogsFileTooLarge;
+    public const string CodeDangerAuditWriteFailed = Localization.CodeDangerAuditWriteFailed;
 
     public const string ReasonTooLarge = "too_large";
     public const string ReasonTooManyFiles = "too_many_files";
     public const string ReasonFileTooLarge = "file_too_large";
+    public const string ReasonWriteFailed = "write_failed";
 
     public const string CategoryControlAudit = "control_audit";
     public const string CategoryTerminalAudit = "terminal_audit";
@@ -190,10 +216,11 @@ public static class LogUsagePolicy
         CategoryServer,
     };
 
-    /// <summary>按固定五分类顺序评估日志占用状态（缺失分类自动补零）。</summary>
+    /// <summary>按固定五分类顺序评估日志占用与危险区审计写健康状态（缺失分类自动补零）。</summary>
     public static LogUsageStatusReport Evaluate(
         IReadOnlyDictionary<string, LogCategoryMeasurement>? measurements,
-        LogUsageLimits limits)
+        LogUsageLimits limits,
+        DangerAuditHealthSnapshot? health = null)
     {
         var items = new List<LogCategoryStatusItem>(AllCategories.Count);
         foreach (string cat in AllCategories)
@@ -201,18 +228,24 @@ public static class LogUsagePolicy
             LogCategoryMeasurement m = measurements != null && measurements.TryGetValue(cat, out var found)
                 ? found
                 : new LogCategoryMeasurement(cat, 0, 0, 0);
-            items.Add(EvaluateCategory(m, limits));
+            DangerAuditHealthSnapshot? catHealth = string.Equals(cat, CategoryDangerAudit, StringComparison.Ordinal)
+                ? (health ?? DangerAuditHealthSnapshot.Healthy)
+                : (DangerAuditHealthSnapshot?)null;
+            items.Add(EvaluateCategory(m, limits, catHealth));
         }
 
         return new LogUsageStatusReport(items);
     }
 
-    /// <summary>评估单个分类：严格大于阈值才记录对应 reason 与 code，等于阈值不触发。</summary>
-    public static LogCategoryStatusItem EvaluateCategory(LogCategoryMeasurement m, LogUsageLimits limits)
+    /// <summary>评估单个分类：严格大于阈值才记录对应 reason 与 code，等于阈值不触发；danger_audit 额外携带写失败健康状态。</summary>
+    public static LogCategoryStatusItem EvaluateCategory(
+        LogCategoryMeasurement m,
+        LogUsageLimits limits,
+        DangerAuditHealthSnapshot? dangerAuditHealth = null)
     {
-        var reasons = new List<string>(3);
-        var codes = new List<string>(3);
-        var descParts = new List<string>(3);
+        var reasons = new List<string>(4);
+        var codes = new List<string>(4);
+        var descParts = new List<string>(4);
 
         if (limits.TotalBytes > 0 && m.TotalBytes > limits.TotalBytes)
         {
@@ -235,6 +268,26 @@ public static class LogUsagePolicy
             descParts.Add(Localization.T("单个文件大小超出阈值", "single file size exceeds limit"));
         }
 
+        DangerAuditHealthSnapshot? writeFailure = null;
+        if (string.Equals(m.Category, CategoryDangerAudit, StringComparison.Ordinal))
+        {
+            DangerAuditHealthSnapshot h = dangerAuditHealth ?? DangerAuditHealthSnapshot.Healthy;
+            writeFailure = h;
+            if (h.Active)
+            {
+                reasons.Add(ReasonWriteFailed);
+                codes.Add(CodeDangerAuditWriteFailed);
+                string lastText = h.LastFailureUtc.HasValue
+                    ? h.LastFailureUtc.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+                    : "-";
+                descParts.Add(Localization.F(
+                    "危险区审计日志写入失败（连续 {0} 次，最近一次 UTC {1}；危险操作仍继续执行）",
+                    "danger audit log write failed ({0} consecutive, last at UTC {1}; danger operations continue)",
+                    h.FailureCount,
+                    lastText));
+            }
+        }
+
         string message = reasons.Count == 0
             ? ""
             : Localization.F(
@@ -253,7 +306,8 @@ public static class LogUsagePolicy
             limits.TotalBytes,
             limits.FileBytes,
             limits.FileCount,
-            message);
+            message,
+            writeFailure);
     }
 
     /// <summary>统计指定文件列表的占用（按规范路径去重，跳过不存在或不可读文件）。</summary>

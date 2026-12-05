@@ -302,6 +302,7 @@ public static class Localization
     public const string CodeLogsTooLarge = "logs_too_large";
     public const string CodeLogsTooManyFiles = "logs_too_many_files";
     public const string CodeLogsFileTooLarge = "logs_file_too_large";
+    public const string CodeDangerAuditWriteFailed = "danger_audit_write_failed";
 
     /// <summary>
     /// 当调用点没有显式 code 时，按状态码 + 文本推断一个稳定的 snake_case 错误码。

@@ -324,6 +324,12 @@ public class Config
     /// </summary>
     public long DangerMaxBodyBytes { get; set; } = 16777216L;
 
+    /// <summary>
+    /// 危险区可续传分块上传遗弃的 <c>.sldpart</c> 临时文件最大保留小时数（按最后写入时间判定），
+    /// 默认 24（≤0 取默认值，钳制范围 1..8760）。仅追踪并清理本插件在 <c>danger-upload-index.json</c> 中登记的 part 文件。
+    /// </summary>
+    public long DangerUploadPartMaxAgeHours { get; set; } = 24L;
+
     // ================== 日志空间使用告警（按分类分别计算） ==================
 
     /// <summary>单分类日志总字节数告警阈值（严格超过触发 <c>too_large</c> / <c>logs_too_large</c>），默认 1 GiB。</summary>

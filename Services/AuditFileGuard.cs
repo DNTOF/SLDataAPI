@@ -24,7 +24,7 @@ public sealed class ProtectedAuditFileException : UnauthorizedAccessException
 ///
 /// 保护范围（在所有非 root 文件/日志路径上强制拦截，仅限 root-only 的 <c>/control/danger/files/*</c> 与 <c>/control/danger/audit/*</c> 可读）：
 ///   1. 已注册的审计文件路径（<c>control_log.json</c>、自定义/默认 <c>terminal_audit_log</c>、自定义/默认 <c>danger_audit_log</c>）及其 <c>.tmp</c>/<c>.bak</c>/轮转后缀变体；
-///   2. 文件名前缀模式：<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>（含轮转 / <c>.tmp</c> / <c>.bak</c> 变体；Windows 大小写不敏感）。
+///   2. 文件名前缀模式：<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>、<c>danger-upload-index*</c>（含轮转 / <c>.tmp</c> / <c>.bak</c> 变体；Windows 大小写不敏感）。
 /// </summary>
 public static class AuditFileGuard
 {
@@ -39,6 +39,7 @@ public static class AuditFileGuard
         "control_log",
         "terminal-audit",
         "danger-audit",
+        "danger-upload-index",
     };
 
     /// <summary>注册一个受保护的审计文件路径（插件启用时调用，支持自定义路径）。</summary>
@@ -83,7 +84,7 @@ public static class AuditFileGuard
             return RegisteredPaths.ToArray();
     }
 
-    /// <summary>判断文件名是否命中受保护审计文件模式（<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>）。</summary>
+    /// <summary>判断文件名是否命中受保护审计/危险区索引文件模式（<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>、<c>danger-upload-index*</c>）。</summary>
     public static bool MatchesAuditFileName(string? fileName, bool? caseInsensitive = null)
     {
         if (string.IsNullOrWhiteSpace(fileName))

@@ -5,10 +5,10 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <OutputType>Library</OutputType>
-    <Version>2.6.3</Version>
-    <AssemblyVersion>2.6.3.0</AssemblyVersion>
-    <FileVersion>2.6.3.0</FileVersion>
-    <InformationalVersion>2.6.3 Saluton</InformationalVersion>
+    <Version>2.6.4</Version>
+    <AssemblyVersion>2.6.4.0</AssemblyVersion>
+    <FileVersion>2.6.4.0</FileVersion>
+    <InformationalVersion>2.6.4 Profundis</InformationalVersion>
     <Authors>DNT_OF</Authors>
     <Copyright>Copyright (C) 2026 DNT_OF</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>

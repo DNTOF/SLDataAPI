@@ -45,6 +45,9 @@ public sealed class AuditFileGuardTests : IDisposable
     [InlineData("danger-audit.log.bak", true)]
     [InlineData("danger-audit.log.1", true)]
     [InlineData("danger-audit-2026.jsonl", true)]
+    [InlineData("danger-upload-index.json", true)]
+    [InlineData("danger-upload-index.json.tmp", true)]
+    [InlineData("danger-upload-index.json.bak", true)]
     [InlineData("config.yml", false)]
     [InlineData("server.log", false)]
     [InlineData("reports.json", false)]
@@ -62,10 +65,12 @@ public sealed class AuditFileGuardTests : IDisposable
         Assert.True(AuditFileGuard.MatchesAuditFileName("CONTROL_LOG.JSON", caseInsensitive: true));
         Assert.True(AuditFileGuard.MatchesAuditFileName("Terminal-Audit.Log.BAK", caseInsensitive: true));
         Assert.True(AuditFileGuard.MatchesAuditFileName("DANGER-AUDIT.LOG.TMP", caseInsensitive: true));
+        Assert.True(AuditFileGuard.MatchesAuditFileName("DANGER-UPLOAD-INDEX.JSON", caseInsensitive: true));
 
         Assert.False(AuditFileGuard.MatchesAuditFileName("CONTROL_LOG.JSON", caseInsensitive: false));
         Assert.False(AuditFileGuard.MatchesAuditFileName("Terminal-Audit.Log", caseInsensitive: false));
         Assert.False(AuditFileGuard.MatchesAuditFileName("DANGER-AUDIT.LOG", caseInsensitive: false));
+        Assert.False(AuditFileGuard.MatchesAuditFileName("DANGER-UPLOAD-INDEX.JSON", caseInsensitive: false));
     }
 
     [Fact]
@@ -122,6 +127,8 @@ public sealed class AuditFileGuardTests : IDisposable
             "danger-audit.log",
             "danger-audit.log.tmp",
             "danger-audit.log.bak",
+            "danger-upload-index.json",
+            "danger-upload-index.json.tmp",
             "control_log.json",
             "terminal-audit.log",
             "my_term_history.log",
@@ -155,6 +162,7 @@ public sealed class AuditFileGuardTests : IDisposable
             Path.Combine(_tempDir, "terminal-audit.log"),
             Path.Combine(_tempDir, "danger-audit.log"),
             Path.Combine(_tempDir, "danger-audit.log.tmp"),
+            Path.Combine(_tempDir, "danger-upload-index.json"),
             customTerm,
             customDanger,
             Path.Combine(_tempDir, "round.txt"),

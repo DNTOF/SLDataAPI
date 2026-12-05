@@ -14,6 +14,7 @@ namespace SLDataAPI.Services;
 public static class DangerAuditService
 {
     private static readonly object StateLock = new object();
+    private static readonly DangerAuditHealth Health = new DangerAuditHealth();
 
     private static volatile bool _enabled;
     private static volatile string _filePath = "";
@@ -22,7 +23,10 @@ public static class DangerAuditService
     /// <summary>当前危险区审计日志落盘路径（供审计查询、出厂重置、日志占用监控与文件保护守卫使用）。</summary>
     public static string FilePath => _filePath;
 
-    /// <summary>由 Plugin.Enable 调用：解析路径、钳制保留上限并扫描初始化内存行数计数。</summary>
+    /// <summary>返回当前危险区审计日志写入健康状态快照。</summary>
+    public static DangerAuditHealthSnapshot HealthSnapshot() => Health.Snapshot();
+
+    /// <summary>由 Plugin.Enable 调用：解析路径、钳制保留上限、重置写健康状态并扫描初始化内存行数计数。</summary>
     public static void Init(Config? config, string configDir)
     {
         string resolvedPath = DangerAuditStore.ResolveLogPath(config?.DangerAuditLog, configDir);
@@ -35,20 +39,45 @@ public static class DangerAuditService
             _store = store;
             _filePath = store.FilePath;
             _enabled = true;
+            Health.Reset();
         }
     }
 
-    /// <summary>由 Plugin.Disable 或出厂重置调用：停止后续写入（保留 FilePath 供收尾查询）。</summary>
+    /// <summary>由 Plugin.Disable 或出厂重置调用：停止后续写入并重置写健康状态（保留 FilePath 供收尾查询）。</summary>
     public static void Shutdown()
     {
         lock (StateLock)
         {
             _enabled = false;
             _store = null;
+            Health.Reset();
         }
     }
 
-    /// <summary>记录一条危险区端点调用（含只读端点与失败调用）；写入失败只记 Error 日志，绝不中断请求。</summary>
+    /// <summary>
+    /// 仅在当前处于写失败告警激活态时轻量探测审计文件是否恢复可写；探测成功则清除告警状态并返回 true。
+    /// 由 <see cref="LogUsageService"/> 的 60 秒后台周期调用。
+    /// </summary>
+    public static bool TryProbeRecoveryIfActive()
+    {
+        if (!Health.IsActive)
+            return false;
+
+        DangerAuditStore? store;
+        lock (StateLock)
+        {
+            if (!_enabled || _store == null)
+                return false;
+            store = _store;
+        }
+
+        if (store.TryProbeWritable(out _))
+            return Health.RecordSuccess(DateTime.UtcNow);
+
+        return false;
+    }
+
+    /// <summary>记录一条危险区端点调用（含只读端点与失败调用）；写入失败只记 Error 日志并触发告警，绝不中断请求。</summary>
     public static void Record(
         string? keyId,
         string? ip,
@@ -66,6 +95,7 @@ public static class DangerAuditService
             store = _store;
         }
 
+        bool transitioned = false;
         try
         {
             var entry = new DangerAuditEntry
@@ -80,14 +110,28 @@ public static class DangerAuditService
                 Message = message ?? "",
             };
 
-            if (!store.TryAppend(entry, out string? error) && !string.IsNullOrEmpty(error))
+            if (store.TryAppend(entry, out string? error))
             {
-                Log.Error($"[SLDataAPI][DangerAudit] 写入危险区审计日志失败: {error}");
+                transitioned = Health.RecordSuccess(DateTime.UtcNow);
+            }
+            else
+            {
+                transitioned = Health.RecordFailure(DateTime.UtcNow);
+                if (!string.IsNullOrEmpty(error))
+                    Log.Error($"[SLDataAPI][DangerAudit] 写入危险区审计日志失败: {error}");
+                else
+                    Log.Error("[SLDataAPI][DangerAudit] 写入危险区审计日志失败");
             }
         }
         catch (Exception ex)
         {
+            transitioned = Health.RecordFailure(DateTime.UtcNow);
             Log.Error($"[SLDataAPI][DangerAudit] 写入危险区审计日志异常（已兜底）: {ex.Message}");
+        }
+
+        if (transitioned)
+        {
+            LogUsageService.NotifyStateChange();
         }
     }
 

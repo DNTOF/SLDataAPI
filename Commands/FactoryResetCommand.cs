@@ -114,6 +114,7 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         // 先停止后台写状态的服务，避免文件删除后又立即被后台任务写回
         try { WsTerminalService.ShutdownAll(); } catch { /* ignore */ }
         try { TerminalService.Shutdown(); } catch { /* ignore */ }
+        try { DangerUploadCleanupService.Stop(); } catch { /* ignore */ }
         try { DangerAuditService.Shutdown(); } catch { /* ignore */ }
         try { WsControlService.ShutdownAll(); } catch { /* ignore */ }
         try { ControlController.ClearFileUploads(); } catch { /* ignore */ }

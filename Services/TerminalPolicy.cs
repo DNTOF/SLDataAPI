@@ -122,8 +122,20 @@ public static class TerminalPolicy
         };
 
     /// <summary>按会话结束原因与超时标记计算 WebSocket Close 状态码。</summary>
+    /// <remarks>
+    /// 固定映射（close reason 文本 = exit 帧的 reason 字符串）：
+    /// process_exited / client_closed → 1000；server_shutdown → 1001；
+    /// idle_timeout → 4001；max_session_timeout → 4002；output_limit → 4003；未知 → 1000。
+    /// </remarks>
     public static int GetSessionWsCloseCode(string? reason, bool timedOut) =>
-        timedOut || string.Equals(reason, ReasonOutputLimit, StringComparison.Ordinal) ? 1008 : 1000;
+        reason switch
+        {
+            ReasonServerShutdown => 1001,
+            ReasonIdleTimeout => 4001,
+            ReasonMaxSessionTimeout => 4002,
+            ReasonOutputLimit => 4003,
+            _ => 1000,
+        };
 
     public static bool IsWindowsPlatform()
     {

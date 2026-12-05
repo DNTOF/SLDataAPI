@@ -44,7 +44,7 @@ public static class TerminalService
         }
 
         return new TerminalSettings(
-            enabled: config.DangerZoneEnabled,
+            enabled: config.DangerZoneEnabled && config.DangerTerminalEnabled,
             shell: config.TerminalShell,
             workingDirectory: config.TerminalWorkingDirectory,
             execTimeoutSeconds: config.TerminalExecTimeoutSeconds,
@@ -66,7 +66,7 @@ public static class TerminalService
         {
             TerminalAuditLogger.Configure(settings.AuditLogPath);
             Log.Warn(
-                "[SLDataAPI] 高危功能已启用：危险区（danger_zone_enabled: true）！" +
+                "[SLDataAPI] 高危功能已启用：危险区终端（danger_zone_enabled: true 且 danger_terminal_enabled: true）！" +
                 "持有 root API Key 且通过 SLDataAPI 原生 TLS 连接的客户端可访问无沙箱全文件系统、全量审计与无限制远程终端（以服务器进程当前权限运行）。" +
                 $"终端并发上限(exec+WS)={settings.MaxSessions}，单次超时={settings.ExecTimeoutSeconds}s，" +
                 $"空闲超时={settings.IdleTimeoutSeconds}s，最长会话={settings.MaxSessionSeconds}s，" +

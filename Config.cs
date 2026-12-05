@@ -243,6 +243,12 @@ public class Config
     /// </summary>
     public bool DangerZoneEnabled { get; set; } = false;
 
+    /// <summary>危险区文件子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/files/* 返回 404 danger_files_disabled。</summary>
+    public bool DangerFilesEnabled { get; set; } = false;
+
+    /// <summary>危险区终端子开关（默认 false；仅在 danger_zone_enabled=true 时有意义）。关闭时 /control/danger/terminal/* 返回 404 danger_terminal_disabled。</summary>
+    public bool DangerTerminalEnabled { get; set; } = false;
+
     /// <summary>
     /// 远程终端使用的 Shell 可执行文件。留空 = 按操作系统自动选择默认值
     /// （Windows 默认 <c>cmd.exe</c>，也可填 <c>powershell</c>；Linux 优先 <c>/bin/bash</c>，不存在则回退 <c>/bin/sh</c>）。

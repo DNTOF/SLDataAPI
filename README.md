@@ -170,6 +170,8 @@ control_log_enabled: true
 # apikey_copy_to_clipboard: false   # Windows 创建 Key 后是否复制剪贴板（默认关）
 
 danger_zone_enabled: false          # 危险区总开关（高危，默认关；仅限唯一 root Key + SLDataAPI 原生 TLS）
+danger_files_enabled: false         # 危险区文件子开关（默认关；需 danger_zone_enabled=true）
+danger_terminal_enabled: false      # 危险区终端子开关（默认关；需 danger_zone_enabled=true）
 terminal_shell: ""                  # 空 = OS 默认（Windows: cmd.exe；Linux: /bin/bash 或 /bin/sh）
 terminal_working_directory: ""      # 空 = 服务器当前工作目录
 terminal_exec_timeout_seconds: 30   # 单次 exec 超时上限（秒）
@@ -314,7 +316,7 @@ Content-Type: application/json
 > [!CAUTION]
 > **高危权限警告 / Security Warning**
 > - 开启 `danger_zone_enabled: true` 后，持有唯一 `root` API Key 且经 **SLDataAPI 原生 TLS** 直连的调用方拥有：**无沙箱全文件系统读写删移、全量合并审计检索/导出、以及无限制远程系统终端（以游戏服务器进程当前操作系统权限运行，不再做宿主提权限制或命令黑名单拦截）**。
-> - **原 `/control/terminal/exec`、`/control/terminal/ws` 与 `terminal_enabled` 已彻底移除**，终端现统一归入危险区 `/control/danger/terminal/*`。
+> - **原 `/control/terminal/exec`、`/control/terminal/ws` 与 `terminal_enabled` 已彻底移除**，终端现统一归入危险区 `/control/danger/terminal/*`，并需额外开启子开关 `danger_terminal_enabled: true`（文件功能同理需 `danger_files_enabled: true`）。
 > - **非必要请保持默认关闭（`danger_zone_enabled: false`）**；反向代理终止 TLS（`X-Forwarded-Proto` / `Forwarded` 等头部）一律不被接受。
 > - Enabling `danger_zone_enabled: true` grants a caller holding the single `root` API key over **SLDataAPI's native TLS** full unjailed filesystem access, merged root audit query/export, and an **unrestricted remote terminal running with whatever OS privileges the server process has**. Legacy `/control/terminal/*` paths and `terminal_enabled` have been removed. Reverse-proxy TLS headers (`X-Forwarded-Proto`, `Forwarded`, etc.) are ignored.
 
@@ -326,6 +328,14 @@ Content-Type: application/json
 2. `danger_zone_enabled: false` → `404` `danger_zone_disabled`
 3. 非 SLDataAPI 原生 TLS 连接（忽略一切代理转发头，无开关）→ `403` `danger_zone_tls_required`
 4. 非 `root` API Key → `403` `danger_zone_root_required`
+5. 子开关（仅在上面 1–4 全部通过后判定，`audit/*` 只受总开关控制）：`files/*` 且 `danger_files_enabled: false` → `404` `danger_files_disabled`；`terminal/*` 且 `danger_terminal_enabled: false` → `404` `danger_terminal_disabled`（这两个 404 不写危险区审计）
+
+*English*: (5) Sub-switches are evaluated only after 1–4 pass (`audit/*` depends on the master switch only): `files/*` with `danger_files_enabled: false` → `404 danger_files_disabled`; `terminal/*` with `danger_terminal_enabled: false` → `404 danger_terminal_disabled` (neither 404 is written to the danger audit). Both sub-switches default to `false` and only matter when `danger_zone_enabled: true`.
+
+**仅需鉴权的探测端点 / Authenticated-only probes**（任意有效 API Key，绕过 ACL 与危险区门控，仅保留 401；不写审计；HTTP 与 `/ws/control` `call` 均可用）：
+
+- `POST /control/danger/status` → `data: {"enabled","files_enabled","terminal_enabled","native_tls","root_key_exists","caller_is_root","limits":{"whole_file_bytes","chunk_bytes","body_bytes"}}`（总开关关闭时同样返回 200；`files_enabled` / `terminal_enabled` 已与总开关合并；`native_tls` 表示本连接是否为 SLDataAPI 原生 TLS）
+- `POST /control/whoami` → `data: {"key_id","role"}`，`role` 为 `root` / `admin` / `duty`
 
 *English*: Every `/control/danger/*` endpoint replaces normal `EndpointAcl` with `DangerZoneGate` (checked in exact order after `tls_mode: required` / `control_enabled` / transport mismatch): (1) unauthenticated → `401 unauthorized`, (2) `danger_zone_enabled: false` → `404 danger_zone_disabled`, (3) not SLDataAPI native TLS (reverse-proxy headers ignored, no toggle) → `403 danger_zone_tls_required`, (4) key is not `root` → `403 danger_zone_root_required`.
 
@@ -361,14 +371,27 @@ Content-Type: application/json
 | `POST /control/danger/files/read_chunk` | `{"path","offset","length"?}` | `{"data_base64","offset","length","next_offset","total_bytes","size","eof"}`（`size` 为 `total_bytes` 别名；`length` 默认 `min(chunk_cap, 1048576)`） |
 | `POST /control/danger/files/write` | `{"path","data_base64","overwrite":false}` | `{"path","size"}`（自动创建父目录；超整文件上限 → `413 danger_file_too_large`） |
 | `POST /control/danger/files/write_chunk` | `{"path","offset","data_base64","truncate":false}` | `{"path","offset","written","next_offset","total_bytes","size"}`（超块上限 → `413 danger_chunk_too_large`） |
+| `POST /control/danger/files/write_chunk`（上传模式） | `{"path","upload_id","offset","data_base64","final":false,"sha256"?,"overwrite":false}` | 非最终：`{"path","upload_id","offset","written","next_offset","received_bytes","completed":false}`；`final:true`：`{"path","upload_id","size","total_bytes","sha256","completed":true}` |
+| `POST /control/danger/files/upload_status` | `{"path","upload_id"}` | `{"path","upload_id","exists","received_bytes"}` |
+| `POST /control/danger/files/upload_abort` | `{"path","upload_id"}` | `{"path","upload_id","deleted"}` |
 | `POST /control/danger/files/delete` | `{"path","recursive":false}` | `{"path","deleted":true,"is_dir"}` |
 | `POST /control/danger/files/mkdir` | `{"path"}` | `{"path","created":true}` |
 | `POST /control/danger/files/move` | `{"from","to","overwrite":false}` | `{"from","to","moved":true}` |
 
+**可续传分块上传 / Resumable chunked upload（`write_chunk` + `upload_id`）**：
+
+- `upload_id` 匹配 `[A-Za-z0-9_-]{8,64}`。数据先流式写入目标同目录的 `<文件名>.<upload_id>.sldpart`，已接收字节数 = part 文件当前长度（无服务端内存状态，服务器重启后可凭 part 文件继续；用 `upload_status` 查询 `received_bytes` 后接着传）。
+- **严格 offset**：`offset` 必须等于 `received_bytes`，否则 `409` `danger_upload_offset_mismatch`（`data: {expected_offset, received_bytes}`）；重复发送已接收的分块同样返回该错误。
+- `final: true` 时必须带 `sha256`（64 位十六进制，大小写不敏感），可同时携带最后一块数据或空数据；服务端流式计算整个 part 文件的 SHA-256，不一致 → `422` `danger_upload_checksum_mismatch`（`data: {expected, actual}`，part 文件被删除）；缺失或格式非法 → `400` `bad_request`。校验通过后：目标已存在且 `overwrite != true` → `409` `conflict`（part 保留，可带 `overwrite: true` 重试最终块）；否则原子替换到位。`final` / `sha256` 不能脱离 `upload_id` 使用。
+- 单块大小受 `danger_max_chunk_bytes` 限制（超限 `413 danger_chunk_too_large`）；遗弃的 `.sldpart` 不会自动清理，可用 `upload_abort` 或 `files/delete` 删除。无 `upload_id` 的 `write_chunk` 保持原有随机偏移写入语义。
+- `files/write`：`overwrite: false`（默认）且目标已存在 → `409` `conflict`；`overwrite: true` 覆盖。
+- *English*: `write_chunk` with `upload_id` is a stateless, restart-safe resumable upload: data streams into `<name>.<upload_id>.sldpart` next to the target; `received_bytes` is the part file length; `offset` must equal it or the call fails with `409 danger_upload_offset_mismatch` (`data.expected_offset`). `final:true` requires `sha256` (hex) and optionally the last chunk; the whole part file is hashed by streaming, a mismatch gives `422 danger_upload_checksum_mismatch` (part deleted), success commits atomically (existing target without `overwrite:true` → `409 conflict`, part kept). `upload_status` / `upload_abort` query or delete the part file. Abandoned `.sldpart` files are not auto-cleaned. Whole-file `write` with `overwrite:false` on an existing target returns `409 conflict`.
+
 #### 2. 危险区远程系统终端 / Unrestricted Remote Terminal (`/control/danger/terminal/*`)
 
 - **单次执行 / Single exec**：`POST /control/danger/terminal/exec`（`control_transport: ws` 时可通过原生 TLS `/ws/control` 的 `call` 调用）。请求体 `{"command":"...","timeout_seconds":10}`，返回 `stdout`、`stderr`、`exit_code`、`timed_out`、`truncated`、`duration_ms`。
-- **交互式会话 / Interactive WSS**：`WSS GET /control/danger/terminal/ws`（复用 `http_port` 原生 TLS）。握手校验顺序：`control_enabled`（404）→ `401` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required` → 升级头校验（400）→ 并发上限（429 `too_many_requests`）→ 派生子进程 → `101`。
+- **交互式会话 / Interactive WSS**：`WSS GET /control/danger/terminal/ws`（复用 `http_port` 原生 TLS）。握手校验顺序：`control_enabled`（404）→ `401` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required` → `404 danger_terminal_disabled` → 升级头校验（400）→ 并发上限（429 `too_many_requests`）→ 派生子进程 → `101`。
+- **WebSocket 协议 / Protocol**：帧格式（`hello` / `output`（`stream` 区分 `stdout` / `stderr`）/ `exit` / `error` / `pong`；客户端 `input` / `eof` / `close` / `ping`）与关闭码（`1000` 正常结束、`1001` 服务停用、`4001` 空闲超时、`4002` 达最长会话、`4003` 输出触顶）见 [docs/terminal-websocket.md](docs/terminal-websocket.md)。
 - **无权限限制说明 / Unrestricted execution**：远程终端以服务器进程当前拥有的操作系统权限直接运行，不再进行宿主权限检测或提权命令黑名单拦截。安全边界是 `danger_zone_enabled` + SLDataAPI 原生 TLS + 唯一锁定 `root` Key。
 - **保留防护**：终端专用追加审计 `terminal-audit.log`、敏感参数脱敏（含 `sld_live_*` / `sld_duty_*` / `sld_root_*`）、执行/空闲/最大寿命超时、exec 与 WS 共享并发上限（`terminal_max_sessions`，429）与输出字节上限（`terminal_max_output_bytes`，WS 触顶自动以 `output_limit` 关闭）全部保留。
 - **重定向流限制（无 PTY）/ No PTY**：采用标准流重定向持久 Shell，不支持 `vim` / `top` / `htop` 等全屏 TTY 程序或终端尺寸信号。
@@ -376,6 +399,8 @@ Content-Type: application/json
 | 配置键 (`config.yml`) | 默认值 | 说明 / Description |
 |---|---|---|
 | `danger_zone_enabled` | `false` | 危险区总开关（替代已移除的 `terminal_enabled`）/ Master switch for `/control/danger/*` (replaces removed `terminal_enabled`) |
+| `danger_files_enabled` | `false` | 危险区文件子开关（仅在总开关开启时有意义；关闭 → 404 `danger_files_disabled`）/ Files sub-switch |
+| `danger_terminal_enabled` | `false` | 危险区终端子开关（仅在总开关开启时有意义；关闭 → 404 `danger_terminal_disabled`）/ Terminal sub-switch |
 | `terminal_shell` | `""` | Shell 可执行程序；空 = OS 默认 / Shell binary (empty = OS default) |
 | `terminal_working_directory` | `""` | 子进程工作目录；空 = 服务器当前目录 / Working directory |
 | `terminal_exec_timeout_seconds` | `30` | 单次 `exec` 超时上限（秒）/ Max timeout in seconds per `exec` call |

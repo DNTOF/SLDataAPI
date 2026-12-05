@@ -7,6 +7,16 @@ using SLDataAPI.Services;
 
 namespace SLDataAPI.Control;
 
+/// <summary>危险区端点所属功能分区（用于子开关判定）。</summary>
+public enum DangerFeature
+{
+    None = 0,
+    Files = 1,
+    Terminal = 2,
+    Audit = 3,
+    Status = 4,
+}
+
 /// <summary>危险区门控判定结果。</summary>
 public sealed class DangerZoneDecision
 {
@@ -102,5 +112,69 @@ public static class DangerZoneGate
         }
 
         return DangerZoneDecision.Allow();
+    }
+
+    public const string StatusPath = "/control/danger/status";
+    public const string WhoAmIPath = "/control/whoami";
+
+    /// <summary>
+    /// 仅需鉴权（任意有效 API Key）即可调用的探测端点：<c>/control/danger/status</c> 与 <c>/control/whoami</c>。
+    /// 它们绕过 EndpointAcl 与危险区门控（只保留 401 校验），且不写入任何审计日志。
+    /// </summary>
+    public static bool IsAuthOnlyPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        string p = path!.Trim();
+        return p.Equals(StatusPath, StringComparison.OrdinalIgnoreCase) ||
+               p.Equals(WhoAmIPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>路径是否需要走危险区门控（危险区命名空间且不是仅需鉴权的探测端点）。</summary>
+    public static bool RequiresGate(string? path) => IsDangerZonePath(path) && !IsAuthOnlyPath(path);
+
+    /// <summary>把危险区路径归类到功能分区：files/* → Files，terminal/* → Terminal，audit/* → Audit，status → Status。</summary>
+    public static DangerFeature ClassifyPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return DangerFeature.None;
+        string p = path!.Trim();
+        if (p.Equals(StatusPath, StringComparison.OrdinalIgnoreCase))
+            return DangerFeature.Status;
+        if (p.StartsWith(PrefixPath + "files/", StringComparison.OrdinalIgnoreCase))
+            return DangerFeature.Files;
+        if (p.StartsWith(PrefixPath + "terminal/", StringComparison.OrdinalIgnoreCase))
+            return DangerFeature.Terminal;
+        if (p.StartsWith(PrefixPath + "audit/", StringComparison.OrdinalIgnoreCase))
+            return DangerFeature.Audit;
+        return DangerFeature.None;
+    }
+
+    /// <summary>
+    /// 带子开关的完整判定：401 → 404 danger_zone_disabled → 403 danger_zone_tls_required → 403 danger_zone_root_required
+    /// → 404 danger_files_disabled / danger_terminal_disabled（子开关仅在总开关开启时有意义，审计端点只受总开关控制）。
+    /// </summary>
+    public static DangerZoneDecision EvaluateForPath(
+        string? path,
+        bool authenticated,
+        bool dangerZoneEnabled,
+        bool filesEnabled,
+        bool terminalEnabled,
+        bool isNativeTls,
+        bool isRoot)
+    {
+        DangerZoneDecision basic = Evaluate(authenticated, dangerZoneEnabled, isNativeTls, isRoot);
+        if (!basic.Allowed)
+            return basic;
+
+        switch (ClassifyPath(path))
+        {
+            case DangerFeature.Files when !filesEnabled:
+                return new DangerZoneDecision(false, 404, Localization.CodeDangerFilesDisabled, Localization.DangerFilesDisabled);
+            case DangerFeature.Terminal when !terminalEnabled:
+                return new DangerZoneDecision(false, 404, Localization.CodeDangerTerminalDisabled, Localization.DangerTerminalDisabled);
+            default:
+                return basic;
+        }
     }
 }

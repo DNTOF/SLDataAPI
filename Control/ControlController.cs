@@ -52,7 +52,7 @@ public static partial class ControlController
 {
     public static (int status, string json) Handle(string path, string body, string? actor = null, string? remoteAddress = null, bool isTls = false)
     {
-        bool isDanger = DangerZoneGate.IsDangerZonePath(path);
+        bool isDanger = DangerZoneGate.RequiresGate(path);
         bool dangerGatePassed = !isDanger;
         try
         {
@@ -63,9 +63,13 @@ public static partial class ControlController
                 bool isRoot = !string.IsNullOrEmpty(actor) &&
                               ApiKeyService.TryGetTemplate(actor, out string actorTmpl) &&
                               RootKeyPolicy.IsRootTemplate(actorTmpl);
-                DangerZoneDecision gate = DangerZoneGate.Evaluate(
+                var dzCfg = Plugin.Instance?.Config;
+                DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
+                    path,
                     authenticated: !string.IsNullOrEmpty(actor),
                     dangerZoneEnabled: dzEnabled,
+                    filesEnabled: dzCfg?.DangerFilesEnabled == true,
+                    terminalEnabled: dzCfg?.DangerTerminalEnabled == true,
                     isNativeTls: isTls,
                     isRoot: isRoot);
                 if (!gate.Allowed)
@@ -130,6 +134,10 @@ public static partial class ControlController
                 "/control/danger/files/delete" => DangerFilesAction(body, "delete"),
                 "/control/danger/files/mkdir" => DangerFilesAction(body, "mkdir"),
                 "/control/danger/files/move" => DangerFilesAction(body, "move"),
+                "/control/danger/files/upload_status" => DangerFilesAction(body, "upload_status"),
+                "/control/danger/files/upload_abort" => DangerFilesAction(body, "upload_abort"),
+                DangerZoneGate.StatusPath => DangerStatusAction(actor, isTls),
+                DangerZoneGate.WhoAmIPath => WhoAmIAction(actor),
                 "/control/danger/terminal/exec" => TerminalExecAction(body, actor, remoteAddress),
                 "/control/danger/terminal/ws" => (400, Json(false, Localization.T("该端点仅支持 WebSocket GET 升级（请通过原生 TLS 连接 /control/danger/terminal/ws）", "This endpoint only supports WebSocket GET upgrade (connect to /control/danger/terminal/ws over native TLS)"), code: Localization.CodeBadRequest)),
                 "/control/danger/audit/query" => DangerAuditQueryAction(body),
@@ -204,6 +212,8 @@ public static partial class ControlController
                 case "/control/moderation/ban_list":
                 case "/control/logs":
                 case "/control/logs/status":
+                case "/control/whoami":
+                case "/control/danger/status":
                 case "/control/files/list":
                 case "/control/files/read":
                 case "/control/audit/list":
@@ -1572,9 +1582,56 @@ public static partial class ControlController
                 string? dataB64 = req["data_base64"]?.Type == JTokenType.String
                     ? req["data_base64"]!.Value<string>()
                     : null;
+
+                bool hasUploadId = req["upload_id"] != null && req["upload_id"]!.Type != JTokenType.Null;
+                bool hasUploadOnlyField =
+                    (req["final"] != null && req["final"]!.Type != JTokenType.Null) ||
+                    (req["sha256"] != null && req["sha256"]!.Type != JTokenType.Null);
+                if (!hasUploadId && hasUploadOnlyField)
+                {
+                    return (400, Json(false, Localization.T(
+                        "final / sha256 仅能与 upload_id 一起使用",
+                        "final / sha256 can only be used together with upload_id"),
+                        code: Localization.CodeBadRequest));
+                }
+
+                if (hasUploadId)
+                {
+                    bool finalChunk;
+                    bool overwriteOnCommit;
+                    try
+                    {
+                        finalChunk = req["final"]?.Value<bool?>() ?? false;
+                        overwriteOnCommit = req["overwrite"]?.Value<bool?>() ?? false;
+                    }
+                    catch
+                    {
+                        return (400, Json(false, Localization.T("final 或 overwrite 参数格式非法", "Invalid final or overwrite parameter"),
+                            code: Localization.CodeBadRequest));
+                    }
+                    res = DangerFileService.WriteChunkUpload(
+                        req["path"]?.ToString(),
+                        req["upload_id"]?.ToString(),
+                        offset,
+                        dataB64,
+                        finalChunk,
+                        req["sha256"]?.ToString(),
+                        overwriteOnCommit,
+                        limits);
+                    break;
+                }
+
                 res = DangerFileService.WriteChunk(req["path"]?.ToString(), offset, dataB64, truncate, limits);
                 break;
             }
+
+            case "upload_status":
+                res = DangerFileService.UploadStatus(req["path"]?.ToString(), req["upload_id"]?.ToString());
+                break;
+
+            case "upload_abort":
+                res = DangerFileService.UploadAbort(req["path"]?.ToString(), req["upload_id"]?.ToString());
+                break;
 
             case "delete":
             {
@@ -1599,6 +1656,46 @@ public static partial class ControlController
         }
 
         return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
+    }
+
+    // ------------------------------------------------------------------
+    // /control/danger/status 与 /control/whoami —— 任意已鉴权 Key 可调用的探测端点（不写审计）
+    // ------------------------------------------------------------------
+    private static (int, string) DangerStatusAction(string? actor, bool isTls)
+    {
+        var cfg = Plugin.Instance?.Config;
+        bool master = cfg?.DangerZoneEnabled == true;
+        bool isRoot = false;
+        if (!string.IsNullOrEmpty(actor) && ApiKeyService.TryGetTemplate(actor, out string tmpl))
+            isRoot = RootKeyPolicy.IsRootTemplate(tmpl);
+
+        DangerLimits limits = cfg != null
+            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes)
+            : DangerLimits.Default;
+
+        return (200, Json(true, "ok", new
+        {
+            enabled = master,
+            files_enabled = master && cfg?.DangerFilesEnabled == true,
+            terminal_enabled = master && cfg?.DangerTerminalEnabled == true,
+            native_tls = isTls,
+            root_key_exists = ApiKeyService.RootKeyExists,
+            caller_is_root = isRoot,
+            limits = new
+            {
+                whole_file_bytes = limits.MaxWholeFileBytes,
+                chunk_bytes = limits.MaxChunkBytes,
+                body_bytes = limits.MaxBodyBytes,
+            },
+        }));
+    }
+
+    private static (int, string) WhoAmIAction(string? actor)
+    {
+        if (string.IsNullOrEmpty(actor) || !ApiKeyService.TryGetTemplate(actor, out string tmpl))
+            return (401, Json(false, Localization.T("API Key 无效或缺失", "API key is invalid or missing"), code: Localization.CodeUnauthorized));
+
+        return (200, Json(true, "ok", new { key_id = actor, role = (tmpl ?? "").Trim().ToLowerInvariant() }));
     }
 
     // ------------------------------------------------------------------
@@ -1640,9 +1737,9 @@ public static partial class ControlController
         TerminalSettings settings = cfg != null ? TerminalService.BuildSettings(cfg) : TerminalService.CurrentSettings;
         if (!settings.Enabled)
         {
-            return (404, Json(false, Localization.DangerZoneDisabled,
-                new { code = Localization.CodeDangerZoneDisabled },
-                code: Localization.CodeDangerZoneDisabled));
+            return (404, Json(false, Localization.DangerTerminalDisabled,
+                new { code = Localization.CodeDangerTerminalDisabled },
+                code: Localization.CodeDangerTerminalDisabled));
         }
 
         TerminalExecRequest? req;

@@ -31,6 +31,9 @@ public static class AuditFileGuard
     private static readonly object RegistryLock = new object();
     private static readonly List<string> RegisteredPaths = new List<string>();
 
+    private static readonly System.Text.RegularExpressions.Regex ShortNamePattern =
+        new System.Text.RegularExpressions.Regex("~[0-9]", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     private static readonly string[] ProtectedNamePrefixes =
     {
         "control_log",
@@ -108,6 +111,11 @@ public static class AuditFileGuard
         string normalized = TryNormalizePath(trimmed) ?? trimmed;
         string name = ExtractFileName(normalized);
         if (MatchesAuditFileName(name, caseInsensitive))
+            return true;
+
+        // Windows 8.3 短文件名（如 CONTRO~1.JSO）可绕过前缀判断：Windows 语义下，非 root 路径上一律把含 "~数字" 的文件名按受保护处理
+        // （代价：受限文件根下文件名含 "~数字" 的合法文件在 Windows 上不可访问）。
+        if (GetComparison(caseInsensitive) == StringComparison.OrdinalIgnoreCase && ShortNamePattern.IsMatch(name))
             return true;
 
         StringComparison cmp = GetComparison(caseInsensitive);

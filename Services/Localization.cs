@@ -291,6 +291,10 @@ public static class Localization
     public const string CodeDangerZoneTlsRequired = "danger_zone_tls_required";
     public const string CodeDangerZoneRootRequired = "danger_zone_root_required";
     public const string CodeDangerFileTooLarge = "danger_file_too_large";
+    public const string CodeDangerFilesDisabled = "danger_files_disabled";
+    public const string CodeDangerTerminalDisabled = "danger_terminal_disabled";
+    public const string CodeDangerUploadOffsetMismatch = "danger_upload_offset_mismatch";
+    public const string CodeDangerUploadChecksumMismatch = "danger_upload_checksum_mismatch";
     public const string CodeDangerChunkTooLarge = "danger_chunk_too_large";
     public const string CodeRootKeyExists = "root_key_exists";
     public const string CodeRootKeyLocked = "root_key_locked";
@@ -398,6 +402,14 @@ public static class Localization
     public static string DangerZoneRootRequired =>
         T("危险区仅允许 root API Key 访问",
           "Danger zone only allows the root API key");
+
+    public static string DangerFilesDisabled =>
+        T("危险区文件功能未启用（config: danger_files_enabled: false）",
+          "Danger zone files feature is disabled (config: danger_files_enabled: false)");
+
+    public static string DangerTerminalDisabled =>
+        T("危险区终端功能未启用（config: danger_terminal_enabled: false）",
+          "Danger zone terminal feature is disabled (config: danger_terminal_enabled: false)");
 
     public static string ProtectedAuditFileForbidden =>
         T("未授权访问受保护的审计文件",

@@ -543,11 +543,18 @@ public static class WsControlService
 
             string bodyJson = msg["body"] == null ? "" : JsonConvert.SerializeObject(msg["body"]);
 
-            if (DangerZoneGate.IsDangerZonePath(path))
+            if (DangerZoneGate.IsAuthOnlyPath(path))
             {
-                DangerZoneDecision gate = DangerZoneGate.Evaluate(
+                // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控
+            }
+            else if (DangerZoneGate.IsDangerZonePath(path))
+            {
+                DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
+                    path,
                     authenticated: true,
                     dangerZoneEnabled: _config.DangerZoneEnabled,
+                    filesEnabled: _config.DangerFilesEnabled,
+                    terminalEnabled: _config.DangerTerminalEnabled,
                     isNativeTls: _isTls,
                     isRoot: _principal.IsRoot);
                 if (!gate.Allowed)

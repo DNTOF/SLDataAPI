@@ -58,7 +58,7 @@ public static class WsTerminalService
         if (!path.Equals(TerminalAccess.WsPath, StringComparison.OrdinalIgnoreCase))
             return false;
 
-        // 握手检查严格按序：control_enabled -> 401 -> 404 danger_zone_disabled -> 403 danger_zone_tls_required -> 403 danger_zone_root_required -> upgrade validation 400 -> session cap 429 -> spawn -> 101
+        // 握手检查严格按序：control_enabled -> 401 -> 404 danger_zone_disabled -> 403 danger_zone_tls_required -> 403 danger_zone_root_required -> 404 danger_terminal_disabled -> upgrade validation 400 -> session cap 429 -> spawn -> 101
         if (!config.ControlEnabled)
         {
             WriteHttpJson(stream, 404, Localization.T("控制接口未启用", "Control API is disabled"),
@@ -75,9 +75,12 @@ public static class WsTerminalService
             return true;
         }
 
-        DangerZoneDecision gate = DangerZoneGate.Evaluate(
+        DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
+            TerminalAccess.WsPath,
             authenticated: true,
             dangerZoneEnabled: config.DangerZoneEnabled,
+            filesEnabled: config.DangerFilesEnabled,
+            terminalEnabled: config.DangerTerminalEnabled,
             isNativeTls: isTls,
             isRoot: principal.IsRoot);
         if (!gate.Allowed)

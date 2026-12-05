@@ -43,6 +43,9 @@ public sealed class DangerFileResult
     public static DangerFileResult PayloadTooLarge(string message, string code, object data) =>
         new DangerFileResult(413, false, message, code, data);
 
+    public static DangerFileResult Fail(int status, string message, string code, object? data) =>
+        new DangerFileResult(status, false, message, code, data);
+
     public static DangerFileResult InternalError(string message) =>
         new DangerFileResult(500, false, message, Localization.CodeInternalError, null);
 }
@@ -540,6 +543,196 @@ public static class DangerFileService
                 total_bytes = finalSize,
                 size = finalSize,
             });
+        }
+        catch (Exception ex) when (IsIoError(ex))
+        {
+            return DangerFileResult.InternalError(ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 可续传分块上传（upload_id 模式）：严格 offset、流式落盘到 .sldpart、final 时整文件 sha256 校验后原子提交。
+    /// </summary>
+    public static DangerFileResult WriteChunkUpload(
+        string? rawPath,
+        string? uploadId,
+        long offset,
+        string? dataBase64,
+        bool final,
+        string? sha256,
+        bool overwrite,
+        DangerLimits? limits = null)
+    {
+        if (!TryValidateAbsolutePath(rawPath, out string fullPath, out string pathErr))
+            return DangerFileResult.BadRequest(pathErr);
+
+        if (!DangerUpload.IsValidUploadId(uploadId))
+            return DangerFileResult.BadRequest(Localization.T(
+                "upload_id 非法（需匹配 [A-Za-z0-9_-]{8,64}）",
+                "Invalid upload_id (must match [A-Za-z0-9_-]{8,64})"));
+
+        if (offset < 0)
+            return DangerFileResult.BadRequest(Localization.T("offset 不能小于 0", "offset cannot be negative"));
+
+        if (final && !DangerUpload.IsValidSha256Hex(sha256))
+            return DangerFileResult.BadRequest(Localization.T(
+                "final=true 时必须提供 64 位十六进制 sha256",
+                "sha256 (64 hex characters) is required when final=true"));
+
+        if (dataBase64 == null)
+        {
+            if (!final)
+                return DangerFileResult.BadRequest(Localization.T("缺少 data_base64 字段", "Missing data_base64 field"));
+            dataBase64 = "";
+        }
+
+        DangerLimits effectiveLimits = limits ?? DangerLimits.Default;
+        long estimated = DangerLimits.EstimateBase64DecodedBytes(dataBase64);
+        if (estimated > effectiveLimits.MaxChunkBytes)
+        {
+            return DangerFileResult.PayloadTooLarge(
+                Localization.DangerChunkTooLarge(effectiveLimits.MaxChunkBytes),
+                Localization.CodeDangerChunkTooLarge,
+                new { code = Localization.CodeDangerChunkTooLarge, limit_bytes = effectiveLimits.MaxChunkBytes });
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = dataBase64.Length == 0 ? Array.Empty<byte>() : Convert.FromBase64String(dataBase64);
+        }
+        catch (FormatException)
+        {
+            return DangerFileResult.BadRequest(Localization.T("data_base64 不是合法的 base64 编码", "data_base64 is not valid base64"));
+        }
+
+        if (!DangerUpload.TryGetPartPath(fullPath, uploadId, out string partPath))
+            return DangerFileResult.BadRequest(Localization.T("路径格式非法", "Invalid path format"));
+
+        try
+        {
+            if (Directory.Exists(fullPath))
+                return DangerFileResult.BadRequest(Localization.F("目标是目录而非文件: {0}", "Target is a directory, not a file: {0}", fullPath));
+
+            long received = File.Exists(partPath) ? new FileInfo(partPath).Length : 0L;
+            if (offset != received)
+            {
+                return DangerFileResult.Fail(409,
+                    Localization.F("上传偏移不匹配（期望 {0}，收到 {1}）", "Upload offset mismatch (expected {0}, got {1})", received, offset),
+                    Localization.CodeDangerUploadOffsetMismatch,
+                    new { code = Localization.CodeDangerUploadOffsetMismatch, expected_offset = received, received_bytes = received });
+            }
+
+            string? parent = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+                Directory.CreateDirectory(parent);
+
+            long newReceived;
+            using (var fs = new FileStream(partPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read))
+            {
+                fs.Seek(offset, SeekOrigin.Begin);
+                if (bytes.Length > 0)
+                    fs.Write(bytes, 0, bytes.Length);
+                fs.Flush();
+                newReceived = fs.Length;
+            }
+
+            if (!final)
+            {
+                return DangerFileResult.Ok(new
+                {
+                    path = fullPath,
+                    upload_id = uploadId,
+                    offset,
+                    written = bytes.Length,
+                    next_offset = newReceived,
+                    received_bytes = newReceived,
+                    completed = false,
+                });
+            }
+
+            string actual = DangerUpload.ComputeSha256Hex(partPath);
+            string expected = sha256!.ToLowerInvariant();
+            if (!string.Equals(actual, expected, StringComparison.Ordinal))
+            {
+                try { File.Delete(partPath); } catch { /* 尽力清理 */ }
+                return DangerFileResult.Fail(422,
+                    Localization.T("整文件 sha256 校验失败，已丢弃上传临时文件", "Whole-file sha256 mismatch; the upload part file was discarded"),
+                    Localization.CodeDangerUploadChecksumMismatch,
+                    new { code = Localization.CodeDangerUploadChecksumMismatch, expected, actual });
+            }
+
+            if (File.Exists(fullPath) && !overwrite)
+            {
+                return DangerFileResult.Conflict(Localization.F(
+                    "目标文件已存在（未设置 overwrite: true），上传临时文件已保留: {0}",
+                    "Target file already exists (overwrite is false); the upload part file was kept: {0}", fullPath));
+            }
+
+            if (File.Exists(fullPath))
+                File.Delete(fullPath);
+            File.Move(partPath, fullPath);
+
+            return DangerFileResult.Ok(new
+            {
+                path = fullPath,
+                upload_id = uploadId,
+                size = newReceived,
+                total_bytes = newReceived,
+                sha256 = actual,
+                completed = true,
+            });
+        }
+        catch (Exception ex) when (IsIoError(ex))
+        {
+            return DangerFileResult.InternalError(ex.Message);
+        }
+    }
+
+    public static DangerFileResult UploadStatus(string? rawPath, string? uploadId)
+    {
+        if (!TryValidateAbsolutePath(rawPath, out string fullPath, out string pathErr))
+            return DangerFileResult.BadRequest(pathErr);
+        if (!DangerUpload.TryGetPartPath(fullPath, uploadId, out string partPath))
+            return DangerFileResult.BadRequest(Localization.T(
+                "upload_id 非法（需匹配 [A-Za-z0-9_-]{8,64}）",
+                "Invalid upload_id (must match [A-Za-z0-9_-]{8,64})"));
+
+        try
+        {
+            bool exists = File.Exists(partPath);
+            return DangerFileResult.Ok(new
+            {
+                path = fullPath,
+                upload_id = uploadId,
+                exists,
+                received_bytes = exists ? new FileInfo(partPath).Length : 0L,
+            });
+        }
+        catch (Exception ex) when (IsIoError(ex))
+        {
+            return DangerFileResult.InternalError(ex.Message);
+        }
+    }
+
+    public static DangerFileResult UploadAbort(string? rawPath, string? uploadId)
+    {
+        if (!TryValidateAbsolutePath(rawPath, out string fullPath, out string pathErr))
+            return DangerFileResult.BadRequest(pathErr);
+        if (!DangerUpload.TryGetPartPath(fullPath, uploadId, out string partPath))
+            return DangerFileResult.BadRequest(Localization.T(
+                "upload_id 非法（需匹配 [A-Za-z0-9_-]{8,64}）",
+                "Invalid upload_id (must match [A-Za-z0-9_-]{8,64})"));
+
+        try
+        {
+            bool deleted = false;
+            if (File.Exists(partPath))
+            {
+                File.Delete(partPath);
+                deleted = true;
+            }
+            return DangerFileResult.Ok(new { path = fullPath, upload_id = uploadId, deleted });
         }
         catch (Exception ex) when (IsIoError(ex))
         {

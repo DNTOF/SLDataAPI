@@ -292,9 +292,12 @@ public class HttpServer
                                 SendJson(stream, 405, Err(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
                                 return;
                             }
-                            DangerZoneDecision preGate = DangerZoneGate.Evaluate(
+                            DangerZoneDecision preGate = DangerZoneGate.EvaluateForPath(
+                                path,
                                 authenticated: true,
                                 dangerZoneEnabled: _config.DangerZoneEnabled,
+                                filesEnabled: _config.DangerFilesEnabled,
+                                terminalEnabled: _config.DangerTerminalEnabled,
                                 isNativeTls: isTls,
                                 isRoot: prePrincipal.IsRoot);
                             if (!preGate.Allowed)
@@ -531,11 +534,18 @@ public class HttpServer
                     return;
                 }
 
-                if (DangerZoneGate.IsDangerZonePath(path))
+                if (DangerZoneGate.IsAuthOnlyPath(path))
                 {
-                    DangerZoneDecision gate = DangerZoneGate.Evaluate(
+                    // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控
+                }
+                else if (DangerZoneGate.IsDangerZonePath(path))
+                {
+                    DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
+                        path,
                         authenticated: principal != null,
                         dangerZoneEnabled: _config.DangerZoneEnabled,
+                        filesEnabled: _config.DangerFilesEnabled,
+                        terminalEnabled: _config.DangerTerminalEnabled,
                         isNativeTls: isTls,
                         isRoot: principal?.IsRoot == true);
                     if (!gate.Allowed)

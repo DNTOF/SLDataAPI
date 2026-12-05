@@ -37,6 +37,7 @@
     <Compile Include="..\..\Services\TerminalAuditLogger.cs" Link="TerminalAuditLogger.cs" />
     <Compile Include="..\..\Services\TerminalRunner.cs" Link="TerminalRunner.cs" />
     <Compile Include="..\..\Services\DangerFileService.cs" Link="DangerFileService.cs" />
+    <Compile Include="..\..\Services\DangerUpload.cs" Link="DangerUpload.cs" />
     <Compile Include="..\..\Services\DangerAuditQuery.cs" Link="DangerAuditQuery.cs" />
     <Compile Include="..\..\Services\FactoryResetPlan.cs" Link="FactoryResetPlan.cs" />
     <Compile Include="..\..\Services\LogUsagePolicy.cs" Link="LogUsagePolicy.cs" />

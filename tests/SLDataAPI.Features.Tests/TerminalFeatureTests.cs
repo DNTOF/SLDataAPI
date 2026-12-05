@@ -324,7 +324,7 @@ public class TerminalFeatureTests : IDisposable
         Assert.True(tracker.Truncated);
         Assert.False(tracker.TimedOut);
         Assert.True(tracker.KillProcessTree);
-        Assert.Equal(1008, TerminalPolicy.GetSessionWsCloseCode(tracker.Reason, tracker.TimedOut));
+        Assert.Equal(4003, TerminalPolicy.GetSessionWsCloseCode(tracker.Reason, tracker.TimedOut));
 
         // 终止子进程树后触发的 process_exited 或后续 client_closed 不得覆盖 output_limit
         Assert.False(tracker.TryClose(TerminalPolicy.ReasonProcessExited, timedOut: false, outputTruncated: true, observedExitCode: -1));
@@ -554,4 +554,16 @@ public class TerminalFeatureTests : IDisposable
             maxSessions: 2,
             maxOutputBytes: maxOutputBytes,
             auditLog: "");
+
+    [Theory]
+    [InlineData("process_exited", false, 1000)]
+    [InlineData("client_closed", false, 1000)]
+    [InlineData("server_shutdown", false, 1001)]
+    [InlineData("idle_timeout", true, 4001)]
+    [InlineData("max_session_timeout", true, 4002)]
+    [InlineData("output_limit", false, 4003)]
+    [InlineData("something_else", false, 1000)]
+    [InlineData(null, false, 1000)]
+    public void SessionWsCloseCode_DistinguishesIdleMaxSessionOutputLimitAndOthers(string? reason, bool timedOut, int expected) =>
+        Assert.Equal(expected, TerminalPolicy.GetSessionWsCloseCode(reason, timedOut));
 }

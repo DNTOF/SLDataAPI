@@ -57,6 +57,8 @@ public static class ApiKeyService
     public static string ConfigDirectory =>
         string.IsNullOrEmpty(_path) ? "" : (Path.GetDirectoryName(_path) ?? "");
     public static int KeyCount { get { lock (Gate) return _keys.Count; } }
+    /// <summary>是否已存在 root Key 记录（供危险区状态探测使用）。</summary>
+    public static bool RootKeyExists { get { lock (Gate) return _keys.Any(k => RootKeyPolicy.IsRootRecord(k.Id, k.Template)); } }
 
     /// <summary>由 Plugin.Enable 调用：配置目录下加载/创建 apikey.config。</summary>
     public static void Init(string configDir)

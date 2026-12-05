@@ -165,4 +165,17 @@ public sealed class AuditFileGuardTests : IDisposable
         Assert.Contains(Path.Combine(_tempDir, "server.log"), allowed);
         Assert.Contains(Path.Combine(_tempDir, "round.txt"), allowed);
     }
+
+    [Theory]
+    [InlineData("CONTRO~1.JSO", true, true)]
+    [InlineData("TERMIN~2.LOG", true, true)]
+    [InlineData("DANGER~1.LOG", true, true)]
+    [InlineData("notes~1.txt", true, true)]
+    [InlineData("CONTRO~1.JSO", false, false)]
+    [InlineData("readme.txt", true, false)]
+    public void WindowsShortNames_AreProtectedOnlyUnderWindowsSemantics(string name, bool windowsSemantics, bool expected)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "sld_short", name);
+        Assert.Equal(expected, AuditFileGuard.IsProtected(path, caseInsensitive: windowsSemantics));
+    }
 }

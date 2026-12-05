@@ -4,6 +4,12 @@
 
 ### 危险区重构（Danger Zone）、唯一 `root` Key、出厂重置与日志空间告警
 
+- **危险区子开关、探测端点与可续传上传**：
+  - 新增 `danger_files_enabled`、`danger_terminal_enabled`（默认均为 `false`，仅在 `danger_zone_enabled: true` 时有意义）；门控顺序在原有 `401` → `404 danger_zone_disabled` → `403 danger_zone_tls_required` → `403 danger_zone_root_required` 之后追加子开关判定：`404 danger_files_disabled`（`files/*`）、`404 danger_terminal_disabled`（`terminal/*`，含 WSS 握手）；`audit/*` 仅受总开关控制
+  - 新增 `POST /control/danger/status`（`{enabled, files_enabled, terminal_enabled, native_tls, root_key_exists, caller_is_root, limits}`）与 `POST /control/whoami`（`{key_id, role}`，`role` 为 `root` / `admin` / `duty`）：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控，不写审计
+  - `files/write_chunk` 支持 `upload_id` 可续传上传：严格 offset（`409 danger_upload_offset_mismatch`）、`final` + 整文件 `sha256` 校验（`422 danger_upload_checksum_mismatch`）、`overwrite`（已存在且未覆盖 → `409 conflict`），并新增 `files/upload_status` 与 `files/upload_abort`；`files/write` 的 `overwrite: false` 对已存在目标返回 `409 conflict`
+  - 终端 WebSocket 关闭码区分结束原因：`1000` 正常/客户端关闭，`1001` 服务停用，`4001` 空闲超时，`4002` 达最长会话，`4003` 输出触顶；协议文档见 `docs/terminal-websocket.md`
+  - `AuditFileGuard` 在 Windows 语义下额外拦截含 `~数字` 的 8.3 短文件名（非 root 路径）
 - **远程系统终端（归入危险区，无操作系统权限限制）**：
   - 新增可选的远程系统终端：单次执行 `POST /control/danger/terminal/exec`（含 `control_transport: ws` 下同名 `call`）与交互式 `WSS GET /control/danger/terminal/ws`（复用既有端口与同端口原生 TLS，不新增监听端口；标准流重定向，非 PTY）
   - 终端没有独立开关，仅在 `danger_zone_enabled: true` 时存在；**以服务器进程当前的操作系统权限运行，不做权限检测或命令黑名单**（开发期曾尝试的 `terminal_enabled`、`/control/terminal/*`、宿主权限检测与提权命令黑名单均未发布，已移除）

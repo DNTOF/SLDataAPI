@@ -1,4 +1,5 @@
-# 仅运行独立逻辑测试，不构建或发布 SLDataAPI.dll。
+# 运行独立逻辑测试，并在推送版本 tag 时核对预发布/正式标记。
+# 不构建或发布 SLDataAPI.dll。
 # 不下载游戏程序集、LabAPI、Unity，不使用签名密钥或真实 token。
 # 本仓库的 Actions 策略只允许 DNTOF 拥有的 action，因此这里不用 actions/*。
 # 可下载的 TRX 制品要等所有者允许官方 artifact action 之后才能保留。
@@ -34,12 +35,24 @@ jobs:
       - name: 检出源码
         env:
           REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           git init -q
           git remote add origin "https://github.com/${REPOSITORY}.git"
-          git fetch --depth 1 origin "${REF}"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git fetch --depth 1 origin "refs/pull/${PR_NUMBER}/merge"; then
+              :
+            else
+              echo "PR merge 引用不可用，改用 head ${PR_HEAD_SHA}"
+              git fetch --depth 1 origin "${PR_HEAD_SHA}"
+            fi
+          else
+            git fetch --depth 1 origin "${REF}"
+          fi
           git checkout --detach FETCH_HEAD
 
       - name: 安装 .NET 8 SDK
@@ -102,4 +115,159 @@ jobs:
           )
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
               handle.write("\n".join(lines) + "\n")
+          PY
+
+  metadata:
+    name: 版本与文档
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 检出源码
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git fetch --depth 1 origin "refs/pull/${PR_NUMBER}/merge"; then
+              :
+            else
+              echo "PR merge 引用不可用，改用 head ${PR_HEAD_SHA}"
+              git fetch --depth 1 origin "${PR_HEAD_SHA}"
+            fi
+          else
+            git fetch --depth 1 origin "${REF}"
+          fi
+          git checkout --detach FETCH_HEAD
+
+      - name: 核对本仓库文档与版本标记
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          PRE_CHANNELS = {
+              "beta", "alpha", "preview", "pre", "prerelease",
+              "rc", "dev", "nightly", "canary", "snapshot",
+          }
+          REQUIRED_DOCS = (
+              "README.md",
+              "docs/terminal-websocket.md",
+              "docs/danger-recordings-replay-plugins.md",
+          )
+
+          def fail(message: str) -> None:
+              raise SystemExit(message)
+
+          def prop(csproj: str, name: str) -> str:
+              match = re.search(rf"<{name}>([^<]+)</{name}>", csproj)
+              if not match:
+                  fail(f"SLDataAPI.csproj 缺少 <{name}>")
+              return match.group(1).strip()
+
+          def is_pre_channel(channel: str) -> bool:
+              if not channel:
+                  return False
+              return channel.lower() in PRE_CHANNELS or bool(
+                  re.fullmatch(r"(?:beta|alpha|preview|pre|prerelease|rc|dev|nightly|canary|snapshot)\d*", channel, re.I)
+              )
+
+          def is_patch_channel(channel: str) -> bool:
+              return bool(channel) and bool(re.fullmatch(r"patch\d*", channel, re.I))
+
+          def info_has_channel(info: str, predicate) -> bool:
+              for seg in re.split(r"[\s._+-]+", info):
+                  if seg and predicate(seg):
+                      return True
+              return False
+
+          for relative in REQUIRED_DOCS:
+              path = Path(relative)
+              if not path.is_file() or path.stat().st_size == 0:
+                  fail(f"缺少或空的必需文档: {relative}")
+
+          csproj = Path("SLDataAPI.csproj").read_text(encoding="utf-8")
+          version = prop(csproj, "Version")
+          assembly = prop(csproj, "AssemblyVersion")
+          filever = prop(csproj, "FileVersion")
+          info = prop(csproj, "InformationalVersion")
+
+          parsed = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-([A-Za-z]+)\d*)?", version)
+          if not parsed:
+              fail(f"无法解析 Version: {version}")
+          numeric, channel = parsed.group(1), parsed.group(2) or ""
+          expected_assembly = numeric + ".0"
+          if assembly != expected_assembly or filever != expected_assembly:
+              fail(
+                  f"AssemblyVersion/FileVersion 应为 {expected_assembly}，"
+                  f"实际 AssemblyVersion={assembly} FileVersion={filever}"
+              )
+          if not info.startswith(numeric):
+              fail(f"InformationalVersion 应以 {numeric} 开头，实际为 {info!r}")
+
+          ver_pre = is_pre_channel(channel)
+          ver_patch = is_patch_channel(channel)
+          info_pre = info_has_channel(info, is_pre_channel)
+          info_patch = info_has_channel(info, is_patch_channel)
+          if ver_pre != info_pre:
+              fail(
+                  f"Version 与 InformationalVersion 的预发布标记不一致："
+                  f"Version={version!r} InformationalVersion={info!r}"
+              )
+          if ver_patch != info_patch:
+              fail(
+                  f"Version 与 InformationalVersion 的 patch 标记不一致："
+                  f"Version={version!r} InformationalVersion={info!r}"
+              )
+
+          lines = [
+              f"- Version: {version}",
+              f"- AssemblyVersion: {assembly}",
+              f"- FileVersion: {filever}",
+              f"- InformationalVersion: {info}",
+              f"- 预发布标记: {str(ver_pre).lower()}",
+              f"- patch 标记: {str(ver_patch).lower()}",
+              "- 已核对文档: " + ", ".join(REQUIRED_DOCS),
+          ]
+
+          ref = os.environ.get("REF", "")
+          if ref.startswith("refs/tags/"):
+              tag = ref[len("refs/tags/"):]
+              # 与既有发行 tag 对齐：v2.6.3_Saluton、v2.6.4-preview_Profundis、v2.6.2-patch_Holiday26，
+              # 以及历史例外 v2.6.0-preview-DevOnly。
+              tag_match = re.fullmatch(
+                  r"v(\d+\.\d+\.\d+)(?:-([A-Za-z]+)\d*)?(?:[_-](.+))?",
+                  tag,
+              )
+              if not tag_match:
+                  fail(f"无法解析版本 tag: {tag}")
+              tag_numeric, tag_channel, _codename = tag_match.group(1), tag_match.group(2) or "", tag_match.group(3)
+              if tag_numeric != numeric:
+                  fail(f"tag {tag} 的版本号 {tag_numeric} 与 csproj {numeric} 不一致")
+              tag_pre = is_pre_channel(tag_channel)
+              tag_patch = is_patch_channel(tag_channel)
+              if tag_pre != ver_pre or tag_pre != info_pre:
+                  fail(f"tag {tag} 的预发布标记与 csproj 不一致（Version={version}, InformationalVersion={info}）")
+              if tag_patch != ver_patch or tag_patch != info_patch:
+                  fail(f"tag {tag} 的 patch 标记与 csproj 不一致（Version={version}, InformationalVersion={info}）")
+              kind = "预发布" if tag_pre else ("patch" if tag_patch else "正式")
+              lines.extend([f"- tag: {tag}", f"- tag 类型: {kind}"])
+              print(f"tag {tag} 与 csproj 版本标记一致（{kind}）")
+          else:
+              print("非 tag 推送：已核对本仓库文档与 csproj 版本标记")
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              Path(summary).write_text("### 版本与文档\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+          print("\n".join(lines))
           PY

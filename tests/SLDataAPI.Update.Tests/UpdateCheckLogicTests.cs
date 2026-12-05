@@ -110,6 +110,7 @@ public class UpdateCheckLogicTests
     [InlineData("v2.6.1-beta")]
     [InlineData("2.6.0-rc1")]
     [InlineData("v2.6.0-preview.1")]
+    [InlineData("v2.6.4-preview_Profundis")]
     [InlineData("2.6.0_dev")]
     public void IsPreReleaseTag_Detects(string tag)
     {
@@ -186,6 +187,7 @@ public class UpdateCheckLogicTests
     [Theory]
     [InlineData("2.6.2-preview CODENAME", true)]
     [InlineData("2.6.2-preview", true)]
+    [InlineData("2.6.4-preview Profundis", true)]
     [InlineData("2.7.0 rc1", true)]
     [InlineData("2.6.1 CODENAME", false)]
     [InlineData("2.6.2 Holiday26", false)]
@@ -253,6 +255,31 @@ public class UpdateCheckLogicTests
         Assert.Equal(UpdateCheckOutcome.UpdateAvailable,
             UpdateCheckLogic.EvaluateLatestRelease(patch, new Version(2, 6, 2), out _, out _,
                 currentIsPreRelease: true, currentIsPatch: false));
+    }
+
+    [Fact]
+    public void Evaluate_PreviewProfundis_SameVersionFormal_UpdateAvailable()
+    {
+        // 预发布 2.6.4-preview Profundis 看到同号正式 tag 必须提示更新；正式构建则已是最新。
+        Assert.True(UpdateCheckLogic.IsPreReleaseTag("v2.6.4-preview_Profundis"));
+        Assert.False(UpdateCheckLogic.IsPreReleaseTag("v2.6.4_Profundis"));
+        Assert.True(UpdateCheckLogic.IsPreReleaseInformationalVersion("2.6.4-preview Profundis"));
+        Assert.False(UpdateCheckLogic.IsPreReleaseInformationalVersion("2.6.4 Profundis"));
+
+        string stable = """{"tag_name":"v2.6.4_Profundis","prerelease":false,"draft":false}""";
+        Assert.Equal(UpdateCheckOutcome.UpdateAvailable,
+            UpdateCheckLogic.EvaluateLatestRelease(stable, new Version(2, 6, 4), out var remote, out string detail,
+                currentIsPreRelease: UpdateCheckLogic.IsPreReleaseInformationalVersion("2.6.4-preview Profundis")));
+        Assert.Equal(new Version(2, 6, 4), remote);
+        Assert.Equal("v2.6.4_Profundis", detail);
+        Assert.Equal(UpdateCheckOutcome.UpToDate,
+            UpdateCheckLogic.EvaluateLatestRelease(stable, new Version(2, 6, 4), out _, out _,
+                currentIsPreRelease: UpdateCheckLogic.IsPreReleaseInformationalVersion("2.6.4 Profundis")));
+
+        // 即使 GitHub 未标 prerelease，tag 名称仍按预发布跳过，避免把预览当成 Latest 升级目标。
+        string pre = """{"tag_name":"v2.6.4-preview_Profundis","prerelease":false,"draft":false}""";
+        Assert.Equal(UpdateCheckOutcome.PreReleaseSkipped,
+            UpdateCheckLogic.EvaluateLatestRelease(pre, new Version(2, 6, 3), out _, out _));
     }
 
     [Fact]

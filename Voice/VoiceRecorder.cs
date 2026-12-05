@@ -12,7 +12,11 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using MapGeneration;
+using Newtonsoft.Json;
+using SLDataAPI.Services;
 using VoiceChat;
+using Player = LabApi.Features.Wrappers.Player;
 
 namespace SLDataAPI.Voice;
 
@@ -43,12 +47,17 @@ public static class VoiceRecorder
 {
     private const int SampleRate = 48000;
     private const int BytesPerSample = 2;        // 16bit PCM
-    private const int MaxQueuedFrames = 400;     // 有界队列（每帧缓冲 ≤23KB ≈ 9MB 待写上限），超出丢帧告警
+    private const int MaxQueuedFrames = 800;     // 有界队列（每包含取证帧与共享缓冲的预览帧，约 400 包 / ~9MB 待写上限）
     private const float BurstGapSeconds = 0.8f;  // 与语音转发一致：间隔超过视为新一轮讲话
 
     private static bool _enabled;
     private static int _maxRounds = 10;
     private static string _dir = "";
+    private static bool _previewEnabled = true;
+    private static int _previewMaxMinutes = PreviewMixWriter.DefaultMaxMinutes;
+
+    /// <summary>当前生效的录音目录（Configure 后即可用于 AuditFileGuard 注册）。</summary>
+    public static string EffectiveDir => _dir;
 
     private static int _roundNumber;
     private static DateTime _roundStart;
@@ -61,12 +70,13 @@ public static class VoiceRecorder
     private static long _cumulativeSamples; // 全局累计样本数（内容时长用，主线程独占）
     private static readonly Dictionary<byte, long> ChannelSamples = new(); // 每频道累计样本数（时间轴文件采样号按频道独立，与各轨 WAV 实际位置一致，主线程独占）
 
-    private static BlockingCollection<object>? _queue;  // VoiceFrame（音频帧）与 VoiceOpenChannel（开轨控制消息）
+    private static BlockingCollection<object>? _queue;  // VoiceFrame / VoiceOpenChannel / VoicePreviewFrame
     private static Thread? _writer;
     private static long _droppedFrames;
     private static double _lastDropWarn;
 
     private static StringBuilder? _timeline;
+    private static SpeakerTimelineBuilder? _speakerTimeline;
     private static Task? _finalizeTask; // 上一局的打包任务（Disable 时同步等待）
 
     /// <summary>
@@ -80,18 +90,33 @@ public static class VoiceRecorder
     private static readonly Dictionary<uint, (double StartTime, long StartSample)> OpenBursts = new();
     private static readonly Dictionary<uint, double> LastPacket = new();
     private static readonly Dictionary<uint, (string Name, string UserId, string Role, byte Channel)> BurstMeta = new();
+    private static readonly Dictionary<uint, long> PreviewCursors = new(); // 每位说话人的 48 kHz 预览游标（消除抖动伪影）
 
     // 本局已请求开轨的频道（主线程独占；写盘线程经控制消息串行建档，无共享字典）
     private static readonly HashSet<byte> PendingChannels = new();
 
-    // 写盘线程结束时产出的本局轨道列表；主线程 EndRound 在 Join 成功后才读取（happens-before 保证）
-    private static List<ChannelTrack>? _writerTracks;
+    // 写盘线程结束时产出的本局轨道与预览写入器；主线程 EndRound 在 Join 成功后才读取（happens-before 保证）
+    private static WriterResult? _writerResult;
+
+    private sealed class WriterResult
+    {
+        public readonly List<ChannelTrack> Tracks = new();
+        public PreviewMixWriter? Preview;
+    }
 
     private struct VoiceFrame
     {
         public float[] Data;
         public int Count;
         public byte Channel;
+    }
+
+    /// <summary>预览混音帧：携带显式 48 kHz 墙钟位置与共享 PCM 数组引用（所有写盘只在后台线程完成）。</summary>
+    private struct VoicePreviewFrame
+    {
+        public long Position48k;
+        public float[] Data;
+        public int Count;
     }
 
     /// <summary>开轨控制消息：写盘线程收到后创建频道文件（与音频帧同队列串行，天然无竞态）。</summary>
@@ -108,7 +133,12 @@ public static class VoiceRecorder
         public long SamplesWritten;
     }
 
-    public static void Configure(bool enabled, int maxRounds, string dir)
+    public static void Configure(
+        bool enabled,
+        int maxRounds,
+        string dir,
+        bool previewEnabled = true,
+        int previewMaxMinutes = PreviewMixWriter.DefaultMaxMinutes)
     {
         _enabled = enabled;
         _maxRounds = maxRounds;
@@ -116,6 +146,8 @@ public static class VoiceRecorder
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "SCP Secret Laboratory", "SLDataAPI", "VoiceRecords")
             : dir;
+        _previewEnabled = previewEnabled;
+        _previewMaxMinutes = PreviewMixWriter.NormalizeMaxMinutes(previewMaxMinutes);
     }
 
     // ────────────── 回合生命周期（主线程） ──────────────
@@ -142,6 +174,7 @@ public static class VoiceRecorder
         try
         {
             _timeline = new StringBuilder();
+            _speakerTimeline = new SpeakerTimelineBuilder();
             AppendTimelineHeader();
             AppendTimeline("回合开始");
             _queue = new BlockingCollection<object>(MaxQueuedFrames);
@@ -149,25 +182,37 @@ public static class VoiceRecorder
             _cumulativeSamples = 0;
             ChannelSamples.Clear();
             PendingChannels.Clear();
-            // L-01n：每局闭包捕获独立 holder——跨局旧写盘线程只会写自己捕获的列表，
-            // 不会覆盖新局的 _writerTracks（跨局覆盖窗口关闭）
-            var holder = new List<ChannelTrack>();
-            _writerTracks = holder;
-            _writer = new Thread(() => WriterLoop(holder)) { IsBackground = true, Name = "SLDataAPI-VoiceRecorder" };
+            PreviewCursors.Clear();
+            // L-01n：每局闭包捕获独立 result 与本局路径参数——跨局旧写盘线程只会写自己捕获的对象，
+            // 不会覆盖新局状态（跨局覆盖窗口关闭）；预览临时文件也在写盘线程打开，主线程零磁盘 IO
+            var result = new WriterResult();
+            _writerResult = result;
+            string roundDir = _dir;
+            string roundBase = _baseName;
+            bool roundPreviewEnabled = _previewEnabled;
+            int roundPreviewMaxMinutes = _previewMaxMinutes;
+            var queue = _queue;
+            _writer = new Thread(() => WriterLoop(queue, result, roundDir, roundBase, roundPreviewEnabled, roundPreviewMaxMinutes))
+            {
+                IsBackground = true,
+                Name = "SLDataAPI-VoiceRecorder",
+            };
             _writer.Start();
-            Log.Info($"[SLDataAPI] 本局语音录音开始: {_baseName}（目录: {_dir}，频道分轨）");
+            Log.Info($"[SLDataAPI] 本局语音录音开始: {_baseName}（目录: {_dir}，频道分轨，预览={(_previewEnabled ? $"开/{_previewMaxMinutes}m" : "关")}）");
         }
         catch (Exception ex)
         {
             Log.Error($"[SLDataAPI] 录音初始化失败，本局录音已跳过: {ex.Message}");
             _queue = null;
             _writer = null;
+            _writerResult = null;
             _timeline = null;
+            _speakerTimeline = null;
         }
     }
 
     /// <summary>
-    /// 回合结束：关闭所有讲话段，把定稿工作（补头/打包 zip/清理旧局）快照后交给
+    /// 回合结束：关闭所有讲话段，把定稿工作（补头/预览混音/sidecar/打包 zip/清理旧局）快照后交给
     /// 后台线程执行——压缩大文件耗时，绝不能占主线程。waitFinalize=true 时（服务器停服）
     /// 同步定稿打包，防止进程退出打断。
     /// </summary>
@@ -177,20 +222,32 @@ public static class VoiceRecorder
             return;
 
         List<ChannelTrack>? tracks = null;
+        PreviewMixWriter? preview = null;
+        string roundDir = _dir;
         string baseName = _baseName;
+        int roundNumber = _roundNumber;
+        DateTime roundStart = _roundStart;
+        int maxRounds = _maxRounds;
         string? timelineText = null;
+        string? speakersJson = null;
+        long durationMs = 0;
         long roundEndSample = 0;
 
         try
         {
+            double endNow = Now;
+            double endNowMs = Math.Max(0.0, (endNow - _roundStartTime) * 1000.0);
+            durationMs = (long)Math.Round(endNowMs, MidpointRounding.AwayFromZero);
+
             foreach (uint netId in new List<uint>(OpenBursts.Keys))
-                CloseBurst(netId, Now);
+                CloseBurst(netId, endNow);
+            _speakerTimeline?.CloseAll(endNowMs);
 
             roundEndSample = _cumulativeSamples;
             AppendTimeline("回合结束",
                 $"内容时长={roundEndSample / (double)SampleRate:F3}s 丢帧={_droppedFrames} 终点采样={roundEndSample}");
 
-            // 让写盘线程耗尽队列（含开轨消息）——必须 Join 成功，否则定稿会与其并发写/双重关闭。
+            // 让写盘线程耗尽队列（含开轨消息与预览帧）——必须 Join 成功，否则定稿会与其并发写/双重关闭。
             // waitFinalize（服务器停服）时给更长的等待窗口，尽力在进程退出前完成。
             _queue?.CompleteAdding();
             bool joined = _writer?.Join(waitFinalize ? 15000 : 3000) ?? true;
@@ -201,12 +258,22 @@ public static class VoiceRecorder
                 return;
             }
 
-            // 写盘线程已退出并产出轨道列表（happens-before：Join）
-            tracks = _writerTracks ?? new List<ChannelTrack>();
+            // 写盘线程已退出并产出轨道列表与预览写入器（happens-before：Join）
+            tracks = _writerResult?.Tracks ?? new List<ChannelTrack>();
+            preview = _writerResult?.Preview;
             foreach (var t in tracks)
                 AppendTimeline("通道归档",
                     $"{SafeChannelName(t.Channel)}\t{Path.GetFileName(t.FilePath)}\t样本数={t.SamplesWritten}");
             timelineText = _timeline?.ToString();
+
+            if (_speakerTimeline != null)
+            {
+                string? previewFile = preview != null ? RecordingFiles.PreviewFileName(baseName) : null;
+                int previewSampleRate = preview != null ? PreviewMixWriter.PreviewSampleRate : 0;
+                speakersJson = _speakerTimeline
+                    .ToJObject(previewSampleRate, durationMs, roundNumber, roundStart, previewFile)
+                    .ToString(Formatting.None);
+            }
         }
         catch (Exception ex)
         {
@@ -217,31 +284,41 @@ public static class VoiceRecorder
             OpenBursts.Clear();
             LastPacket.Clear();
             BurstMeta.Clear();
+            PreviewCursors.Clear();
             PendingChannels.Clear();
             _queue = null;
             _writer = null;
-            _writerTracks = null;
+            _writerResult = null;
             _timeline = null;
+            _speakerTimeline = null;
         }
 
         // 定稿 + 打包（快照独立，与下一局完全隔离）。
         // waitFinalize（服务器停服）时同步执行：进程退出时 Task.Run 后台线程可能被强杀，导致 zip 丢失
         if (waitFinalize)
         {
-            FinalizeRound(tracks, baseName, timelineText, roundEndSample);
+            FinalizeRound(tracks, preview, roundDir, baseName, timelineText, speakersJson, durationMs, maxRounds);
         }
         else
         {
-            var task = Task.Run(() => FinalizeRound(tracks, baseName, timelineText, roundEndSample));
+            var task = Task.Run(() => FinalizeRound(tracks, preview, roundDir, baseName, timelineText, speakersJson, durationMs, maxRounds));
             _finalizeTask = task;
         }
     }
 
     /// <summary>
-    /// 后台线程：各频道轨补头/关闭 → 写时间轴 → 全部文件打入 zip → 删散件 → 清理旧局。
-    /// 失败时散件文件保留在录音目录（日志提示），下局清理兜底。
+    /// 后台线程：各频道轨补头/关闭 → 预览混音定稿（zip 外） → 写时间轴与 speakers.json（zip 外且 zip 内留副本） →
+    /// 打包 zip → 删临时散件 → 清理旧局。失败时散件文件保留在录音目录（日志提示），下局清理兜底。
     /// </summary>
-    private static void FinalizeRound(List<ChannelTrack>? tracks, string baseName, string? timelineText, long roundEndSample)
+    private static void FinalizeRound(
+        List<ChannelTrack>? tracks,
+        PreviewMixWriter? preview,
+        string roundDir,
+        string baseName,
+        string? timelineText,
+        string? speakersJson,
+        long durationMs,
+        int maxRounds)
     {
         try
         {
@@ -249,27 +326,51 @@ public static class VoiceRecorder
             foreach (var track in tracks ?? Enumerable.Empty<ChannelTrack>())
                 PatchAndClose(track);
 
-            // 2. 时间轴落盘
-            string timelinePath = Path.Combine(_dir, baseName + ".timeline.log");
+            // 2. 墙钟预览混音定稿到 <base>.preview.wav（位于 zip 同目录，不打入 zip）
+            if (preview != null)
+            {
+                string previewWavPath = Path.Combine(roundDir, RecordingFiles.PreviewFileName(baseName));
+                try
+                {
+                    preview.Finish(previewWavPath, durationMs);
+                }
+                catch (Exception pex)
+                {
+                    Log.Error($"[SLDataAPI] 录音预览混音定稿失败（{baseName}）: {pex.Message}");
+                    try { preview.Dispose(); } catch { /* ignore */ }
+                }
+            }
+
+            // 3. 时间轴与说话人 sidecar 落盘（speakers.json 为 UTF-8 无 BOM，保留在 zip 同目录并在 zip 内放副本）
+            string timelinePath = Path.Combine(roundDir, RecordingFiles.TimelineFileName(baseName));
             if (timelineText != null)
                 File.WriteAllText(timelinePath, timelineText, Encoding.UTF8);
 
-            // 3. 打包（PCM 压缩率约 40%-60%，同时交付各频道 + 时间轴，删散件）
-            var files = new List<string>();
+            string speakersPath = Path.Combine(roundDir, RecordingFiles.SpeakersFileName(baseName));
+            if (speakersJson != null)
+                File.WriteAllText(speakersPath, speakersJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            // 4. 打包（PCM 压缩率约 40%-60%，交付各频道 + 时间轴 + speakers.json 副本；删频道 WAV 与 timeline 散件，保留 sidecar 与 preview.wav）
+            var filesToZipAndDelete = new List<string>();
             foreach (var t in tracks ?? Enumerable.Empty<ChannelTrack>())
                 if (t.FilePath.Length > 0 && File.Exists(t.FilePath))
-                    files.Add(t.FilePath);
-            if (File.Exists(timelinePath)) files.Add(timelinePath);
+                    filesToZipAndDelete.Add(t.FilePath);
+            if (File.Exists(timelinePath)) filesToZipAndDelete.Add(timelinePath);
 
-            if (files.Count > 0)
+            var filesToZipAndKeep = new List<string>();
+            if (File.Exists(speakersPath)) filesToZipAndKeep.Add(speakersPath);
+
+            if (filesToZipAndDelete.Count > 0 || filesToZipAndKeep.Count > 0)
             {
-                string zipPath = Path.Combine(_dir, baseName + ".zip");
+                string zipPath = Path.Combine(roundDir, RecordingFiles.ZipFileName(baseName));
                 using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
                 {
-                    foreach (string f in files)
+                    foreach (string f in filesToZipAndDelete)
+                        zip.CreateEntryFromFile(f, Path.GetFileName(f), System.IO.Compression.CompressionLevel.Optimal);
+                    foreach (string f in filesToZipAndKeep)
                         zip.CreateEntryFromFile(f, Path.GetFileName(f), System.IO.Compression.CompressionLevel.Optimal);
                 }
-                foreach (string f in files)
+                foreach (string f in filesToZipAndDelete)
                 {
                     try { File.Delete(f); } catch { /* 占用则保留 */ }
                 }
@@ -282,8 +383,8 @@ public static class VoiceRecorder
                 }
             }
 
-            CleanupOldRounds();
-            Log.Info($"[SLDataAPI] 本局录音已打包: {baseName}.zip（{(tracks?.Count ?? 0)} 个频道）");
+            CleanupOldRounds(roundDir, maxRounds);
+            Log.Info($"[SLDataAPI] 本局录音已打包: {RecordingFiles.ZipFileName(baseName)}（{(tracks?.Count ?? 0)} 个频道）");
         }
         catch (Exception ex)
         {
@@ -294,11 +395,12 @@ public static class VoiceRecorder
     // ────────────── 语音包入口（主线程，VoiceService.HandleIncoming 调用） ──────────────
 
     /// <summary>
-    /// 每收到一个解码后的语音包：维护讲话段并连续拼接定位（累计样本数）、入队待写。
+    /// 每收到一个解码后的语音包：维护讲话段并连续拼接定位（累计样本数）、更新说话人分段 sidecar 与预览游标、入队待写。
     /// pcm 数组由调用方新建（每包一个），本方法接管所有权，无需拷贝。
     /// </summary>
     public static void HandlePcm(uint netId, float[] pcm, int sampleCount,
-        string nickname, string userId, string role, byte channel)
+        string nickname, string userId, string role, byte channel,
+        int playerId = 0, Player? player = null)
     {
         if (_queue == null) return;
 
@@ -309,6 +411,7 @@ public static class VoiceRecorder
         role = CleanField(role);
 
         double now = Now; // 录音内部时钟（高精度）
+        double wallSec = Math.Max(0.0, now - _roundStartTime);
 
         // 首包到达该频道：主线程只记时间轴并请求写盘线程开轨（控制消息，与帧同队列串行）
         if (PendingChannels.Add(channel))
@@ -338,6 +441,36 @@ public static class VoiceRecorder
         LastPacket[netId] = now;
         BurstMeta[netId] = (nickname, userId, role, channel);
 
+        // 说话人分段与状态快照 sidecar（主线程惰性采样：仅开段与每 1000ms 调用一次 snapshotProvider）
+        if (_speakerTimeline != null)
+        {
+            double nowMs = wallSec * 1000.0;
+            double frameMs = sampleCount > 0 ? sampleCount * 1000.0 / SampleRate : 0.0;
+            _speakerTimeline.OnFrame(
+                netId,
+                playerId,
+                nickname,
+                userId,
+                SafeChannelName(channel),
+                nowMs,
+                frameMs,
+                player != null ? () => BuildSpeakerSnapshot(player) : null);
+        }
+
+        // 墙钟预览混音定位（每说话人独立 48 kHz 游标：新段对齐墙钟，延续帧紧接游标，避免抖动伪影）
+        long previewPos48k = 0;
+        bool enqueuePreview = _previewEnabled && sampleCount > 0;
+        if (enqueuePreview)
+        {
+            long wallPos48k = (long)Math.Round(wallSec * SampleRate, MidpointRounding.AwayFromZero);
+            if (!continuing || !PreviewCursors.TryGetValue(netId, out previewPos48k))
+                previewPos48k = wallPos48k;
+            // 长段漂移校正：游标落后墙钟 >0.5s（丢包）或超前 >2s（积压）时重新对齐墙钟，保证预览与说话人时间轴一致
+            else if (wallPos48k - previewPos48k > SampleRate / 2 || previewPos48k - wallPos48k > SampleRate * 2)
+                previewPos48k = wallPos48k;
+            PreviewCursors[netId] = previewPos48k + sampleCount;
+        }
+
         if (_queue.TryAdd(new VoiceFrame { Data = pcm, Count = sampleCount, Channel = channel }))
         {
             // ★ R-01：只在实际入队的帧上推进记账——队列满丢帧时不推进，
@@ -354,13 +487,128 @@ public static class VoiceRecorder
                 Log.Warn($"[SLDataAPI] 录音写入队列已满，丢弃音频帧（累计 {_droppedFrames}）——磁盘写入过慢，请检查录音目录 {_dir}");
             }
         }
+
+        // 预览帧复用已归录音器所有的 pcm 数组并携带显式位置：队列满丢弃预览帧不会导致任何时间轴失步
+        if (enqueuePreview)
+        {
+            _queue.TryAdd(new VoicePreviewFrame
+            {
+                Position48k = previewPos48k,
+                Data = pcm,
+                Count = sampleCount,
+            });
+        }
     }
 
-    /// <summary>说话者静默超时被清理（VoiceService.Cleanup 调用）：收尾其讲话段。</summary>
+    /// <summary>说话者静默超时被清理（VoiceService.Cleanup 调用）：收尾其讲话段与预览游标。</summary>
     public static void OnSpeakerGone(uint netId)
     {
-        CloseBurst(netId, Now);
+        double now = Now;
+        CloseBurst(netId, now);
         LastPacket.Remove(netId);
+        PreviewCursors.Remove(netId);
+        if (_speakerTimeline != null)
+        {
+            double nowMs = Math.Max(0.0, (now - _roundStartTime) * 1000.0);
+            _speakerTimeline.OnSpeakerGone(netId, nowMs);
+        }
+    }
+
+    /// <summary>主线程惰性构建说话人状态快照；每个字段独立 try/catch 容错（读取失败落空/零，绝不抛异常）。</summary>
+    private static SpeakerSnapshot BuildSpeakerSnapshot(Player player)
+    {
+        int playerId = 0;
+        try { playerId = player.PlayerId; } catch { }
+
+        string userId = "";
+        try { userId = player.UserId ?? ""; } catch { }
+
+        string nickname = "";
+        try { nickname = player.Nickname ?? ""; } catch { }
+
+        string roleCode = "";
+        string roleText = "";
+        try
+        {
+            var r = player.Role;
+            roleCode = r.ToString();
+            roleText = Localization.DataRoleText(roleCode, (int)r);
+        }
+        catch { }
+
+        string teamCode = "";
+        string teamText = "";
+        try
+        {
+            teamCode = player.Team.ToString();
+            teamText = Localization.TeamText(teamCode);
+        }
+        catch { }
+
+        string zoneCode = "";
+        try
+        {
+            var z = player.Zone;
+            if (z == FacilityZone.None)
+            {
+                try
+                {
+                    var rz = player.Room?.Zone;
+                    if (rz.HasValue) z = rz.Value;
+                }
+                catch { }
+            }
+            zoneCode = z.ToString();
+        }
+        catch
+        {
+            try { zoneCode = player.Room?.Zone.ToString() ?? ""; } catch { }
+        }
+        string zoneText = Localization.ZoneText(zoneCode);
+
+        string roomCode = "";
+        try { roomCode = player.Room?.Name.ToString() ?? ""; } catch { }
+        string roomText = Localization.RoomText(roomCode);
+
+        float health = 0f;
+        try { health = player.Health; } catch { }
+
+        var items = new List<SpeakerItem>();
+        try
+        {
+            var rawItems = player.Items;
+            if (rawItems != null)
+            {
+                foreach (var it in rawItems)
+                {
+                    if (it == null) continue;
+                    try
+                    {
+                        string itemCode = it.Type.ToString();
+                        string itemText = Localization.ItemText(itemCode);
+                        int serial = it.Serial;
+                        items.Add(new SpeakerItem(itemCode, itemText, serial));
+                    }
+                    catch { /* 单个物品读取失败忽略 */ }
+                }
+            }
+        }
+        catch { }
+
+        return new SpeakerSnapshot(
+            playerId,
+            userId,
+            nickname,
+            roleCode,
+            roleText,
+            teamCode,
+            teamText,
+            zoneCode,
+            zoneText,
+            roomCode,
+            roomText,
+            health,
+            items);
     }
 
     private static void CloseBurst(uint netId, double now)
@@ -383,7 +631,7 @@ public static class VoiceRecorder
     // ────────────── 频道轨（写盘线程创建，与帧处理串行） ──────────────
 
     /// <summary>创建频道轨道文件并加入本局轨道表（写盘线程调用）。失败时不留半开句柄。</summary>
-    private static void OpenChannel(byte channel, Dictionary<byte, ChannelTrack> trackMap)
+    private static void OpenChannel(byte channel, Dictionary<byte, ChannelTrack> trackMap, string roundDir, string roundBase)
     {
         ChannelTrack? track = null;
         FileStream? stream = null;
@@ -393,7 +641,7 @@ public static class VoiceRecorder
             track = new ChannelTrack
             {
                 Channel = channel,
-                FilePath = Path.Combine(_dir, $"{_baseName}.{name}.wav"),
+                FilePath = Path.Combine(roundDir, $"{roundBase}.{name}.wav"),
             };
             stream = new FileStream(track.FilePath, FileMode.Create, FileAccess.Write, FileShare.Read);
             track.Writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: false);
@@ -412,18 +660,7 @@ public static class VoiceRecorder
     }
 
     /// <summary>清洗时间轴文本字段：剥控制字符 / Tab / 换行（X-01，防证据污染）。</summary>
-    private static string CleanField(string? s)
-    {
-        s ??= ""; // net48 的 IsNullOrEmpty 无 NotNullWhen 注解，编译器无法据此收窄可空性
-        if (s.Length == 0) return s;
-        var sb = new StringBuilder(s.Length);
-        foreach (char c in s)
-        {
-            if (c == '\r' || c == '\n' || c == '\t' || c < 0x20) continue;
-            sb.Append(c);
-        }
-        return sb.ToString();
-    }
+    private static string CleanField(string? s) => SpeakerTimelineBuilder.CleanField(s);
 
     private static string SafeChannelName(byte channel)
     {
@@ -440,20 +677,58 @@ public static class VoiceRecorder
     // ────────────── 后台写盘线程 ──────────────
 
     /// <summary>
-    /// 本局轨道表为写盘线程独占（无共享字典）：开轨控制消息与音频帧经同一队列串行处理，
-    /// 动态注册对写盘线程天然可见。线程退出时把轨道产出给主线程（EndRound 在 Join 成功后才读取）。
+    /// 本局轨道表与预览写入器均为写盘线程独占（无共享字典）：开轨控制消息、取证帧与预览帧经同一队列串行处理。
+    /// 线程退出时把轨道与预览写入器产出给主线程（EndRound 在 Join 成功后才读取）。
     /// </summary>
-    private static void WriterLoop(List<ChannelTrack> holder)
+    private static void WriterLoop(
+        BlockingCollection<object> queue,
+        WriterResult result,
+        string roundDir,
+        string roundBase,
+        bool previewEnabled,
+        int previewMaxMinutes)
     {
         var trackMap = new Dictionary<byte, ChannelTrack>();
+        PreviewMixWriter? preview = null;
+        if (previewEnabled)
+        {
+            try
+            {
+                string previewTempPath = Path.Combine(roundDir, RecordingFiles.PreviewTempFileName(roundBase));
+                preview = new PreviewMixWriter(
+                    previewTempPath,
+                    previewMaxMinutes,
+                    onCapReached: () => Log.Warn(
+                        $"[SLDataAPI] 录音预览混音已达时长上限（{previewMaxMinutes} 分钟），本局停止预览混音（原始分轨与时间轴不受影响）"));
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SLDataAPI] 录音预览混音初始化失败，本局仅保存原始分轨: {ex.Message}");
+                preview = null;
+            }
+        }
+
         try
         {
-            foreach (var item in _queue!.GetConsumingEnumerable())
+            foreach (var item in queue.GetConsumingEnumerable())
             {
                 if (item is VoiceOpenChannel open)
-                    OpenChannel(open.Channel, trackMap);
+                    OpenChannel(open.Channel, trackMap, roundDir, roundBase);
                 else if (item is VoiceFrame frame)
                     WritePcm(frame, trackMap);
+                else if (item is VoicePreviewFrame previewFrame)
+                {
+                    if (preview != null)
+                    {
+                        try { preview.Mix(previewFrame.Position48k, previewFrame.Data, previewFrame.Count); }
+                        catch (Exception pex)
+                        {
+                            Log.Error($"[SLDataAPI] 录音预览混音写入失败，本局停止预览混音: {pex.Message}");
+                            try { preview.Dispose(); } catch { }
+                            preview = null;
+                        }
+                    }
+                }
             }
         }
         catch (Exception ex)
@@ -462,9 +737,10 @@ public static class VoiceRecorder
         }
         finally
         {
-            // 产出到本局闭包捕获的 holder（跨局旧线程只写自己的列表，不碰静态状态）；
-            // 不在此处 Close（定稿由 FinalizeRound 统一补头后关闭）。Join 超时跳过定稿时句柄由 GC 兜底。
-            holder.AddRange(trackMap.Values);
+            // 产出到本局闭包捕获的 result（跨局旧线程只写自己的对象，不碰静态状态）；
+            // 不在此处 Close（定稿由 FinalizeRound 统一补头/Finish 后关闭）。Join 超时跳过定稿时句柄由 GC 兜底。
+            result.Tracks.AddRange(trackMap.Values);
+            result.Preview = preview;
         }
     }
 
@@ -550,43 +826,17 @@ public static class VoiceRecorder
 
     // ────────────── 旧局清理 ──────────────
 
-    /// <summary>把文件名归到局基础名：去 .zip / .timeline.log / .wav 后缀，再去频道段（最后一个点之后）。</summary>
-    private static string RoundBaseOf(string fileName)
+    private static void CleanupOldRounds(string roundDir, int maxRounds)
     {
-        string s = fileName;
-        if (s.EndsWith(".zip", StringComparison.Ordinal))
-            s = s.Substring(0, s.Length - 4);
-        else if (s.EndsWith(".timeline.log", StringComparison.Ordinal))
-            s = s.Substring(0, s.Length - ".timeline.log".Length);
-        else if (s.EndsWith(".wav", StringComparison.Ordinal))
-            s = s.Substring(0, s.Length - 4);
-        int dot = s.LastIndexOf('.');
-        return dot > 0 ? s.Substring(0, dot) : s;
-    }
-
-    private static void CleanupOldRounds()
-    {
-        if (_maxRounds <= 0) return; // 0 或负数 = 不清理
+        if (maxRounds <= 0) return; // 0 或负数 = 不清理
         try
         {
-            string[] files = Directory.GetFiles(_dir, "voice_round_*");
-            // 按局基础名分组（多频道 wav + 时间轴），按最近修改时间保留最新 N 局
-            var groups = files
-                .GroupBy(f => RoundBaseOf(Path.GetFileName(f)))
-                .Select(g => new
-                {
-                    Base = g.Key,
-                    Latest = g.Max(f => File.GetLastWriteTimeUtc(f)),
-                })
-                .OrderByDescending(x => x.Latest)
-                .ToList();
-
-            foreach (var old in groups.Skip(_maxRounds))
+            string[] files = Directory.GetFiles(roundDir, "voice_round_*");
+            // 按局基础名分组（zip + preview.wav + preview.pcm + speakers.json + 散件 wav/timeline），保留最新 N 局
+            var entries = files.Select(f => (Path: f, LastWriteUtc: File.GetLastWriteTimeUtc(f)));
+            foreach (string f in RecordingFiles.SelectExpiredFiles(entries, maxRounds))
             {
-                foreach (string f in files.Where(f => RoundBaseOf(Path.GetFileName(f)) == old.Base))
-                {
-                    try { File.Delete(f); } catch { /* 占用则跳过，下局再清 */ }
-                }
+                try { File.Delete(f); } catch { /* 占用则跳过，下局再清 */ }
             }
         }
         catch (Exception ex)

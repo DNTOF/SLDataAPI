@@ -48,7 +48,8 @@ public sealed class FactoryResetChallenge
 ///
 /// 清理范围：插件配置目录与数据目录下的全部 SLDataAPI 状态与配置文件（apikey.config 含 root、
 /// 自签 TLS 证书与密码文件、reports.json、update_check_state.json、一次性文件、缓存与插件 config.yml）。
-/// 保留范围：控制审计日志、终端审计日志与危险区审计日志（包括自定义路径指向其他目录时）。
+/// 保留范围：控制审计日志、终端审计日志与危险区审计日志（包括自定义路径指向其他目录时）；
+/// 语音录音与回放目录/文件（VoiceRecords / Replays / voice_round_* / replay_round_*）属于用户数据，原样保留不触碰。
 /// </summary>
 public static class FactoryResetPlan
 {
@@ -137,19 +138,33 @@ public static class FactoryResetPlan
         return new FactoryResetPlanResult(deleteFiles, deleteDirs, keepFiles);
     }
 
-    /// <summary>扫描真实目录（插件配置目录 / 数据目录）并生成出厂重置计划。</summary>
+    /// <summary>扫描真实目录（插件配置目录 / 数据目录）并生成出厂重置计划。录音与回放属于用户数据，原样保留。</summary>
     public static FactoryResetPlanResult ScanDirectories(
         IEnumerable<string>? directories,
         IEnumerable<string>? protectedAuditPaths,
-        string? pluginConfigPath = null)
+        string? pluginConfigPath = null,
+        IEnumerable<string>? protectedUserDataDirectories = null)
     {
         bool ignoreCase = Path.DirectorySeparatorChar == '\\';
         StringComparer cmp = ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        StringComparison strCmp = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
         var scannedDirs = new HashSet<string>(cmp);
         var files = new List<string>();
         var subDirs = new List<string>();
         var extraAudit = new List<string>();
+        var untouchedUserDataPaths = new List<string>();
+
+        var userDataDirs = new List<string>();
+        if (protectedUserDataDirectories != null)
+        {
+            foreach (string d in protectedUserDataDirectories)
+            {
+                string? normUd = TryNormalizePath(d);
+                if (!string.IsNullOrEmpty(normUd))
+                    userDataDirs.Add(normUd!);
+            }
+        }
 
         if (protectedAuditPaths != null)
         {
@@ -174,6 +189,14 @@ public static class FactoryResetPlan
                 {
                     foreach (string f in Directory.GetFiles(normDir!, "*", SearchOption.AllDirectories))
                     {
+                        string? normF = TryNormalizePath(f);
+                        if (string.IsNullOrEmpty(normF))
+                            continue;
+                        if (IsProtectedUserDataPath(normF!, normDir!, userDataDirs, strCmp))
+                        {
+                            untouchedUserDataPaths.Add(normF!);
+                            continue;
+                        }
                         files.Add(f);
                         if (IsKnownAuditFileName(Path.GetFileName(f)))
                             extraAudit.Add(f);
@@ -184,7 +207,15 @@ public static class FactoryResetPlan
                 try
                 {
                     foreach (string d in Directory.GetDirectories(normDir!, "*", SearchOption.AllDirectories))
+                    {
+                        string? normSub = TryNormalizePath(d);
+                        if (string.IsNullOrEmpty(normSub))
+                            continue;
+                        if (IsProtectedUserDataDirectory(normSub!, normDir!, userDataDirs, strCmp) ||
+                            IsAncestorOfAny(normSub!, untouchedUserDataPaths, strCmp))
+                            continue;
                         subDirs.Add(d);
+                    }
                 }
                 catch { /* 忽略 */ }
             }
@@ -259,6 +290,59 @@ public static class FactoryResetPlan
 
         if (name.StartsWith("danger-audit", StringComparison.OrdinalIgnoreCase))
             return true;
+
+        return false;
+    }
+
+    /// <summary>判断文件名是否属于录音/回放用户数据（voice_round_* / replay_round_*），出厂重置原样保留。</summary>
+    public static bool IsProtectedUserDataFileName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+            return false;
+        string name = fileName!.Trim();
+        return name.StartsWith("voice_round_", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("replay_round_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsProtectedUserDataPath(
+        string normalizedPath,
+        string scannedRoot,
+        IReadOnlyList<string> userDataDirs,
+        StringComparison cmp)
+    {
+        if (IsProtectedUserDataFileName(Path.GetFileName(normalizedPath)))
+            return true;
+        return IsProtectedUserDataDirectory(normalizedPath, scannedRoot, userDataDirs, cmp);
+    }
+
+    private static bool IsProtectedUserDataDirectory(
+        string normalizedPath,
+        string scannedRoot,
+        IReadOnlyList<string> userDataDirs,
+        StringComparison cmp)
+    {
+        for (int i = 0; i < userDataDirs.Count; i++)
+        {
+            string dir = userDataDirs[i];
+            if (string.Equals(normalizedPath, dir, cmp))
+                return true;
+            string prefix = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (normalizedPath.StartsWith(prefix, cmp))
+                return true;
+        }
+
+        string rootPrefix = scannedRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (normalizedPath.StartsWith(rootPrefix, cmp))
+        {
+            string rel = normalizedPath.Substring(rootPrefix.Length);
+            string[] parts = rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (parts[i].Equals("VoiceRecords", StringComparison.OrdinalIgnoreCase) ||
+                    parts[i].Equals("Replays", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
 
         return false;
     }

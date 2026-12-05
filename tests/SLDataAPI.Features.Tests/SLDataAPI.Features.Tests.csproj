@@ -43,5 +43,8 @@
     <Compile Include="..\..\Services\DangerAuditQuery.cs" Link="DangerAuditQuery.cs" />
     <Compile Include="..\..\Services\FactoryResetPlan.cs" Link="FactoryResetPlan.cs" />
     <Compile Include="..\..\Services\LogUsagePolicy.cs" Link="LogUsagePolicy.cs" />
+    <Compile Include="..\..\Voice\RecordingFiles.cs" Link="RecordingFiles.cs" />
+    <Compile Include="..\..\Voice\SpeakerTimelineBuilder.cs" Link="SpeakerTimelineBuilder.cs" />
+    <Compile Include="..\..\Voice\PreviewMixWriter.cs" Link="PreviewMixWriter.cs" />
   </ItemGroup>
 </Project>

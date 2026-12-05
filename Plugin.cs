@@ -110,7 +110,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             $"{(dataPlaneOk ? "" : "（数据口已关闭）")}，" +
             $"control={(Config.ControlEnabled ? $"{Config.ControlTransport} 模式，API Key 鉴权" : "关闭")}，" +
             $"voice={(Config.VoiceEnabled ? $"启用(端口 {Config.VoicePort})" : "关闭")}，" +
-            $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局)" : "关")}，" +
+            $"录音={(Config.VoiceRecordEnabled ? $"开(保留 {Config.VoiceRecordMaxRounds} 局，预览={(Config.VoicePreviewEnabled ? $"开/{PreviewMixWriter.NormalizeMaxMinutes(Config.VoicePreviewMaxMinutes)}m" : "关")})" : "关")}，" +
             $"webdav={(Config.WebdavUploadEnabled ? "开" : "关")}，" +
             $"danger_zone={(Config.DangerZoneEnabled ? $"开(仅 root Key + 原生 TLS；files={(Config.DangerFilesEnabled ? "开" : "关")}，terminal={(Config.DangerTerminalEnabled ? "开" : "关")})" : "关")}，language={Localization.Language}。");
 
@@ -135,7 +135,15 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 危险区可续传分块上传遗弃 .sldpart 索引与自动清理（仅在 danger_zone_enabled && danger_files_enabled 时启用）
         DangerUploadCleanupService.Init(Config, reportConfigDir);
 
-        // 注册全部审计文件路径至文件守卫（尊重自定义 terminal_audit_log / danger_audit_log 路径）
+        // 语音录音取证配置：先于文件守卫注册与 HTTP 启动，保证录音目录自首包起即受非 root 守卫保护
+        VoiceRecorder.Configure(
+            Config.VoiceRecordEnabled,
+            Config.VoiceRecordMaxRounds,
+            Config.VoiceRecordDir,
+            Config.VoicePreviewEnabled,
+            Config.VoicePreviewMaxMinutes);
+
+        // 注册全部审计文件路径及受保护录音目录至文件守卫（尊重自定义路径）
         AuditFileGuard.ClearRegisteredPaths();
         AuditFileGuard.RegisterProtectedPaths(new[]
         {
@@ -143,6 +151,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             TerminalService.CurrentSettings.AuditLogPath,
             DangerAuditService.FilePath,
         });
+        AuditFileGuard.RegisterProtectedDirectory(VoiceRecorder.EffectiveDir);
 
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
         if (dataPlaneOk || Config.ControlEnabled)
@@ -172,8 +181,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             VoiceService.Start(Config.VoicePort);
         }
 
-        // 语音录音取证（v2.5）：每局自动保存 WAV + 时间轴日志
-        VoiceRecorder.Configure(Config.VoiceRecordEnabled, Config.VoiceRecordMaxRounds, Config.VoiceRecordDir);
+        // 语音录音 WebDAV 旁路上传（v2.6.0 PEAK）：仅上传定稿 zip
         WebDavUploadService.Init(Config);
         VoiceRecorder.OnZipFinalized = WebDavUploadService.Enqueue;
 

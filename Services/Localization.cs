@@ -267,6 +267,33 @@ public static class Localization
         return roleName ?? "";
     }
 
+    // ────────────── 设施区域 / 房间 / 物品（录音快照等） ──────────────
+
+    private static readonly Dictionary<string, (string Zh, string En)> ZoneNames =
+        new(StringComparer.Ordinal)
+        {
+            ["LightContainment"] = ("轻收容区", "Light Containment"),
+            ["HeavyContainment"] = ("重收容区", "Heavy Containment"),
+            ["Entrance"] = ("办公区", "Entrance Zone"),
+            ["Surface"] = ("地表", "Surface"),
+            ["Other"] = ("其他", "Other"),
+            ["None"] = ("无", "None"),
+        };
+
+    /// <summary>设施区域显示文本；未知或空值回退为枚举成员名。</summary>
+    public static string ZoneText(string? zoneName)
+    {
+        if (zoneName != null && ZoneNames.TryGetValue(zoneName, out var v))
+            return T(v.Zh, v.En);
+        return zoneName ?? "";
+    }
+
+    /// <summary>房间显示文本；回退为 RoomName 枚举成员名。</summary>
+    public static string RoomText(string? roomName) => roomName ?? "";
+
+    /// <summary>物品显示文本；回退为 ItemType 枚举成员名。</summary>
+    public static string ItemText(string? itemName) => itemName ?? "";
+
     // ────────────── 稳定错误码 ──────────────
 
     public const string CodeTimeout = "timeout";

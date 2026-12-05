@@ -202,6 +202,11 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         foreach (string reg in AuditFileGuard.GetRegisteredPaths())
             protectedAudit.Add(reg);
 
-        return FactoryResetPlan.ScanDirectories(dirs, protectedAudit, pluginConfigPath);
+        // 录音与回放目录属于用户数据，出厂重置原样保留
+        return FactoryResetPlan.ScanDirectories(
+            dirs,
+            protectedAudit,
+            pluginConfigPath,
+            AuditFileGuard.GetRegisteredDirectories());
     }
 }

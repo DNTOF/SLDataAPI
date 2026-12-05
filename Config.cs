@@ -137,6 +137,18 @@ public class Config
     /// </summary>
     public string VoiceRecordDir { get; set; } = "";
 
+    /// <summary>
+    /// 是否同时生成与回合墙钟对齐的 16 kHz 单声道预览混音（&lt;base&gt;.preview.wav，存于 zip 同目录，不打入 zip）。
+    /// 默认开启；关闭时不生成预览文件，且 &lt;base&gt;.speakers.json 中 preview 字段为 null。
+    /// </summary>
+    public bool VoicePreviewEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 单局墙钟预览混音的最大时长（分钟），默认 90（≤0 取 90，钳制范围 1..600）。
+    /// 超过上限后停止写入预览混音（仅告警一次），原始分轨 WAV、时间轴、speakers.json 与 zip 不受影响。
+    /// </summary>
+    public int VoicePreviewMaxMinutes { get; set; } = 90;
+
     // ================== 语音 zip WebDAV 自动上传（v2.6.0 PEAK，默认关闭；仅 https://） ==================
 
     /// <summary>

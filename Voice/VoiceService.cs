@@ -191,9 +191,12 @@ public static class VoiceService
         }
         catch { /* 忽略 */ }
 
-        // 录音取证（可选）：复用解码结果，主线程入队、后台线程写盘
+        // 录音取证（可选）：复用解码结果，主线程入队、后台线程写盘；传入 player 供 sidecar 惰性采样快照
+        int playerId = 0;
+        try { playerId = player.PlayerId; } catch { /* 忽略 */ }
         VoiceRecorder.HandlePcm(netId, buf, samples,
-            player.Nickname ?? "?", player.UserId ?? "?", roleCn, (byte)msg.Channel);
+            player.Nickname ?? "?", player.UserId ?? "?", roleCn, (byte)msg.Channel,
+            playerId, player);
 
         Activities[netId] = new VoiceActivity
         {

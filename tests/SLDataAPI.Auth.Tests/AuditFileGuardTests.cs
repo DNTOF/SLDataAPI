@@ -186,4 +186,33 @@ public sealed class AuditFileGuardTests : IDisposable
         string path = Path.Combine(Path.GetTempPath(), "sld_short", name);
         Assert.Equal(expected, AuditFileGuard.IsProtected(path, caseInsensitive: windowsSemantics));
     }
+
+    [Fact]
+    public void FileSandbox_Resolve_BlocksRecordingPatternsAndProtectedDirectory_AllowsSiblingPrefix()
+    {
+        string root = Path.Combine(_tempDir, "sandbox_rec");
+        string voiceDir = Path.Combine(root, "VoiceRecords");
+        string siblingDir = Path.Combine(root, "VoiceRecords2");
+        Directory.CreateDirectory(voiceDir);
+        Directory.CreateDirectory(siblingDir);
+
+        string insideVoice = Path.Combine(voiceDir, "notes.txt");
+        string siblingFile = Path.Combine(siblingDir, "notes.txt");
+        string voiceSidecar = Path.Combine(root, "voice_round_1_20261205_120000.speakers.json");
+        string replayFile = Path.Combine(root, "replay_round_1_20261205_120000.json");
+        File.WriteAllText(insideVoice, "sensitive");
+        File.WriteAllText(siblingFile, "public");
+        File.WriteAllText(voiceSidecar, "{}");
+        File.WriteAllText(replayFile, "{}");
+
+        AuditFileGuard.RegisterProtectedDirectory(voiceDir);
+
+        Assert.Throws<ProtectedAuditFileException>(() => FileSandbox.Resolve(root, "VoiceRecords"));
+        Assert.Throws<ProtectedAuditFileException>(() => FileSandbox.Resolve(root, "VoiceRecords/notes.txt"));
+        Assert.Throws<ProtectedAuditFileException>(() => FileSandbox.Resolve(root, "voice_round_1_20261205_120000.speakers.json"));
+        Assert.Throws<ProtectedAuditFileException>(() => FileSandbox.Resolve(root, "replay_round_1_20261205_120000.json"));
+
+        // Sibling prefix directory is NOT blocked
+        Assert.Equal(Path.GetFullPath(siblingFile), FileSandbox.Resolve(root, "VoiceRecords2/notes.txt"));
+    }
 }

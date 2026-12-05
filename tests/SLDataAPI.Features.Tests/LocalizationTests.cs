@@ -273,4 +273,24 @@ public class LocalizationTests : IDisposable
         Localization.SetLanguage("en");
         Assert.Equal("value=7", Localization.F("值={0}", "value={0}", 7));
     }
+
+    [Fact]
+    public void ZoneRoomAndItemText_LocalizeAndFallbackToCode()
+    {
+        Localization.SetLanguage("zh-CN");
+        Assert.Equal("轻收容区", Localization.ZoneText("LightContainment"));
+        Assert.Equal("重收容区", Localization.ZoneText("HeavyContainment"));
+        Assert.Equal("办公区", Localization.ZoneText("Entrance"));
+        Assert.Equal("地表", Localization.ZoneText("Surface"));
+        Assert.Equal("CustomZone", Localization.ZoneText("CustomZone"));
+        Assert.Equal("LczArmory", Localization.RoomText("LczArmory"));
+        Assert.Equal("Medkit", Localization.ItemText("Medkit"));
+
+        Localization.SetLanguage("en");
+        Assert.Equal("Light Containment", Localization.ZoneText("LightContainment"));
+        Assert.Equal("Heavy Containment", Localization.ZoneText("HeavyContainment"));
+        Assert.Equal("Entrance Zone", Localization.ZoneText("Entrance"));
+        Assert.Equal("Surface", Localization.ZoneText("Surface"));
+        Assert.Equal("CustomZone", Localization.ZoneText("CustomZone"));
+    }
 }

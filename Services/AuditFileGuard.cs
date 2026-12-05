@@ -20,16 +20,18 @@ public sealed class ProtectedAuditFileException : UnauthorizedAccessException
 }
 
 /// <summary>
-/// 受保护审计文件守卫（纯逻辑，仅依赖 BCL + Localization，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接）。
+/// 受保护审计与录音文件守卫（纯逻辑，仅依赖 BCL + Localization，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接）。
 ///
 /// 保护范围（在所有非 root 文件/日志路径上强制拦截，仅限 root-only 的 <c>/control/danger/files/*</c> 与 <c>/control/danger/audit/*</c> 可读）：
 ///   1. 已注册的审计文件路径（<c>control_log.json</c>、自定义/默认 <c>terminal_audit_log</c>、自定义/默认 <c>danger_audit_log</c>）及其 <c>.tmp</c>/<c>.bak</c>/轮转后缀变体；
-///   2. 文件名前缀模式：<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>、<c>danger-upload-index*</c>（含轮转 / <c>.tmp</c> / <c>.bak</c> 变体；Windows 大小写不敏感）。
+///   2. 已注册的受保护目录（如语音录音目录 <c>VoiceRecords</c> 及后续回放目录）本身及其下的任意子路径；
+///   3. 文件名前缀模式：<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>、<c>danger-upload-index*</c>、<c>voice_round_*</c>、<c>replay_round_*</c>（含轮转 / <c>.tmp</c> / <c>.bak</c> 变体；Windows 大小写不敏感）。
 /// </summary>
 public static class AuditFileGuard
 {
     private static readonly object RegistryLock = new object();
     private static readonly List<string> RegisteredPaths = new List<string>();
+    private static readonly List<string> RegisteredDirectories = new List<string>();
 
     private static readonly System.Text.RegularExpressions.Regex ShortNamePattern =
         new System.Text.RegularExpressions.Regex("~[0-9]", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
@@ -40,6 +42,8 @@ public static class AuditFileGuard
         "terminal-audit",
         "danger-audit",
         "danger-upload-index",
+        "voice_round_",
+        "replay_round_",
     };
 
     /// <summary>注册一个受保护的审计文件路径（插件启用时调用，支持自定义路径）。</summary>
@@ -70,21 +74,50 @@ public static class AuditFileGuard
             RegisterProtectedPath(p);
     }
 
-    /// <summary>清空已注册路径（插件重载或单元测试隔离时调用）。</summary>
+    /// <summary>注册一个受保护目录（如语音录音目录或回放目录）：该目录本身及其下任意路径均对非 root 路径受保护。</summary>
+    public static void RegisterProtectedDirectory(string? directoryPath)
+    {
+        string? normalized = TryNormalizePath(directoryPath);
+        if (string.IsNullOrEmpty(normalized))
+            return;
+
+        StringComparison cmp = DefaultComparison;
+        lock (RegistryLock)
+        {
+            for (int i = 0; i < RegisteredDirectories.Count; i++)
+            {
+                if (string.Equals(RegisteredDirectories[i], normalized, cmp))
+                    return;
+            }
+            RegisteredDirectories.Add(normalized!);
+        }
+    }
+
+    /// <summary>清空已注册的受保护文件路径与受保护目录（插件重载或单元测试隔离时调用）。</summary>
     public static void ClearRegisteredPaths()
     {
         lock (RegistryLock)
+        {
             RegisteredPaths.Clear();
+            RegisteredDirectories.Clear();
+        }
     }
 
-    /// <summary>返回当前已注册的受保护审计路径快照。</summary>
+    /// <summary>返回当前已注册的受保护审计文件路径快照。</summary>
     public static IReadOnlyList<string> GetRegisteredPaths()
     {
         lock (RegistryLock)
             return RegisteredPaths.ToArray();
     }
 
-    /// <summary>判断文件名是否命中受保护审计/危险区索引文件模式（<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>、<c>danger-upload-index*</c>）。</summary>
+    /// <summary>返回当前已注册的受保护目录快照。</summary>
+    public static IReadOnlyList<string> GetRegisteredDirectories()
+    {
+        lock (RegistryLock)
+            return RegisteredDirectories.ToArray();
+    }
+
+    /// <summary>判断文件名是否命中受保护审计/危险区索引/录音/回放文件模式。</summary>
     public static bool MatchesAuditFileName(string? fileName, bool? caseInsensitive = null)
     {
         if (string.IsNullOrWhiteSpace(fileName))
@@ -101,7 +134,7 @@ public static class AuditFileGuard
     }
 
     /// <summary>
-    /// 判断目标路径是否为受保护的审计文件（命中已注册路径或其后缀变体，或文件名命中受保护模式）。
+    /// 判断目标路径是否为受保护文件或目录（命中已注册文件路径或其后缀变体、位于已注册受保护目录内，或文件名命中受保护模式）。
     /// </summary>
     public static bool IsProtected(string? fullPath, bool? caseInsensitive = null)
     {
@@ -120,11 +153,15 @@ public static class AuditFileGuard
             return true;
 
         StringComparison cmp = GetComparison(caseInsensitive);
-        string[] snapshot;
+        string[] pathSnapshot;
+        string[] dirSnapshot;
         lock (RegistryLock)
-            snapshot = RegisteredPaths.ToArray();
+        {
+            pathSnapshot = RegisteredPaths.ToArray();
+            dirSnapshot = RegisteredDirectories.ToArray();
+        }
 
-        foreach (string reg in snapshot)
+        foreach (string reg in pathSnapshot)
         {
             if (string.Equals(normalized, reg, cmp))
                 return true;
@@ -132,6 +169,12 @@ public static class AuditFileGuard
             if (normalized.Length > reg.Length + 1 &&
                 normalized[reg.Length] == '.' &&
                 normalized.StartsWith(reg, cmp))
+                return true;
+        }
+
+        foreach (string regDir in dirSnapshot)
+        {
+            if (IsInsideDirectory(normalized, regDir, cmp))
                 return true;
         }
 
@@ -165,6 +208,23 @@ public static class AuditFileGuard
         (caseInsensitive ?? (Path.DirectorySeparatorChar == '\\'))
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
+
+    private static bool IsInsideDirectory(string normalizedPath, string normalizedDir, StringComparison cmp)
+    {
+        if (string.IsNullOrEmpty(normalizedDir))
+            return false;
+        if (string.Equals(normalizedPath, normalizedDir, cmp))
+            return true;
+
+        char last = normalizedDir[normalizedDir.Length - 1];
+        if (last == Path.DirectorySeparatorChar || last == Path.AltDirectorySeparatorChar)
+            return normalizedPath.StartsWith(normalizedDir, cmp);
+
+        return normalizedPath.Length > normalizedDir.Length &&
+               (normalizedPath[normalizedDir.Length] == Path.DirectorySeparatorChar ||
+                normalizedPath[normalizedDir.Length] == Path.AltDirectorySeparatorChar) &&
+               normalizedPath.StartsWith(normalizedDir, cmp);
+    }
 
     private static string ExtractFileName(string path)
     {

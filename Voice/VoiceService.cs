@@ -287,7 +287,8 @@ public static class VoiceService
     {
         try
         {
-            if (Decoders.Count == 0 && MimicryDecoders.Count == 0 && Activities.Count == 0 && _lastPacketTime.Count == 0)
+            if (Decoders.Count == 0 && MimicryDecoders.Count == 0 && Activities.Count == 0 &&
+                _lastPacketTime.Count == 0 && _dupSeen.Count == 0 && _mimicryDupSeen.Count == 0)
                 return;
             float now = UnityEngine.Time.time;
             List<uint>? stale = null;
@@ -296,6 +297,12 @@ public static class VoiceService
                 if (now - kv.Value.LastSeen > 6f)
                     (stale ??= new List<uint>()).Add(kv.Key);
             }
+            // 清扫仅发出 0 采样帧（未写入 Activities）遗留的孤立解码器与去重键，防止原生 OpusDecoder 泄漏
+            CollectOrphanedNetIds(Decoders.Keys, ref stale);
+            CollectOrphanedNetIds(MimicryDecoders.Keys, ref stale);
+            CollectOrphanedNetIds(_dupSeen.Keys, ref stale);
+            CollectOrphanedNetIds(_mimicryDupSeen.Keys, ref stale);
+            CollectOrphanedNetIds(_lastPacketTime.Keys, ref stale);
             if (stale != null)
             {
                 foreach (uint netId in stale)
@@ -321,6 +328,15 @@ public static class VoiceService
         catch (Exception ex)
         {
             RateLimitedWarn($"[SLDataAPI] Cleanup 异常: {ex.Message}");
+        }
+    }
+
+    private static void CollectOrphanedNetIds(IEnumerable<uint> keys, ref List<uint>? stale)
+    {
+        foreach (uint netId in keys)
+        {
+            if (!Activities.ContainsKey(netId))
+                (stale ??= new List<uint>()).Add(netId);
         }
     }
 

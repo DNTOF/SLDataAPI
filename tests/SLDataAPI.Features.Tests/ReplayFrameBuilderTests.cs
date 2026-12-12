@@ -318,4 +318,64 @@ public sealed class ReplayFrameBuilderTests
     {
         Assert.Equal(expected, ReplayFrameBuilder.NormalizeYawDegrees(raw));
     }
+
+    [Fact]
+    public void RoomLookup_Handles14LegacyRoomsWithoutHasGrid_And15RoomsWithHasGridFalse()
+    {
+        // 14.x ExportRooms 保持 9 字段结构（不含 has_grid）：Surface (0,0) 自动视为无网格，LCZ/HCZ 正常入表
+        var rooms14 = new object[]
+        {
+            new { name = "Outside", zone = "Surface", shape = "Undefined", gx = 0, gz = 0, rot_y = 0, x = 0.0, z = 0.0, y = 1000.0 },
+            new { name = "Lcz914", zone = "LightContainment", shape = "Endroom", gx = 2, gz = -1, rot_y = 90, x = 30.0, z = -15.0, y = 0.0 },
+        };
+        ReplayRoomLookup lookup14 = ReplayRoomLookup.FromExportedRooms(rooms14);
+        Assert.Equal(1, lookup14.GridRoomCount);
+        Assert.Equal((null, null), lookup14.Resolve("Surface", "Outside", 0.0, 0.0));
+        Assert.Equal((2, -1), lookup14.Resolve("LightContainment", "Lcz914", 30.0, -15.0));
+
+        // 15.0 ExportRooms 含 has_grid=false（如地表非网格 SzGateA）被显式过滤
+        var rooms15 = new object[]
+        {
+            new { name = "SzGateA", zone = "Surface", shape = "Undefined", gx = 1, gz = 2, has_grid = false, rot_y = 0, x = 15.0, z = 30.0, y = 1000.0 },
+            new { name = "LczGreenhouse2", zone = "LightContainment", shape = "Straight", gx = 3, gz = 1, has_grid = true, rot_y = 0, x = 45.0, z = 15.0, y = 0.0 },
+        };
+        ReplayRoomLookup lookup15 = ReplayRoomLookup.FromExportedRooms(rooms15);
+        Assert.Equal(1, lookup15.GridRoomCount);
+        Assert.Equal((null, null), lookup15.Resolve("Surface", "SzGateA", 15.0, 30.0));
+        Assert.Equal((3, 1), lookup15.Resolve("LightContainment", "LczGreenhouse2", 45.0, 15.0));
+    }
+
+    [Fact]
+    public void BuildMapJson_OmitsGeneratorsKey_WhenNull_For14Compatibility()
+    {
+        var builder = new ReplayFrameBuilder(ReplayRoomLookup.Empty);
+        JObject map14 = builder.BuildMapJson(
+            roundNumber: 1,
+            roundStart: DateTime.UnixEpoch,
+            durationMs: 1000,
+            seed: 7,
+            writtenFrameCount: 0,
+            droppedTicks: 0,
+            truncated: false,
+            layout: null,
+            rooms: new JArray(),
+            generators: null);
+
+        Assert.Null(map14["generators"]);
+
+        JObject map15 = builder.BuildMapJson(
+            roundNumber: 1,
+            roundStart: DateTime.UnixEpoch,
+            durationMs: 1000,
+            seed: 7,
+            writtenFrameCount: 0,
+            droppedTicks: 0,
+            truncated: false,
+            layout: null,
+            rooms: new JArray(),
+            generators: new JArray { new JObject { ["type"] = "EmergencyGenerator" } });
+
+        Assert.NotNull(map15["generators"]);
+        Assert.Single((JArray)map15["generators"]!);
+    }
 }

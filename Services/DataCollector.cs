@@ -182,17 +182,18 @@ public static class DataCollector
                 .ThenBy(p => p.Role.ToString())
                 .Select(p =>
                 {
+                    string roleCode = p.Role.ToString();
                     var pos = p.Position;
                     ChaosCarSummary? vehicleSummary = null;
                     if (ScpSl15EntityBridge.TryGetChaosCarState(
-                            p, includeDriver: false, out var carSnap, out var carPos, out _, out _, out _) &&
+                            p, includeDriver: false, out var carSnap, out var carPos, out _, out _, out _, roleCode) &&
                         carSnap != null)
                     {
                         pos = carPos;
                         vehicleSummary = carSnap.ToSummary();
                     }
 
-                    var scp953Summary = ScpSl15EntityBridge.TryGetScp953State(p)?.ToSummary();
+                    var scp953Summary = ScpSl15EntityBridge.TryGetScp953State(p, roleCode)?.ToSummary();
                     return new PlayerInfo
                     {
                         nickname = Sanitize(p.Nickname),
@@ -202,7 +203,7 @@ public static class DataCollector
                         x = pos.x,
                         y = pos.y,
                         z = pos.z,
-                        role_code = p.Role.ToString(),
+                        role_code = roleCode,
                         team_code = p.Team.ToString(),
                         on_landline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub),
                         scp953 = scp953Summary,

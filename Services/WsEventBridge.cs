@@ -48,24 +48,28 @@ public static class WsEventBridge
         LabApi.Events.Handlers.WarheadEvents.Stopped += OnWarheadStopped;
         LabApi.Events.Handlers.WarheadEvents.Detonated += OnWarheadDetonated;
 #if SCPSL15
-        LabApi.Events.Handlers.PlayerEvents.Leaving += OnPlayerLeaving;
-        LabApi.Events.Handlers.ServerEvents.CassieQueuedAnnouncement += OnCassieQueued;
-        LabApi.Events.Handlers.ServerEvents.CassiePlayedAnnouncement += OnCassiePlayed;
-        LabApi.Events.Handlers.ServerEvents.CassieFinishedAnnouncement += OnCassieFinished;
-        LabApi.Events.Handlers.ServerEvents.CassieCancelledAnnouncement += OnCassieCancelled;
+        // 15.0 / LabAPI 1.2 beta 新增低频事件逐项隔离订阅：单个测试版事件签名变更不会阻断插件启用
+        SafeSubscribe("PlayerEvents.Leaving", () => LabApi.Events.Handlers.PlayerEvents.Leaving += OnPlayerLeaving);
+        SafeSubscribe("ServerEvents.CassieQueuedAnnouncement", () => LabApi.Events.Handlers.ServerEvents.CassieQueuedAnnouncement += OnCassieQueued);
+        SafeSubscribe("ServerEvents.CassiePlayedAnnouncement", () => LabApi.Events.Handlers.ServerEvents.CassiePlayedAnnouncement += OnCassiePlayed);
+        SafeSubscribe("ServerEvents.CassieFinishedAnnouncement", () => LabApi.Events.Handlers.ServerEvents.CassieFinishedAnnouncement += OnCassieFinished);
+        SafeSubscribe("ServerEvents.CassieCancelledAnnouncement", () => LabApi.Events.Handlers.ServerEvents.CassieCancelledAnnouncement += OnCassieCancelled);
         if (LabApi.Events.Handlers.ServerEvents.CassieClearedQueue != null)
         {
-            LabApi.Events.Handlers.ServerEvents.CassieClearedQueue += OnCassieQueueCleared;
-            _cassieClearedRegistered = true;
+            SafeSubscribe("ServerEvents.CassieClearedQueue", () =>
+            {
+                LabApi.Events.Handlers.ServerEvents.CassieClearedQueue += OnCassieQueueCleared;
+                _cassieClearedRegistered = true;
+            });
         }
-        LabApi.Events.Handlers.Scp079Events.ScanStarted += OnScp079ScanStarted;
-        LabApi.Events.Handlers.Scp079Events.ScanSuccessful += OnScp079ScanSuccessful;
-        LabApi.Events.Handlers.Scp079Events.ScanFailed += OnScp079ScanFailed;
-        LabApi.Events.Handlers.Scp079Events.LostSignalChanged += OnScp079LostSignalChanged;
-        LabApi.Events.Handlers.Scp096Events.AttackedPlayer += OnScp096AttackedPlayer;
-        LabApi.Events.Handlers.Scp096Events.AttackedDoor += OnScp096AttackedDoor;
-        LabApi.Events.Handlers.Scp096Events.AttackedWindow += OnScp096AttackedWindow;
-        LabApi.Events.Handlers.Scp106Events.Attacked += OnScp106Attacked;
+        SafeSubscribe("Scp079Events.ScanStarted", () => LabApi.Events.Handlers.Scp079Events.ScanStarted += OnScp079ScanStarted);
+        SafeSubscribe("Scp079Events.ScanSuccessful", () => LabApi.Events.Handlers.Scp079Events.ScanSuccessful += OnScp079ScanSuccessful);
+        SafeSubscribe("Scp079Events.ScanFailed", () => LabApi.Events.Handlers.Scp079Events.ScanFailed += OnScp079ScanFailed);
+        SafeSubscribe("Scp079Events.LostSignalChanged", () => LabApi.Events.Handlers.Scp079Events.LostSignalChanged += OnScp079LostSignalChanged);
+        SafeSubscribe("Scp096Events.AttackedPlayer", () => LabApi.Events.Handlers.Scp096Events.AttackedPlayer += OnScp096AttackedPlayer);
+        SafeSubscribe("Scp096Events.AttackedDoor", () => LabApi.Events.Handlers.Scp096Events.AttackedDoor += OnScp096AttackedDoor);
+        SafeSubscribe("Scp096Events.AttackedWindow", () => LabApi.Events.Handlers.Scp096Events.AttackedWindow += OnScp096AttackedWindow);
+        SafeSubscribe("Scp106Events.Attacked", () => LabApi.Events.Handlers.Scp106Events.Attacked += OnScp106Attacked);
 #endif
     }
 
@@ -305,6 +309,15 @@ public static class WsEventBridge
 
 #if SCPSL15
     // ────────────── SCP:SL 15.0 / LabAPI 1.2 扩展低频事件 ──────────────
+
+    private static void SafeSubscribe(string eventName, Action action)
+    {
+        try { action(); }
+        catch (Exception ex)
+        {
+            Log.Warn($"[SLDataAPI] 订阅 15.0 事件 {eventName} 失败（已忽略，不影响其余功能）: {ex.Message}");
+        }
+    }
 
     private static void SafeUnsubscribe(Action action)
     {

@@ -324,7 +324,7 @@ public static class ReplayRecorder
                 Room? room = null;
                 double x = 0.0, zCoord = 0.0, yaw = 0.0;
                 bool isVehicle = ScpSl15EntityBridge.TryGetChaosCarState(
-                    p, includeDriver: false, out _, out var carPos, out var carYaw, out var carRoom, out var carZone);
+                    p, includeDriver: false, out _, out var carPos, out var carYaw, out var carRoom, out var carZone, roleCode);
 
                 if (isVehicle)
                 {
@@ -378,7 +378,7 @@ public static class ReplayRecorder
                     }
                 }
 
-                string? disguiseRole = isVehicle ? null : ScpSl15EntityBridge.TryGetScp953DisguiseRole(p);
+                string? disguiseRole = isVehicle ? null : ScpSl15EntityBridge.TryGetScp953DisguiseRole(p, roleCode);
 
                 list.Add(new ReplayPlayerSample(
                     playerId: playerId,

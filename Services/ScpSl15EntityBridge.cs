@@ -21,14 +21,15 @@ namespace SLDataAPI.Services;
 public static class ScpSl15EntityBridge
 {
     /// <summary>读取玩家当前的 SCP-953 完整状态快照；非 SCP-953 或 14.x 返回 <c>null</c>。</summary>
-    public static Scp953StateSnapshot? TryGetScp953State(Player? player)
+    public static Scp953StateSnapshot? TryGetScp953State(Player? player, string? roleCode = null)
     {
         if (player == null)
             return null;
 
         try
         {
-            if (!string.Equals(player.Role.ToString(), "Scp953", StringComparison.OrdinalIgnoreCase))
+            string code = roleCode ?? player.Role.ToString();
+            if (!string.Equals(code, "Scp953", StringComparison.OrdinalIgnoreCase))
                 return null;
 
             return Scp953StateProbe.TryRead(player.RoleBase);
@@ -40,14 +41,15 @@ public static class ScpSl15EntityBridge
     }
 
     /// <summary>快速读取 SCP-953 当前伪装目标角色名（供回放采样）；未伪装或非 953 返回 <c>null</c>。</summary>
-    public static string? TryGetScp953DisguiseRole(Player? player)
+    public static string? TryGetScp953DisguiseRole(Player? player, string? roleCode = null)
     {
         if (player == null)
             return null;
 
         try
         {
-            if (!string.Equals(player.Role.ToString(), "Scp953", StringComparison.OrdinalIgnoreCase))
+            string code = roleCode ?? player.Role.ToString();
+            if (!string.Equals(code, "Scp953", StringComparison.OrdinalIgnoreCase))
                 return null;
 
             return Scp953StateProbe.TryReadDisguiseRole(player.RoleBase);
@@ -70,7 +72,8 @@ public static class ScpSl15EntityBridge
         out Vector3 worldPosition,
         out float worldYaw,
         out Room? room,
-        out FacilityZone zone)
+        out FacilityZone zone,
+        string? roleCode = null)
     {
         snapshot = null;
         worldPosition = Vector3.zero;
@@ -83,7 +86,8 @@ public static class ScpSl15EntityBridge
 
         try
         {
-            if (!ScpSl15Compat.IsNonHumanVehicleRole(player.Role.ToString()))
+            string code = roleCode ?? player.Role.ToString();
+            if (!ScpSl15Compat.IsNonHumanVehicleRole(code))
                 return false;
 
             ChaosCarDriverInfo? driver = includeDriver

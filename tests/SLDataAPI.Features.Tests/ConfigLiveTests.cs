@@ -259,4 +259,18 @@ public class ConfigLiveTests
             RuntimeSettings.Capture(new Config());
         }
     }
+
+    [Fact]
+    public void HitboxFineUseHitregEvent_DefaultsFalse_AndIsLiveReloadable()
+    {
+        var before = new Config();
+        Assert.False(before.HitboxFineUseHitregEvent);
+        Assert.Equal("hitbox_fine_use_hitreg_event", ConfigReloadDiff.ToYamlKey(nameof(Config.HitboxFineUseHitregEvent)));
+        Assert.DoesNotContain("hitbox_fine_use_hitreg_event", ConfigReloadDiff.RestartOnly);
+
+        var after = new Config { HitboxFineUseHitregEvent = true };
+        ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, before);
+        Assert.Equal(new[] { "hitbox_fine_use_hitreg_event" }, diff.Applied.ToArray());
+        Assert.Empty(diff.RestartRequired);
+    }
 }

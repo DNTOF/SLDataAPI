@@ -285,6 +285,8 @@ public static class MapLayoutService
                 exportObj["sublevels"] = sublevels;
             rooms.Add(exportObj);
 #else
+            // 14.x 保持与基线完全一致的 9 字段结构（不追加 15.0 新增字段；回放房间查找表缺省自动推导地表无网格）
+            _ = hasGrid;
             rooms.Add(new
             {
                 name,
@@ -292,7 +294,6 @@ public static class MapLayoutService
                 shape = ShapeField?.GetValue(id)?.ToString() ?? "",
                 gx,
                 gz,
-                has_grid = hasGrid,
                 rot_y = Math.Round(id.transform.eulerAngles.y, 0),
                 x = Math.Round(id.transform.position.x, 1),
                 z = Math.Round(id.transform.position.z, 1),

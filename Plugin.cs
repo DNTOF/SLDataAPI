@@ -29,6 +29,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private HttpServer? server;
     private string _configDir = "";
     private volatile bool _enabledOnce;
+    private bool _voiceEventSubscribed;
 
     public override string Name => "SLDataAPI";
     public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.5-preview）";
@@ -293,6 +294,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (Config.VoiceEnabled)
         {
             LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage += OnSendingVoiceMessage;
+            _voiceEventSubscribed = true;
             VoiceService.Start(Config.VoicePort);
         }
 
@@ -619,15 +621,20 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private void DisableCore()
     {
         Commands.SldataapiParentCommand.Unregister();
-        LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers;
-        LabApi.Events.Handlers.ServerEvents.RoundStarted    -= OnRoundStarted;
-        LabApi.Events.Handlers.ServerEvents.RoundEnded      -= OnRoundEnded;
-        LabApi.Events.Handlers.PlayerEvents.Joined             -= OnPlayerJoined;
-        LabApi.Events.Handlers.PlayerEvents.Left               -= OnPlayerLeft;
-        LabApi.Events.Handlers.PlayerEvents.Death              -= OnPlayerDeath;
-        LabApi.Events.Handlers.PlayerEvents.InteractedElevator -= OnInteractedElevator;
-        LabApi.Events.Handlers.PlayerEvents.InteractedDoor     -= OnInteractedDoor;
-        LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage -= OnSendingVoiceMessage;
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundStarted    -= OnRoundStarted);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundEnded      -= OnRoundEnded);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.Joined             -= OnPlayerJoined);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.Left               -= OnPlayerLeft);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.Death              -= OnPlayerDeath);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.InteractedElevator -= OnInteractedElevator);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.InteractedDoor     -= OnInteractedDoor);
+        // LabAPI 1.2 LabEvent.Remove 直接按优先级索引字典，仅在已订阅时退订，避免 voice_enabled=false 时抛 KeyNotFoundException 中断停用清理
+        if (_voiceEventSubscribed)
+        {
+            _voiceEventSubscribed = false;
+            SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage -= OnSendingVoiceMessage);
+        }
         WsEventBridge.Unregister();
         HolidayGate.SetTestOverride(null);
 
@@ -661,6 +668,12 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         PathPermissionHardener.WarnLogger = null;
 
         Instance = null;
+    }
+
+    private static void SafeUnsubscribeEvent(Action unsubscribe)
+    {
+        try { unsubscribe(); }
+        catch { /* 停用阶段逐项退订兜底，避免单项异常阻断端口/协程/补丁清理 */ }
     }
 
     // ────────────── WS 事件流推送（订阅了事件的会话实时接收） ──────────────

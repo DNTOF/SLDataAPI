@@ -103,17 +103,30 @@ public static class HitboxStatsBridge
 #if SCPSL15
         if (useLabApiHitregEvent)
         {
-            // 切换至原生事件路径时同步卸载 Harmony 补丁，避免热重载后双路径并行开销
-            if (HitboxFineHintPatch.IsPatched)
-                HitboxFineHintPatch.Shutdown();
-
             if (!_hitregEventRegistered)
             {
-                LabApi.Events.Handlers.PlayerEvents.HitregApplyingDamage += OnHitregApplyingDamage;
-                _hitregEventRegistered = true;
-                Log.Info("枪械命中细分区已切换至 LabAPI 1.2 原生事件路径（PlayerEvents.HitregApplyingDamage）。");
+                try
+                {
+                    LabApi.Events.Handlers.PlayerEvents.HitregApplyingDamage += OnHitregApplyingDamage;
+                    _hitregEventRegistered = true;
+                    // 仅在原生事件订阅成功后卸载 Harmony 补丁，避免订阅失败时双路径全灭
+                    if (HitboxFineHintPatch.IsPatched)
+                        HitboxFineHintPatch.Shutdown();
+                    Log.Info("枪械命中细分区已切换至 LabAPI 1.2 原生事件路径（PlayerEvents.HitregApplyingDamage）。");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    _hitregEventRegistered = false;
+                    Log.Warn($"订阅 PlayerEvents.HitregApplyingDamage 失败，回退至 Harmony 细分区路径: {ex.Message}");
+                }
             }
-            return;
+            else
+            {
+                if (HitboxFineHintPatch.IsPatched)
+                    HitboxFineHintPatch.Shutdown();
+                return;
+            }
         }
 
         DisableHitregEventCapture();
@@ -172,7 +185,8 @@ public static class HitboxStatsBridge
                 if (pair.Destructible is not HitboxIdentity hitbox)
                     continue;
 
-                ReferenceHub? victimHub = hitbox.TargetHub ?? hitbox.CharacterModel?.OwnerHub;
+                // 直接经空安全链读取 CharacterModel?.OwnerHub，避免 CharacterModel 为 null 时 HitboxIdentity.TargetHub 抛 NRE 中断整次散弹遍历
+                ReferenceHub? victimHub = hitbox.CharacterModel?.OwnerHub;
                 if (victimHub == null || ReferenceEquals(attackerHub, victimHub))
                     continue;
 

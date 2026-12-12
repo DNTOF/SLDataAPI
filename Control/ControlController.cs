@@ -2949,6 +2949,7 @@ public static partial class ControlController
                ?? Door.List.FirstOrDefault(d =>
                    !string.IsNullOrEmpty(d.NameTag) &&
                    d.NameTag!.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0);
+#if SCPSL15
         if (direct != null)
             return direct;
 
@@ -2985,6 +2986,9 @@ public static partial class ControlController
         var roomCandidates = ScpSl15Compat.ResolveRoomNameCandidates(tag);
         int matchedIndex = ScpSl15FacilityLogic.SelectDoorCandidateIndex(tag, candidates, roomCandidates);
         return matchedIndex >= 0 && matchedIndex < doors.Count ? doors[matchedIndex] : null;
+#else
+        return direct;
+#endif
     }
 
     // ------------------------------------------------------------------

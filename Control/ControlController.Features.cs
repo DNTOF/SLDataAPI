@@ -78,7 +78,7 @@ public static partial class ControlController
                         if (p.IsInventoryFull) break;
                         var it = p.AddItem(itemType, ItemAddReason.AdminCommand);
                         if (it == null) break;
-                        added.Add(new { type = it.Type.ToString(), serial = it.Serial });
+                        added.Add(DescribeItemEntry(it));
                     }
                     if (added.Count == 0)
                     {
@@ -156,10 +156,27 @@ public static partial class ControlController
 
     private static bool IsAmmoType(ItemType t) => t.ToString().StartsWith("Ammo", StringComparison.Ordinal);
 
+    private static object DescribeItemEntry(LabApi.Features.Wrappers.Item item) =>
+#if SCPSL15
+        new
+        {
+            type = item.Type.ToString(),
+            serial = item.Serial,
+            flags = ScpSl15Compat.SplitFlagsNames(item.TierFlags.ToString()),
+            rarity = item.Rarity.ToString(),
+        };
+#else
+        new
+        {
+            type = item.Type.ToString(),
+            serial = item.Serial,
+        };
+#endif
+
     private static object DescribeInventory(Player p)
     {
         var items = SafeList(() => p.Items.Where(x => x != null)
-            .Select(x => (object)new { type = x.Type.ToString(), serial = x.Serial }).ToList());
+            .Select(DescribeItemEntry).ToList());
         var ammo = SafeValue(() => p.Ammo.Where(kv => kv.Value > 0)
             .ToDictionary(kv => kv.Key.ToString(), kv => (int)kv.Value));
         return new
@@ -647,7 +664,7 @@ public static partial class ControlController
             ["max_hume_shield"] = SafeValue<object>(() => p.MaxHumeShield),
             ["stamina"] = SafeValue<object>(() => p.StaminaRemaining),
             ["items"] = SafeList(() => p.Items.Where(x => x != null)
-                .Select(x => (object)new { type = x.Type.ToString(), serial = x.Serial }).ToList()),
+                .Select(DescribeItemEntry).ToList()),
             ["ammo"] = SafeValue<object>(() => p.Ammo.Where(kv => kv.Value > 0)
                 .ToDictionary(kv => kv.Key.ToString(), kv => (int)kv.Value)),
             ["group"] = SafeValue<object>(() => p.GroupName),

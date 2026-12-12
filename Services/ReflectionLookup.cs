@@ -55,6 +55,8 @@ public static class ReflectionLookup
             ["LabApi.Features.Wrappers.ParticleDisruptorFirearm"] = new[] { "LabApi.Features.Wrappers.ParticleDisruptorItem" },
             ["LabApi.Features.Wrappers.PocketDimension"] = new[] { "LabApi.Features.Wrappers.PocketDimensionRoom" },
             ["LabApi.Features.Wrappers.PocketDimensionRoom"] = new[] { "LabApi.Features.Wrappers.PocketDimension" },
+            ["PlayerStatsSystem.TeslaDamageHandler"] = new[] { "_Scripts.Multiplayer_Core.PlayerStats.TeslaDamageHandler" },
+            ["_Scripts.Multiplayer_Core.PlayerStats.TeslaDamageHandler"] = new[] { "PlayerStatsSystem.TeslaDamageHandler" },
         };
 
     private static readonly ConcurrentDictionary<string, Type?> Types = new(StringComparer.Ordinal);

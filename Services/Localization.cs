@@ -383,6 +383,51 @@ public static class Localization
     /// <summary>物品显示文本；回退为 ItemType 枚举成员名。</summary>
     public static string ItemText(string? itemName) => itemName ?? "";
 
+    // 死亡/伤害原因展示映射（覆盖 SCP:SL 15.0 新增 Scp953DamageHandler / TeslaDamageHandler 及常见死因）
+    private static readonly Dictionary<string, (string Zh, string En)> DamageCauseNames =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["scp953"] = ("SCP-953", "SCP-953"),
+            ["scp953:slash"] = ("SCP-953 利爪斩击", "SCP-953 Slash"),
+            ["scp953:pounce"] = ("SCP-953 扑击", "SCP-953 Pounce"),
+            ["scp953:grappled"] = ("SCP-953 擒拿处决", "SCP-953 Grapple"),
+            ["tesla"] = ("电门电击", "Tesla Gate"),
+            ["tesla:player_triggering"] = ("电门电击", "Tesla Gate"),
+            ["tesla:scp079"] = ("电门（SCP-079 触发）", "Tesla Gate (SCP-079)"),
+            ["tesla:scp2176"] = ("电门（SCP-2176 触发）", "Tesla Gate (SCP-2176)"),
+            ["tesla:custom"] = ("电门电击", "Tesla Gate"),
+            ["firearm"] = ("枪械击杀", "Firearm"),
+            ["warhead"] = ("阿尔法核弹", "Alpha Warhead"),
+            ["explosion"] = ("爆炸", "Explosion"),
+            ["micro_hid"] = ("Micro H.I.D.", "Micro H.I.D."),
+            ["jailbird"] = ("囚鸟", "Jailbird"),
+            ["disruptor"] = ("粒子裂解器", "Particle Disruptor"),
+            ["recontainment"] = ("收容处决", "Recontainment"),
+            ["scp"] = ("SCP 攻击", "SCP Attack"),
+        };
+
+    /// <summary>
+    /// 死亡/伤害原因显示文本（优先匹配 <c>causeCode:detailCode</c>，次选 <c>causeCode</c>，未命中回退原代码）。
+    /// </summary>
+    public static string DamageCauseText(string? causeCode, string? detailCode = null)
+    {
+        if (string.IsNullOrWhiteSpace(causeCode))
+            return "";
+
+        string cause = causeCode!.Trim();
+        if (!string.IsNullOrWhiteSpace(detailCode))
+        {
+            string combined = cause + ":" + detailCode!.Trim();
+            if (DamageCauseNames.TryGetValue(combined, out var detailed))
+                return T(detailed.Zh, detailed.En);
+        }
+
+        if (DamageCauseNames.TryGetValue(cause, out var basic))
+            return T(basic.Zh, basic.En);
+
+        return cause;
+    }
+
     // ────────────── 稳定错误码 ──────────────
 
     public const string CodeTimeout = "timeout";

@@ -703,6 +703,17 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 d["attacker_nickname"] = ev.Attacker.Nickname ?? "?";
                 d["attacker_userid"] = ev.Attacker.UserId ?? "";
             }
+#if SCPSL15
+            var causeInfo = ScpSl15DamageInfo.DescribeDamageHandler(ev.DamageHandler);
+            if (!string.IsNullOrEmpty(causeInfo.HandlerType))
+                d["damage_type"] = causeInfo.HandlerType;
+            d["death_cause_code"] = causeInfo.CauseCode;
+            if (!string.IsNullOrEmpty(causeInfo.DetailCode))
+                d["death_cause_detail"] = causeInfo.DetailCode;
+            string localizedCause = ScpSl15DamageInfo.FormatLocalizedDeathCause(causeInfo);
+            if (!string.IsNullOrEmpty(localizedCause))
+                d["death_cause"] = localizedCause;
+#endif
             WsControlService.BroadcastEvent("player_died", d);
         }
         catch (Exception ex)

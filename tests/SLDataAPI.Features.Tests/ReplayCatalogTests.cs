@@ -88,7 +88,6 @@ public sealed class ReplayCatalogTests : IDisposable
         Assert.True(rNew["frame_count"]!.Value<long>() > 0);
         Assert.Equal(2, rNew["player_count"]!.Value<int>());
         Assert.True(rNew["truncated"]!.Value<bool>());
-        Assert.True(rNew["beta"]!.Value<bool>());
 
         var rOld = (JObject)items[3];
         Assert.False(rOld["truncated"]!.Value<bool>());

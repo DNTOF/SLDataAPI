@@ -16,18 +16,19 @@ using SLDataAPI.Services;
 namespace SLDataAPI.Commands;
 
 /// <summary>
-/// sldataapi factory-reset：仅限服务器本地控制台（ServerConsoleSender），双步确认后清空 SLDataAPI 配置与数据
-/// （含 root Key、TLS 证书与插件 config.yml），保留控制、终端与危险区审计日志，然后自动重启游戏服务器。
+/// sldataapi reset（兼容别名 factory-reset）：仅限服务器本地控制台（ServerConsoleSender），
+/// 双步确认后清空 SLDataAPI 配置与数据（含 root Key、ip-bans.json、TLS 证书与插件 config.yml），
+/// 保留控制、终端与危险区审计日志以及录音、回放与已安装游戏插件，然后自动重启游戏服务器。
 /// 不提供任何 HTTP / WS 端点。
 /// </summary>
 public sealed class FactoryResetCommand : ICommand, IUsageProvider
 {
     private static readonly FactoryResetConfirmationGate ConfirmationGate = new FactoryResetConfirmationGate();
 
-    public string Command => "factory-reset";
-    public string[] Aliases => new[] { "factoryreset" };
-    public string Description => "清空 SLDataAPI 数据与配置（保留审计日志）并重启服务器，仅限本地控制台双步确认";
-    public string[] Usage => new[] { "[confirm <code> ERASE]" };
+    public string Command => "reset";
+    public string[] Aliases => new[] { "factory-reset", "factoryreset" };
+    public string Description => "清空 SLDataAPI 数据与配置（保留审计日志、录音与回放）并重启服务器，仅限本地控制台确认";
+    public string[] Usage => new[] { "[<code>]" };
 
     internal static void ClearPendingConfirmation() => ConfirmationGate.Clear();
 
@@ -35,28 +36,30 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
     {
         if (ApikeyConsoleGuardLogic.Reject(sender is ServerConsoleSender, out string guardErr))
         {
-            response = guardErr.Replace("sldataapi apikey", "sldataapi factory-reset");
+            response = guardErr.Replace("sldataapi apikey", "sldataapi reset");
             return false;
         }
 
-        if (arguments.Count == 0)
-            return BeginReset(out response);
+        string[] argList = new string[arguments.Count];
+        for (int i = 0; i < arguments.Count; i++)
+            argList[i] = arguments.Array![arguments.Offset + i] ?? "";
 
-        string sub = arguments.Array![arguments.Offset] ?? "";
-        if (string.Equals(sub, "confirm", StringComparison.OrdinalIgnoreCase))
+        FactoryResetParsedArgs parsed = FactoryResetPlan.ParseCommandArgs(argList);
+        switch (parsed.Action)
         {
-            if (arguments.Count < 3)
-            {
-                response = "用法: sldataapi factory-reset confirm <code> ERASE\n必须提供第 1 步生成的 6 位确认码与大写 ERASE；未删除任何文件。";
-                return false;
-            }
-            string code = arguments.Array![arguments.Offset + 1] ?? "";
-            string keyword = arguments.Array![arguments.Offset + 2] ?? "";
-            return ConfirmReset(code, keyword, out response);
-        }
+            case FactoryResetCommandAction.Begin:
+                return BeginReset(out response);
 
-        response = "用法:\n  sldataapi factory-reset\n  sldataapi factory-reset confirm <code> ERASE";
-        return false;
+            case FactoryResetCommandAction.ConfirmShort:
+                return ConfirmReset(parsed.Code, requireKeyword: false, keyword: null, out response);
+
+            case FactoryResetCommandAction.ConfirmLegacy:
+                return ConfirmReset(parsed.Code, requireKeyword: true, keyword: parsed.Keyword, out response);
+
+            default:
+                response = "用法:\n  sldataapi reset\n  sldataapi reset <code>\n（兼容旧版：sldataapi factory-reset [<code> | confirm <code> ERASE]）";
+                return false;
+        }
     }
 
     private static bool BeginReset(out string response)
@@ -65,7 +68,7 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         FactoryResetChallenge challenge = ConfirmationGate.IssueChallenge();
 
         var sb = new StringBuilder();
-        sb.AppendLine("========== SLDataAPI 出厂重置预检（尚未删除任何文件） ==========");
+        sb.AppendLine("========== SLDataAPI 重置预检（尚未删除任何文件） ==========");
         sb.AppendLine($"将删除的文件（共 {plan.DeleteFiles.Count} 个）：");
         if (plan.DeleteFiles.Count == 0)
             sb.AppendLine("  (无)");
@@ -75,7 +78,7 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
                 sb.AppendLine("  [DEL]  " + f);
         }
 
-        sb.AppendLine($"将保留的审计日志（共 {plan.KeepFiles.Count} 个）：");
+        sb.AppendLine($"将保留的审计日志（共 {plan.KeepFiles.Count} 个，录音/回放/已安装插件一并保留）：");
         if (plan.KeepFiles.Count == 0)
             sb.AppendLine("  (无)");
         else
@@ -85,18 +88,20 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         }
 
         sb.AppendLine();
-        sb.AppendLine("确认执行后将立即清空上述文件（含 apikey.config 与 root Key、TLS 证书与密码、插件 config.yml），并自动重启服务器。");
-        sb.AppendLine($"本次 6 位确认码：{challenge.Code}（120 秒内有效，截止 {challenge.ExpiresUtc:HH:mm:ss} UTC）");
-        sb.AppendLine($"确认命令：sldataapi factory-reset confirm {challenge.Code} ERASE");
+        sb.AppendLine("确认后将立即清空上述文件（含 apikey.config 与 root Key、ip-bans.json、TLS 证书与密码、插件 config.yml），并自动重启服务器。");
+        sb.AppendLine($"输入 sldataapi reset {challenge.Code} 确认重置（120 秒内有效）");
         response = sb.ToString();
         return true;
     }
 
-    private static bool ConfirmReset(string code, string keyword, out string response)
+    private static bool ConfirmReset(string code, bool requireKeyword, string? keyword, out string response)
     {
-        if (!ConfirmationGate.TryConsume(code, keyword, out string errCode, out string errMsg))
+        bool ok = requireKeyword
+            ? ConfirmationGate.TryConsume(code, keyword, out string errCode, out string errMsg)
+            : ConfirmationGate.TryConsume(code, out errCode, out errMsg);
+        if (!ok)
         {
-            response = $"出厂重置已拒绝 [{errCode}]: {errMsg}";
+            response = $"重置已拒绝 [{errCode}]: {errMsg}";
             return false;
         }
 
@@ -111,7 +116,7 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         }
         catch { /* 审计写入失败不阻断出厂重置 */ }
 
-        // 先停止后台写状态的服务，避免文件删除后又立即被后台任务写回
+        // 先停止后台写状态的服务并清空内存封禁状态，避免文件删除后又立即被后台任务写回
         try { WsTerminalService.ShutdownAll(); } catch { /* ignore */ }
         try { TerminalService.Shutdown(); } catch { /* ignore */ }
         try { DangerUploadCleanupService.Stop(); } catch { /* ignore */ }
@@ -121,13 +126,15 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         try { ControlController.ClearPluginStaged(); } catch { /* ignore */ }
         try { UpdateChecker.Stop(); } catch { /* ignore */ }
         try { LogUsageService.Stop(); } catch { /* ignore */ }
+        try { RecordingUsageService.Stop(); } catch { /* ignore */ }
+        try { IpBanService.ResetForFactoryReset(); } catch { /* ignore */ }
 
         FactoryResetPlan.ExecutePlan(plan, out List<string> deleted, out List<string> failed);
 
-        Log.Warn($"[SLDataAPI] 本地控制台已执行 factory-reset：已删除 {deleted.Count} 个文件，失败 {failed.Count} 个，保留 {plan.KeepFiles.Count} 个审计文件；即将重启服务器。");
+        Log.Warn($"本地控制台已执行重置：已删除 {deleted.Count} 个文件，失败 {failed.Count} 个，保留 {plan.KeepFiles.Count} 个审计文件；即将重启服务器。");
 
         var sb = new StringBuilder();
-        sb.AppendLine($"SLDataAPI 出厂重置已完成：已删除 {deleted.Count} 个文件，保留 {plan.KeepFiles.Count} 个审计日志。");
+        sb.AppendLine($"SLDataAPI 重置已完成：已删除 {deleted.Count} 个文件，保留 {plan.KeepFiles.Count} 个审计日志。");
         if (failed.Count > 0)
         {
             sb.AppendLine($"以下 {failed.Count} 个文件未能删除：");
@@ -142,7 +149,7 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         }
         catch (Exception ex)
         {
-            Log.Error($"[SLDataAPI] factory-reset 触发服务器重启失败: {ex}");
+            Log.Error($"重置触发服务器重启失败: {ex}");
             sb.AppendLine($"警告：自动重启调用异常（{ex.Message}），请手动重启服务器。");
         }
 
@@ -177,6 +184,7 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         // 注意：不额外扫描 %AppData%\SCP Secret Laboratory\SLDataAPI 等共享回退目录——
         // 同一台机器上的其他服务器实例可能共用该目录；仅当本实例实际使用它（ApiKeyService.ConfigDirectory 解析到它）时才会被纳入。
 
+        // 仅保留三类审计日志（控制 / 终端 / 危险区），绝不把 AuditFileGuard 中的 ip-bans.json / SLDataAPI.dll 等混入 KeepFiles
         var protectedAudit = new List<string>();
         if (!string.IsNullOrWhiteSpace(ControlLogService.FilePath))
             protectedAudit.Add(ControlLogService.FilePath);
@@ -199,20 +207,25 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         if (!string.IsNullOrWhiteSpace(dangerAuditPath))
             protectedAudit.Add(dangerAuditPath);
 
-        foreach (string reg in AuditFileGuard.GetRegisteredPaths())
-            protectedAudit.Add(reg);
-
         var protectedUserDataDirs = new List<string>();
         if (!string.IsNullOrWhiteSpace(SLDataAPI.Voice.VoiceRecorder.EffectiveDir))
             protectedUserDataDirs.Add(SLDataAPI.Voice.VoiceRecorder.EffectiveDir);
         if (!string.IsNullOrWhiteSpace(SLDataAPI.Replay.ReplayRecorder.EffectiveDir))
             protectedUserDataDirs.Add(SLDataAPI.Replay.ReplayRecorder.EffectiveDir);
 
-        // 录音与回放目录属于用户数据，出厂重置原样保留；danger-plugin-staging 属于插件数据，正常随配置目录清空
+        var extraDelete = new List<string>();
+        if (!string.IsNullOrWhiteSpace(IpBanService.FilePath))
+        {
+            extraDelete.Add(IpBanService.FilePath);
+            extraDelete.Add(IpBanService.FilePath + ".tmp");
+        }
+
+        // 录音与回放目录属于用户数据，出厂重置原样保留；danger-plugin-staging 与 ip-bans.json 属于插件状态，随重置清空
         return FactoryResetPlan.ScanDirectories(
             dirs,
             protectedAudit,
             pluginConfigPath,
-            protectedUserDataDirs);
+            protectedUserDataDirs,
+            extraDelete);
     }
 }

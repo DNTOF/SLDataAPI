@@ -29,9 +29,11 @@ public sealed class ReplayFilesTests : IDisposable
     public void ConfigDefaultsAndClamps_MatchSpec()
     {
         var cfg = new Config();
-        Assert.False(cfg.BetaRoundReplay);
-        Assert.Equal(5, cfg.BetaReplayMaxRounds);
-        Assert.Equal(33_554_432L, cfg.BetaReplayMaxFrameBytes);
+        Assert.True(cfg.RoundReplay);
+        Assert.True(cfg.AdaptedPluginActions);
+        Assert.True(cfg.FileRootWs);
+        Assert.Equal(5, cfg.ReplayMaxRounds);
+        Assert.Equal(33_554_432L, cfg.ReplayMaxFrameBytes);
         Assert.False(cfg.DangerReplaysEnabled);
 
         Assert.Equal(5, ReplayFiles.ClampMaxRounds(0));

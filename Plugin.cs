@@ -158,6 +158,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 控制台日志降噪（聚合摘要 / 告警限频）；必须先于任何 HTTP / WS 服务启动
         LogNoiseService.Init();
 
+        // 操作系统级目录与敏感文件权限收紧告警回调（不附加重复 [SLDataAPI] 前缀）
+        PathPermissionHardener.WarnLogger = msg => Log.Warn(msg);
+
         LabApi.Events.Handlers.ServerEvents.WaitingForPlayers += OnWaitingForPlayers;
         LabApi.Events.Handlers.ServerEvents.RoundStarted    += OnRoundStarted;
         LabApi.Events.Handlers.ServerEvents.RoundEnded      += OnRoundEnded;
@@ -189,20 +192,23 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 命令输出捕获（patch ServerConsole.AddLog）
         CommandOutputCapture.Init();
 
+        // 枪械命中部位统计（独立 Harmony 实例采集细分区提示 + PlayerEvents.Hurt 汇总）
+        HitboxStatsBridge.Enable(Config.HitboxStatsEnabled);
+
         ValidateConfigFileIntegrity();
         ValidateControlConfig();
 
         // 启动时一次性绑定的设置（control_transport 等）：热重载后仍按此快照运行，直到重启
         RuntimeSettings.Capture(Config);
 
-        // 回合移动回放（beta，独立于语音录音）：先于摘要打印与文件守卫注册完成目录解析
+        // 回合移动回放（独立于语音录音）：先于摘要打印与文件守卫注册完成目录解析
         ReplayRecorder.Configure(
-            Config.BetaRoundReplay,
-            Config.BetaReplayMaxRounds,
-            Config.BetaReplayMaxFrameBytes);
+            Config.RoundReplay,
+            Config.ReplayMaxRounds,
+            Config.ReplayMaxFrameBytes);
 
-        // [内测] beta 开关（默认全关）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
-        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.BetaAdaptedPluginActions;
+        // 适配插件写操作开关（默认开启）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
+        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.AdaptedPluginActions;
 
         bool dataPlaneOk = ControlAuth.IsAcceptableVerifyToken(Config.VerifyToken);
         if (!dataPlaneOk)
@@ -248,17 +254,15 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             Config.VoiceRecordMaxRounds,
             Config.VoiceRecordDir);
 
-        // 注册全部审计文件路径及受保护目录（录音目录 + 危险区插件暂存目录）至文件守卫（尊重自定义路径；不主动创建目录）
-        AuditFileGuard.ClearRegisteredPaths();
-        AuditFileGuard.RegisterProtectedPaths(new[]
-        {
-            ControlLogService.FilePath,
-            TerminalService.CurrentSettings.AuditLogPath,
-            DangerAuditService.FilePath,
-        });
-        AuditFileGuard.RegisterProtectedDirectory(VoiceRecorder.EffectiveDir);
-        AuditFileGuard.RegisterProtectedDirectory(ReplayRecorder.EffectiveDir);
-        AuditFileGuard.RegisterProtectedDirectory(PluginInspector.ResolveStagingDir(reportConfigDir));
+        // API Key 与 IP 暴力破解封禁存储：先于文件守卫注册与 HTTP/语音监听启动，保证首包即生效且目录路径已就绪
+        ApiKeyService.Init(reportConfigDir);
+        IpBanService.Init(reportConfigDir);
+
+        // 原子注册全部受保护路径与目录至 AuditFileGuard（审计日志、插件 DLL、TLS 证书/私钥、ip-bans.json、配置/数据目录、录音/回放/暂存目录）
+        RegisterAuditFileGuardPaths(Config);
+
+        // 尽最大努力收紧 SLDataAPI 专用目录与敏感文件的操作系统级权限（Windows NTFS ACL / Unix 0700 & 0600）
+        HardenOwnedFileSystemPaths();
 
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
         if (dataPlaneOk || Config.ControlEnabled)
@@ -288,18 +292,19 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             VoiceService.Start(Config.VoicePort);
         }
 
-        // 语音录音 WebDAV 旁路上传（v2.6.0 PEAK）：仅上传定稿 zip
+        // 语音录音 WebDAV 旁路上传（v2.6.0 PEAK）：仅上传定稿 zip；定稿收尾后异步检查录音目录总大小告警
         WebDavUploadService.Init(Config);
         VoiceRecorder.OnZipFinalized = WebDavUploadService.Enqueue;
+        VoiceRecorder.OnRoundFinalized = _ => RecordingUsageService.ScheduleScan();
 
         // 举报功能（v2.5.4 推出，代号 GIS,GNSS,RS!）：SSS 面板举报 + 平台端点，默认关闭
         ReportService.Init(Config.ReportEnabled, Config.ReportMaxRecords, Config.ReportRateLimit, Config.ReportRateWindowMinutes, reportConfigDir);
 
-        // API Key（v2.6.0 推出，代号 PEAK）：控制面 / 语音 / 控制 WS 鉴权；与 verify_token 双轨
-        ApiKeyService.Init(reportConfigDir);
-
         // 日志空间使用周期监控（每 60s 扫描五分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
         LogUsageService.Init(Config, reportConfigDir);
+
+        // 录音目录总大小告警（启动、每局定稿与配置热重载时后台扫描，跃迁时打日志并推送 recordings.size_warning）
+        RecordingUsageService.Init(Config);
 
         // 插件启用时立即采集一次真实数据，并启动定时循环
         DataCollector.InitData(Config.PushIntervalSeconds);
@@ -338,17 +343,17 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 VoicePort = Config.VoicePort,
                 RecordEnabled = Config.VoiceRecordEnabled,
                 RecordMaxRounds = Config.VoiceRecordMaxRounds,
-                ReplayEnabled = Config.BetaRoundReplay,
-                ReplayMaxRounds = ReplayFiles.ClampMaxRounds(Config.BetaReplayMaxRounds),
-                ReplayMaxFrameBytes = ReplayFiles.ClampMaxFrameBytes(Config.BetaReplayMaxFrameBytes),
+                ReplayEnabled = Config.RoundReplay,
+                ReplayMaxRounds = ReplayFiles.ClampMaxRounds(Config.ReplayMaxRounds),
+                ReplayMaxFrameBytes = ReplayFiles.ClampMaxFrameBytes(Config.ReplayMaxFrameBytes),
                 DangerEnabled = Config.DangerZoneEnabled,
                 DangerFiles = Config.DangerFilesEnabled,
                 DangerTerminal = Config.DangerTerminalEnabled,
                 DangerRecordings = Config.DangerRecordingsEnabled,
                 DangerPlugins = Config.DangerPluginsEnabled,
                 DangerReplays = Config.DangerReplaysEnabled,
-                BetaAdaptedActions = Config.BetaAdaptedPluginActions,
-                BetaFileRootWs = Config.BetaFileRootWs,
+                AdaptedActionsEnabled = Config.AdaptedPluginActions,
+                FileRootWsEnabled = Config.FileRootWs,
                 FileRootConfigured = !string.IsNullOrWhiteSpace(Config.FileRoot),
                 WebdavEnabled = Config.WebdavUploadEnabled,
                 ApiKeyCount = ApiKeyService.KeyCount,
@@ -413,11 +418,135 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RegisterAuditFileGuardPaths(Config? cfg)
+    {
+        string? selfAssemblyLocation = null;
+        try { selfAssemblyLocation = typeof(Plugin).Assembly.Location; } catch { /* 字节加载可能为空 */ }
+
+        string? defaultDataDir = null;
+        try
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (!string.IsNullOrWhiteSpace(appData))
+                defaultDataDir = Path.Combine(appData, "SCP Secret Laboratory", "SLDataAPI");
+        }
+        catch { /* ignore */ }
+
+        var protectedPaths = new[]
+        {
+            ControlLogService.FilePath,
+            TerminalService.CurrentSettings.AuditLogPath,
+            DangerAuditService.FilePath,
+            GetSelfFilePathSafe(),
+            selfAssemblyLocation,
+            TlsCertificateService.PfxPath,
+            TlsCertificateService.PasswordPath,
+            TryReadOptionalConfigPath(cfg, "TlsCertPath"),
+            TryReadOptionalConfigPath(cfg, "TlsKeyPath"),
+            IpBanService.FilePath,
+        };
+
+        var protectedDirs = new[]
+        {
+            VoiceRecorder.EffectiveDir,
+            ReplayRecorder.EffectiveDir,
+            PluginInspector.ResolveStagingDir(_configDir),
+            ApiKeyService.ConfigDirectory,
+            _configDir,
+            defaultDataDir,
+        };
+
+        AuditFileGuard.ReplaceRegistrations(protectedPaths, protectedDirs);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void HardenOwnedFileSystemPaths()
+    {
+        string? defaultDataDir = null;
+        try
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (!string.IsNullOrWhiteSpace(appData))
+                defaultDataDir = Path.Combine(appData, "SCP Secret Laboratory", "SLDataAPI");
+        }
+        catch { /* ignore */ }
+
+        string controlLogPath = ControlLogService.FilePath;
+        string terminalAuditPath = TerminalService.CurrentSettings.AuditLogPath;
+        string dangerAuditPath = DangerAuditService.FilePath;
+        string dangerUploadIndexPath = DangerUploadIndex.ResolveIndexPath(_configDir);
+        string tlsPfxPath = TlsCertificateService.PfxPath;
+        string tlsPwdPath = TlsCertificateService.PasswordPath;
+
+        var candidateDirs = new[]
+        {
+            ApiKeyService.ConfigDirectory,
+            _configDir,
+            defaultDataDir,
+            TryGetDirectoryNameSafe(controlLogPath),
+            TryGetDirectoryNameSafe(terminalAuditPath),
+            TryGetDirectoryNameSafe(dangerAuditPath),
+            TryGetDirectoryNameSafe(tlsPfxPath),
+            TryGetDirectoryNameSafe(tlsPwdPath),
+            VoiceRecorder.EffectiveDir,
+            ReplayRecorder.EffectiveDir,
+            PluginInspector.ResolveStagingDir(_configDir),
+        };
+
+        var candidateFiles = new[]
+        {
+            ApiKeyService.ConfigPath,
+            IpBanService.FilePath,
+            tlsPfxPath,
+            tlsPwdPath,
+            controlLogPath,
+            terminalAuditPath,
+            dangerAuditPath,
+            dangerUploadIndexPath,
+        };
+
+        PathPermissionHardener.HardenAll(
+            candidateDirs,
+            candidateFiles,
+            scanDedicatedDirectoriesForSensitiveFiles: true);
+    }
+
+    private static string? TryGetDirectoryNameSafe(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try { return Path.GetDirectoryName(path!.Trim()); }
+        catch { return null; }
+    }
+
+    private static string? TryReadOptionalConfigPath(Config? cfg, string propertyName)
+    {
+        if (cfg == null)
+            return null;
+        try
+        {
+            var prop = typeof(Config).GetProperty(propertyName);
+            if (prop != null && prop.PropertyType == typeof(string))
+            {
+                string? val = prop.GetValue(cfg) as string;
+                return string.IsNullOrWhiteSpace(val) ? null : val!.Trim();
+            }
+        }
+        catch { /* ignore */ }
+        return null;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void ApplyConfigReload(Config before, Config after)
     {
+        // 即使配置键无差异，热重载时也异步重扫录音目录总大小并刷新文件守卫注册
+        RecordingUsageService.ScheduleScan();
+
         ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, RuntimeSettings.Startup);
         if (!diff.HasChanges)
         {
+            RegisterAuditFileGuardPaths(after);
+            HardenOwnedFileSystemPaths();
             Log.Info(Localization.T("配置已重新加载，无变化。", "Config reloaded; no changes."));
             return;
         }
@@ -425,16 +554,22 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (diff.Applied.Contains("language") && !Localization.SetLanguage(after.Language))
             Log.Warn($"配置 language 值非法: \"{after.Language}\"（仅支持 zh-CN / en），已保持原语言。");
 
-        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.BetaAdaptedPluginActions;
+        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.AdaptedPluginActions;
+
+        if (diff.Applied.Contains("hitbox_stats_enabled"))
+            HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled);
 
         bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
         TerminalService.Init(after, _configDir, announce: !terminalWasOn);
+        RegisterAuditFileGuardPaths(after);
 
         if (diff.Applied.Contains("danger_zone_enabled") || diff.Applied.Contains("danger_files_enabled") ||
             diff.Applied.Contains("danger_plugins_enabled") || diff.Applied.Contains("danger_upload_part_max_age_hours"))
         {
             DangerUploadCleanupService.Init(after, _configDir);
         }
+
+        HardenOwnedFileSystemPaths();
 
         if (diff.Applied.Count > 0)
         {
@@ -491,27 +626,31 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         VoiceService.Stop();
         VoiceRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿并等待打包完成（回调入队 WebDAV）
         VoiceRecorder.OnZipFinalized = null;
+        VoiceRecorder.OnRoundFinalized = null;
         ReplayRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿回放并等待打包完成
         WebDavUploadService.Shutdown();
         ReportService.Dispose();
         server?.Stop();
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
-        ControlController.ClearFileUploads();  // [内测] 丢弃未完成的分块上传
+        ControlController.ClearFileUploads();  // 丢弃未完成的分块上传
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         WsTerminalService.ShutdownAll();
         TerminalService.Shutdown();
         DangerUploadCleanupService.Stop();
         LogUsageService.Stop();
+        RecordingUsageService.Stop();
         Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
         DangerAuditService.Shutdown();
         AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();
         UpdateChecker.Stop();
+        HitboxStatsBridge.Disable();
         CommandOutputCapture.Shutdown();
 
         _enabledOnce = false;
         LogNoiseService.Stop();
+        PathPermissionHardener.WarnLogger = null;
 
         Instance = null;
     }
@@ -700,6 +839,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     private void OnWaitingForPlayers()
     {
+        HitboxStatsBridge.Reset();
         ReplayRecorder.EndRound(); // 兜底：若上一局经强制重启结束未触发 RoundEnded，此处后台定稿
         DataCollector.UpdateDataNow();
         MapLayoutService.Clear(); // 上一回合的地图布局失效
@@ -711,11 +851,12 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     {
         try
         {
+            HitboxStatsBridge.Reset();
             DataCollector.UpdateDataNow();
             MapLayoutService.CaptureLayout(); // 采集本回合随机布局（LCZ/HCZ 每回合不同）
             if (Config.VoiceEnabled)
                 VoiceRecorder.BeginRound(); // 语音录音取证：本局开始（需语音管线运行）
-            ReplayRecorder.BeginRound(); // 回合移动回放（beta，独立于语音）
+            ReplayRecorder.BeginRound(); // 回合移动回放（独立于语音）
             NotifyRecordingHint(); // 录音启用时向所有玩家声明本局将被录音（隐私告知）
             WsControlService.BroadcastEvent("round_started", new JObject
             {
@@ -772,7 +913,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             DataCollector.UpdateDataNow();
             if (Config.VoiceEnabled)
                 VoiceRecorder.EndRound(); // 语音录音取证：定稿本局录音
-            ReplayRecorder.EndRound(); // 回合移动回放（beta）：后台定稿本局回放
+            ReplayRecorder.EndRound(); // 回合移动回放：后台定稿本局回放
             WsControlService.BroadcastEvent("round_ended", new JObject
             {
                 ["leading_team"] = ev.LeadingTeam.ToString(),

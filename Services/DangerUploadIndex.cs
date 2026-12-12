@@ -301,6 +301,9 @@ public sealed class DangerUploadIndex
         if (string.IsNullOrWhiteSpace(_indexPath) || !File.Exists(_indexPath))
             return;
 
+        PathPermissionHardener.HardenDedicatedParentDirectoryOf(_indexPath);
+        PathPermissionHardener.TryHardenSensitiveFile(_indexPath);
+
         try
         {
             string text = File.ReadAllText(_indexPath, Encoding.UTF8);
@@ -339,8 +342,12 @@ public sealed class DangerUploadIndex
         try
         {
             string? dir = Path.GetDirectoryName(_indexPath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                if (!Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+                PathPermissionHardener.TryHardenDirectory(dir);
+            }
 
             string[] ordered = _parts.OrderBy(p => p, _comparer).ToArray();
             var obj = new JObject
@@ -354,6 +361,7 @@ public sealed class DangerUploadIndex
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush();
             }
+            PathPermissionHardener.TryHardenSensitiveFile(tmpPath);
 
             if (File.Exists(_indexPath))
             {
@@ -370,6 +378,7 @@ public sealed class DangerUploadIndex
             {
                 File.Move(tmpPath, _indexPath);
             }
+            PathPermissionHardener.TryHardenSensitiveFile(_indexPath);
 
             return true;
         }

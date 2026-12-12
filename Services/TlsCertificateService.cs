@@ -10,7 +10,6 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using SLDataAPI.Auth;
 
 namespace SLDataAPI.Services;
 
@@ -74,6 +73,10 @@ public static class TlsCertificateService
         if (mode == TlsMode.Off)
         {
             _mode = TlsMode.Off;
+            // 即便本次未启用 TLS，若历史残留目录或证书文件仍在磁盘，仍尽力收紧权限
+            PathPermissionHardener.TryHardenDirectory(_dir);
+            PathPermissionHardener.TryHardenSensitiveFile(PasswordPath);
+            PathPermissionHardener.TryHardenSensitiveFile(PfxPath);
             return "TLS: off";
         }
 
@@ -137,6 +140,7 @@ public static class TlsCertificateService
     private static void LoadOrCreateUnlocked()
     {
         Directory.CreateDirectory(_dir);
+        PathPermissionHardener.TryHardenDirectory(_dir);
         string pfx = PfxPath, pwd = PasswordPath;
         if (File.Exists(pfx) && File.Exists(pwd))
         {
@@ -147,15 +151,18 @@ public static class TlsCertificateService
                 if (!cert.HasPrivateKey)
                     throw new CryptographicException("证书缺少私钥");
                 Activate(cert, "loaded");
-                ApiKeyCreateDelivery.TryTightenOnceFileAcl(pwd);
+                PathPermissionHardener.TryHardenSensitiveFile(pwd);
+                PathPermissionHardener.TryHardenSensitiveFile(pfx);
                 return;
             }
             catch (Exception ex)
             {
                 // 文件损坏 / 密码不匹配：留档后重新生成（指纹会变化，客户端需重新确认）
                 string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                try { File.Move(pfx, pfx + ".bad-" + stamp); } catch { /* 忽略 */ }
-                try { File.Move(pwd, pwd + ".bad-" + stamp); } catch { /* 忽略 */ }
+                string badPfx = pfx + ".bad-" + stamp;
+                string badPwd = pwd + ".bad-" + stamp;
+                try { File.Move(pfx, badPfx); PathPermissionHardener.TryHardenSensitiveFile(badPfx); } catch { /* 忽略 */ }
+                try { File.Move(pwd, badPwd); PathPermissionHardener.TryHardenSensitiveFile(badPwd); } catch { /* 忽略 */ }
                 Log.Warn($"[SLDataAPI] 现有 TLS 证书无法加载（{ex.GetType().Name}: {ex.Message}），已改名留档并重新生成。" +
                          "指纹将变化：已固定旧指纹的客户端需要重新确认。");
             }
@@ -166,6 +173,7 @@ public static class TlsCertificateService
     private static X509Certificate2 GenerateAndPersistUnlocked()
     {
         Directory.CreateDirectory(_dir);
+        PathPermissionHardener.TryHardenDirectory(_dir);
         string password = NewPassword();
         byte[] pfxBytes;
         string source;
@@ -187,9 +195,7 @@ public static class TlsCertificateService
             throw new CryptographicException($"{source} 生成的 PFX 加载后缺少私钥");
 
         WriteAtomic(PasswordPath, System.Text.Encoding.ASCII.GetBytes(password));
-        ApiKeyCreateDelivery.TryTightenOnceFileAcl(PasswordPath);
         WriteAtomic(PfxPath, pfxBytes);
-        ApiKeyCreateDelivery.TryTightenOnceFileAcl(PfxPath);
 
         Activate(cert, source);
         Log.Info($"[SLDataAPI] 已生成自签 TLS 证书（{source}，RSA-{KeySize}，{SubjectName}，{ValidityYears} 年）：{PfxPath}");
@@ -208,8 +214,10 @@ public static class TlsCertificateService
     {
         string tmp = path + ".tmp";
         File.WriteAllBytes(tmp, data);
+        PathPermissionHardener.TryHardenSensitiveFile(tmp);
         if (File.Exists(path)) File.Delete(path);
         File.Move(tmp, path);
+        PathPermissionHardener.TryHardenSensitiveFile(path);
     }
 
     private static string NewPassword()

@@ -69,6 +69,7 @@ public static class ApiKeyService
                 "SCP Secret Laboratory", "SLDataAPI");
 
         try { Directory.CreateDirectory(configDir); } catch { /* 写入失败会在日志可见 */ }
+        PathPermissionHardener.TryHardenDirectory(configDir);
 
         lock (Gate)
         {
@@ -78,13 +79,22 @@ public static class ApiKeyService
                 WriteDefaultUnlocked();
                 Log.Info($"[SLDataAPI] 已创建默认 apikey.config：{_path}");
             }
+            else
+            {
+                PathPermissionHardener.TryHardenSensitiveFile(_path);
+            }
             ReloadUnlocked();
         }
     }
 
     public static void Reload()
     {
-        lock (Gate) ReloadUnlocked();
+        PathPermissionHardener.TryHardenDirectory(ConfigDirectory);
+        lock (Gate)
+        {
+            PathPermissionHardener.TryHardenSensitiveFile(_path);
+            ReloadUnlocked();
+        }
     }
 
     /// <summary>
@@ -153,6 +163,7 @@ public static class ApiKeyService
 
         if (Control.ControlAuth.IsControlLocked(ip, out var remaining))
         {
+            IpBanService.RecordAuthRejection(ip);
             error = Localization.F("该来源已因多次鉴权失败被临时锁定，请 {0} 秒后重试",
                 "This source is temporarily locked after repeated authentication failures; retry in {0} seconds",
                 Math.Ceiling(remaining.TotalSeconds));
@@ -163,6 +174,7 @@ public static class ApiKeyService
         if (string.IsNullOrWhiteSpace(plaintextKey))
         {
             Control.ControlAuth.RegisterControlFailure(ip);
+            IpBanService.RecordAuthRejection(ip);
             error = Localization.T("缺少 API Key（请使用 Authorization: Bearer 或 X-SLDataAPI-Key）",
                 "Missing API key (use Authorization: Bearer or X-SLDataAPI-Key)");
             errorCode = Localization.CodeUnauthorized;
@@ -183,6 +195,7 @@ public static class ApiKeyService
         if (hit == null)
         {
             Control.ControlAuth.RegisterControlFailure(ip);
+            IpBanService.RecordAuthRejection(ip);
             error = Localization.T("API Key 无效", "Invalid API key");
             errorCode = Localization.CodeUnauthorized;
             return false;
@@ -406,6 +419,7 @@ public static class ApiKeyService
         sb.AppendLine();
         sb.AppendLine("keys: []");
         File.WriteAllText(_path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        PathPermissionHardener.TryHardenSensitiveFile(_path);
     }
 
     private static void ReloadUnlocked()
@@ -591,8 +605,10 @@ public static class ApiKeyService
                       serializer.Serialize(root);
         string tmp = _path + ".tmp";
         File.WriteAllText(tmp, yaml, new UTF8Encoding(false));
+        PathPermissionHardener.TryHardenSensitiveFile(tmp);
         if (File.Exists(_path)) File.Delete(_path);
         File.Move(tmp, _path);
+        PathPermissionHardener.TryHardenSensitiveFile(_path);
     }
 
     private static Dictionary<object, object> BuildTemplatesForSave()

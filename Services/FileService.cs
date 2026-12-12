@@ -292,7 +292,7 @@ public static class FileService
         return full;
     }
 
-    // ================= 内测（beta_file_root_ws）：分块读写 / stat =================
+    // ================= file_root_ws：分块读写 / stat =================
     // 供 WS 控制通道（单消息 256KB）与 HTTP（请求体 64KB）可靠传输接近上限的配置文件；
     // 所有路径判定复用 PreflightRead / PreflightWrite，与 list/read/write 完全同一套防线。
 

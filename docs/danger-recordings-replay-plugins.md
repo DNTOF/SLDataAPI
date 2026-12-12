@@ -1,9 +1,9 @@
 # 危险区：语音录音、插件管理与回放协议 / Danger Zone: Recordings, Plugins & Replays
 
-> 本文档为 SLDataAPI **2.6.4 Profundis** 危险区三项能力（**语音录音**、**插件管理**、**回合移动回放 [beta]**）的应用层精确契约。
+> 本文档为 SLDataAPI **2.6.4 Profundis** 危险区三项能力（**语音录音**、**插件管理**、**回合移动回放**）的应用层精确契约。
 > 所有端点均属于 `/control/danger/*` 命名空间，默认全部关闭，仅限持有唯一 `root` API Key 且通过 **SLDataAPI 原生 TLS** 直连的调用方使用（忽略一切反向代理 TLS 头部）。
 >
-> *English*: This document is the authoritative application contract for the three Danger Zone features in SLDataAPI **2.6.4 Profundis**: **Voice Recordings**, **Plugins**, and **Round Movement Replays (beta)**. All endpoints live under `/control/danger/*`, default to disabled, and require the single `root` API key over **SLDataAPI native TLS** (all reverse-proxy TLS headers are ignored).
+> *English*: This document is the authoritative application contract for the three Danger Zone features in SLDataAPI **2.6.4 Profundis**: **Voice Recordings**, **Plugins**, and **Round Movement Replays**. All endpoints live under `/control/danger/*`, default to disabled, and require the single `root` API key over **SLDataAPI native TLS** (all reverse-proxy TLS headers are ignored).
 
 ---
 
@@ -30,15 +30,15 @@
 |---|---|---|---|---|---|
 | `/control/danger/recordings/*` | `Recordings` | `danger_recordings_enabled` | `404` `danger_recordings_disabled` | `recordings_enabled` | 见第 2 节 / Section 2 |
 | `/control/danger/plugins/*` | `Plugins` | `danger_plugins_enabled` | `404` `danger_plugins_disabled` | `plugins_enabled` | 见第 3 节 / Section 3 |
-| `/control/danger/replays/*` | `Replays` | `danger_replays_enabled` | `404` `danger_replays_disabled` | `replays_enabled` | 见第 4 节（beta）/ Section 4 (beta) |
+| `/control/danger/replays/*` | `Replays` | `danger_replays_enabled` | `404` `danger_replays_disabled` | `replays_enabled` | 见第 4 节 / Section 4 |
 
 > 说明：`files/*` 与 `terminal/*` 分别由 `danger_files_enabled`（`404 danger_files_disabled`）与 `danger_terminal_enabled`（`404 danger_terminal_disabled`）控制；`audit/*` 仅受总开关 `danger_zone_enabled` 控制。
 >
 > `POST /control/danger/status` 与 `POST /control/whoami` 对任意有效 API Key 可调用（绕过 ACL 与危险区门控，不写审计）。`/control/danger/status` 返回：
-> - 开关状态：`enabled`、`files_enabled`、`terminal_enabled`、`recordings_enabled`、`plugins_enabled`、`replays_enabled`（均已与总开关合并 `master && flag`）、`replay_recording_enabled`（反映 `beta_round_replay` 是否开启）、`native_tls`、`root_key_exists`、`caller_is_root`
+> - 开关状态：`enabled`、`files_enabled`、`terminal_enabled`、`recordings_enabled`、`plugins_enabled`、`replays_enabled`（均已与总开关合并 `master && flag`）、`replay_recording_enabled`（反映 `round_replay` 是否开启）、`native_tls`、`root_key_exists`、`caller_is_root`
 > - 上限对象 `limits`：`{ whole_file_bytes, chunk_bytes, body_bytes, recording_chunk_bytes, plugin_max_bytes, replay_chunk_bytes, replay_max_frame_bytes, replay_max_frames }`
 >
-> *English*: Sub-switches only take effect when `danger_zone_enabled: true`. `POST /control/danger/status` (callable by any valid key, bypassed from ACL/gate, not audited) reports effective flags (`master && flag`), `replay_recording_enabled` (reflecting `beta_round_replay`), `native_tls`, `root_key_exists`, `caller_is_root`, and `limits: { whole_file_bytes, chunk_bytes, body_bytes, recording_chunk_bytes, plugin_max_bytes, replay_chunk_bytes, replay_max_frame_bytes, replay_max_frames }`.
+> *English*: Sub-switches only take effect when `danger_zone_enabled: true`. `POST /control/danger/status` (callable by any valid key, bypassed from ACL/gate, not audited) reports effective flags (`master && flag`), `replay_recording_enabled` (reflecting `round_replay`), `native_tls`, `root_key_exists`, `caller_is_root`, and `limits: { whole_file_bytes, chunk_bytes, body_bytes, recording_chunk_bytes, plugin_max_bytes, replay_chunk_bytes, replay_max_frame_bytes, replay_max_frames }`.
 
 ### 1.2 三项功能通用错误码表 / Common Error Codes (All Three Features)
 
@@ -96,7 +96,7 @@
 |---|---|---|
 | Plugins | `server.restart_scheduled` | 经 `plugins/install`（`restart: true`）或 `plugins/restart`（均需精确 `confirm: "RESTART"`）确认后，在调度主线程 `Server.Restart()` 前广播给全部已鉴权 `/ws/control` 会话（不依赖 `subscribe_events`），载荷 `{ "reason": "plugin_install" \| "manual", "in_seconds": 5, "by_key_id": "..." }` |
 | Recordings | *无 / None* | 录音定稿**不推送**任何 WS 事件；客户端请轮询 `POST /control/danger/recordings/list` |
-| Replays (beta) | *无 / None* | 与录音一致，回放定稿**不推送**任何 WS 事件；客户端请轮询 `POST /control/danger/replays/list` |
+| Replays | *无 / None* | 与录音一致，回放定稿**不推送**任何 WS 事件；客户端请轮询 `POST /control/danger/replays/list` |
 
 ---
 
@@ -641,19 +641,19 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
 
 ---
 
-## 4. 危险区回合移动回放（内测）/ Danger-Zone Round Movement Replays (Beta) (`/control/danger/replays/*`)
+## 4. 危险区回合移动回放 / Danger-Zone Round Movement Replays (`/control/danger/replays/*`)
 
-> 本功能处于 **内测（beta）** 阶段，默认关闭。录制与读取解耦：录制仅受 `beta_round_replay` 控制（独立于语音录音）；通过 API 读取回放须同时满足 `root` Key + SLDataAPI 原生 TLS + `danger_zone_enabled: true` + `danger_replays_enabled: true`。
+> 录制与读取解耦：录制仅受 `round_replay` 控制（独立于语音录音）；通过 API 读取回放须同时满足 `root` Key + SLDataAPI 原生 TLS + `danger_zone_enabled: true` + `danger_replays_enabled: true`。
 >
-> *English*: This feature is **beta** and off by default. Recording is controlled solely by `beta_round_replay` (independent of voice recording); reading replays requires `root` + SLDataAPI native TLS + `danger_zone_enabled: true` + `danger_replays_enabled: true`.
+> *English*: Recording and reading are decoupled. Recording is controlled solely by `round_replay` (independent of voice recording); reading replays requires `root` + SLDataAPI native TLS + `danger_zone_enabled: true` + `danger_replays_enabled: true`.
 
 ### 4.1 配置、文件布局与定稿语义 / Configuration, File Layout & Finalization
 
 | 配置键 (`config.yml`) | 默认值 | 说明 / Description |
 |---|---|---|
-| `beta_round_replay` | `false` | [内测] 是否录制每局玩家移动回放（独立于语音录音）/ Record per-round movement replays (independent of voice recording) |
-| `beta_replay_max_rounds` | `5` | 最多保留的已定稿回放局数（`≤0` 取默认 `5`，钳制 `1..50`）；新一局定稿后按局基础名整组清理最旧局（不触碰正在录制的当前局）/ Max finalized replays retained (`<=0` -> 5, clamped `1..50`), grouped by round base name |
-| `beta_replay_max_frame_bytes` | `33554432` | 单局未压缩 `frames.jsonl` 最大字节数（32 MiB；`≤0` 取默认，钳制 `1 MiB..512 MiB` = `1048576..536870912`）；达到上限停止写帧，在 `map.json` 置 `truncated: true` 并记一次 Warn / Max uncompressed `frames.jsonl` bytes per round (clamped 1 MiB..512 MiB) |
+| `round_replay` | `true` | 是否录制每局玩家移动回放（独立于语音录音）/ Record per-round movement replays (independent of voice recording) |
+| `replay_max_rounds` | `5` | 最多保留的已定稿回放局数（`≤0` 取默认 `5`，钳制 `1..50`）；新一局定稿后按局基础名整组清理最旧局（不触碰正在录制的当前局）/ Max finalized replays retained (`<=0` -> 5, clamped `1..50`), grouped by round base name |
+| `replay_max_frame_bytes` | `33554432` | 单局未压缩 `frames.jsonl` 最大字节数（32 MiB；`≤0` 取默认，钳制 `1 MiB..512 MiB` = `1048576..536870912`）；达到上限停止写帧，在 `map.json` 置 `truncated: true` 并记一次 Warn / Max uncompressed `frames.jsonl` bytes per round (clamped 1 MiB..512 MiB) |
 | `danger_zone_enabled` | `false` | 危险区总开关（仅影响 API 读取）/ Master danger-zone switch (API read only) |
 | `danger_replays_enabled` | `false` | 危险区回放只读/流式子开关（关闭返回 `404 danger_replays_disabled`）/ Replays API sub-switch |
 | `danger_recording_chunk_bytes` | `4194304` | 与录音共用的 `replays/read_chunk` 单块原始字节上限（4 MiB，钳制 `65536..16777216`）/ Shared single-chunk cap for `replays/read_chunk` |
@@ -665,7 +665,7 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
   - 回合结束 / 回合重启 / 插件停用：后台线程（停用时同步等待，常规回合结束永不阻塞主线程 IO）构建 `map.json`，流式将 `map.json` 与 `frames.jsonl` 打包写入 `<base>.sldreplay.zip.sldtmp`，原子改名为 `<base>.sldreplay.zip`，随后删除散件 `<base>.frames.jsonl.sldtmp` 并执行保留清理。
   - **定稿判定**：仅当 `<id>.sldreplay.zip` 存在时 `finalized` 为 `true`；进行中或仅有临时文件的回合在 `list` 中以 `finalized: false` 列出，调用 `frames` / `map` / `read_chunk` / `stream` 一律返回 `409 replay_not_finalized`。
 
-*English*: Replays live in `%AppData%/SCP Secret Laboratory/SLDataAPI/Replays` (next to `VoiceRecords`), protected from non-root paths via `AuditFileGuard` and kept untouched by `factory-reset`. During a round, frames stream to `<base>.frames.jsonl.sldtmp` (UTF-8 no BOM, `\n`). On round end, restart, or disable, finalization runs off the main thread: `map.json` and `frames.jsonl` are zipped into `<base>.sldreplay.zip.sldtmp`, atomically renamed to `<base>.sldreplay.zip`, loose temp files are removed, and retention deletes the oldest groups beyond `beta_replay_max_rounds`. Replay IDs must strictly match `^replay_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$`; only presence of `<id>.sldreplay.zip` marks `finalized: true` (in-progress rounds return `409 replay_not_finalized`).
+*English*: Replays live in `%AppData%/SCP Secret Laboratory/SLDataAPI/Replays` (next to `VoiceRecords`), protected from non-root paths via `AuditFileGuard` and kept untouched by `factory-reset`. During a round, frames stream to `<base>.frames.jsonl.sldtmp` (UTF-8 no BOM, `\n`). On round end, restart, or disable, finalization runs off the main thread: `map.json` and `frames.jsonl` are zipped into `<base>.sldreplay.zip.sldtmp`, atomically renamed to `<base>.sldreplay.zip`, loose temp files are removed, and retention deletes the oldest groups beyond `replay_max_rounds`. Replay IDs must strictly match `^replay_round_[0-9]{1,9}_[0-9]{8}_[0-9]{6}$`; only presence of `<id>.sldreplay.zip` marks `finalized: true` (in-progress rounds return `409 replay_not_finalized`).
 
 ### 4.2 坐标系与房间网格说明 / Coordinate Space & Room Grid
 
@@ -716,7 +716,7 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
 - `layout`：回合开始由 `MapLayoutService.GetLayout()` 捕获的 2D 布局对象（若不可用为 `null`）。
 - `rooms`：回合开始由 `MapLayoutService.ExportRooms()` 捕获的房间明细数组（含 `gx`/`gz`/`rot_y`）。
 - `dropped_ticks`：后台写盘队列（有界 256 tick）满载时丢弃的采样 tick 数（附限频警告日志）。
-- `truncated`：当 `frames.jsonl` 未压缩字节数达到 `beta_replay_max_frame_bytes` 停止写帧时为 `true`。
+- `truncated`：当 `frames.jsonl` 未压缩字节数达到 `replay_max_frame_bytes` 停止写帧时为 `true`。
 
 ### 4.4 `frames.jsonl` 帧格式与关键帧 / 增量规则 / Frame Schema & Keyframe/Delta Rules
 
@@ -777,15 +777,14 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
       "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "frame_count": 4210,
       "player_count": 12,
-      "truncated": false,
-      "beta": true
+      "truncated": false
     }
   ]
 }
 ```
 
 - **进行中回合（`finalized: false`）**：仅包含 `id`、`round_number`、`started_at`、`finalized`、`size_bytes` 五个字段（`size_bytes` 为当前散件临时文件字节总和）。
-- **已定稿回合（`finalized: true`）**：`size_bytes` 与 `sha256` 对应 `<id>.sldreplay.zip`，`sha256` 与 `map.json` 摘要均按 `(path, length, mtime)` 缓存，且固定携带 `"beta": true`。
+- **已定稿回合（`finalized: true`）**：`size_bytes` 与 `sha256` 对应 `<id>.sldreplay.zip`，`sha256` 与 `map.json` 摘要均按 `(path, length, mtime)` 缓存。
 
 ### 4.6 `POST /control/danger/replays/frames`
 
@@ -809,7 +808,7 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
 
 **自包含种子关键帧与定位开销 / Self-Contained Seed Keyframes & Seek Cost**
 
-- 当 `from_ms > 0` 时，服务端从 `frames.jsonl` 起始处线性流式扫描（**beta 期定位开销为 `O(N)` 扫描前缀行**，仅在内存中保留每位活跃玩家最新一条关键帧），跳过在 `from_ms` 之前已 `leave` 的玩家，并在窗口帧之前先按 `player_id` 升序输出每位活跃玩家截至 `from_ms` 的最新关键帧，附加 `"seed": true`。若某玩家在 `t_ms == from_ms` 恰好有一条关键帧，则直接使用该帧作为其 `seed: true` 帧而不重复输出。
+- 当 `from_ms > 0` 时，服务端从 `frames.jsonl` 起始处线性流式扫描（**定位开销为 `O(N)` 扫描前缀行**，仅在内存中保留每位活跃玩家最新一条关键帧），跳过在 `from_ms` 之前已 `leave` 的玩家，并在窗口帧之前先按 `player_id` 升序输出每位活跃玩家截至 `from_ms` 的最新关键帧，附加 `"seed": true`。若某玩家在 `t_ms == from_ms` 恰好有一条关键帧，则直接使用该帧作为其 `seed: true` 帧而不重复输出。
 - 当窗口内帧数超出 `max_frames` 时，`truncated_window` 置为 `true`，`next_from_ms` 为下一条未输出帧的 `t_ms`（供客户端分页续读）；读至窗口或文件末尾时 `truncated_window: false`、`next_from_ms: null`。
 
 **响应 `data` / Response `data`**
@@ -886,7 +885,7 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
 
 - `file`：`"zip"` | `"map"` | `"frames"`（其他值返回 `400 invalid_argument`）。
 - `content_type` 映射：`zip` → `"application/zip"`，`map` → `"application/json"`，`frames` → `"application/x-ndjson"`。
-- **实现说明（beta 性能开销）**：`zip` 直接使用 `FileStream.Seek` 随机定位；`map` 与 `frames` 读取的是 zip 内**未压缩条目**（`total_bytes` = 未压缩条目字节长度），通过流式解压并丢弃前 `offset` 字节实现定位（开销 `O(offset)`，适合 beta 阶段顺序分块拉取；随机拖动查询请优先使用 `POST /control/danger/replays/frames`）。
+- **实现说明（性能开销）**：`zip` 直接使用 `FileStream.Seek` 随机定位；`map` 与 `frames` 读取的是 zip 内**未压缩条目**（`total_bytes` = 未压缩条目字节长度），通过流式解压并丢弃前 `offset` 字节实现定位（开销 `O(offset)`，适合顺序分块拉取；随机拖动查询请优先使用 `POST /control/danger/replays/frames`）。
 
 ### 4.9 `GET` / `HEAD /control/danger/replays/stream`
 

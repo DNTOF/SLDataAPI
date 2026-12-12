@@ -29,13 +29,13 @@ public static class PluginEndpointRegistry
     public const int MaxNameLength = 128;
     public const int MaxVersionLength = 32;
 
-    // ---- 内测（beta_adapted_plugin_actions）：写 / 动作路由 ----
+    // ---- adapted_plugin_actions：写 / 动作路由 ----
     public const int MaxActionsPerPlugin = 16;
     public const int MaxActionBodyBytes = 65536;
     public const int ActionTimeoutMs = 3000;
 
     /// <summary>
-    /// 由 SLDataAPI 根据 config 的 beta_adapted_plugin_actions 设置。关闭时：
+    /// 由 SLDataAPI 根据 config 的 adapted_plugin_actions 设置。关闭时：
     /// 仍接受注册（便于插件无条件调用），但 discovery 不列出 actions，控制面端点 404。
     /// </summary>
     public static bool ActionsEnabled { get; internal set; }
@@ -229,7 +229,7 @@ public static class PluginEndpointRegistry
     }
 
     /// <summary>
-    /// [内测] 为已通过 <see cref="TryRegister"/> 注册的插件追加写 / 动作路由（替换该插件此前注册的全部动作）。
+    /// 为已通过 <see cref="TryRegister"/> 注册的插件追加写 / 动作路由（替换该插件此前注册的全部动作）。
     /// 动作经控制面 POST /control/adapted/&lt;id&gt;/&lt;action&gt; 调用（API Key + ACL 显式授权 + 审计），
     /// 处理器在主线程执行，超时 <see cref="ActionTimeoutMs"/>。
     /// 向后兼容：只读插件无需调用本方法；旧版 SLDataAPI 没有本方法（调用方应捕获 MissingMethodException）。
@@ -263,12 +263,12 @@ public static class PluginEndpointRegistry
         }
 
         Log.Info($"[SLDataAPI] Adapted plugin actions registered: {id}, actions={list.Count}" +
-                 "（对外与否取决于 beta_adapted_plugin_actions，实时生效）");
+                 "（对外与否取决于 adapted_plugin_actions，实时生效）");
         return true;
     }
 
     /// <summary>
-    /// [内测] 执行一个动作。必须经 MainThreadExecutor 在主线程调用（ControlController 负责派发）。
+    /// 执行一个动作。必须经 MainThreadExecutor 在主线程调用（ControlController 负责派发）。
     /// 返回 HTTP 状态 + 插件返回的 JSON（null 表示无返回体）。
     /// </summary>
     public static (int status, string? json) HandleActionOnMainThread(
@@ -521,7 +521,7 @@ public sealed class AdaptedRouteRequest
 }
 
 /// <summary>
-/// [内测] 写 / 动作路由描述符，传给 <see cref="PluginEndpointRegistry.TryRegisterActions"/>。
+/// 写 / 动作路由描述符，传给 <see cref="PluginEndpointRegistry.TryRegisterActions"/>。
 /// Path 为单段（字母数字/下划线/连字符，≤64）；Handler 在主线程执行，返回 JSON 字符串（或 null 表示无返回体）。
 /// 需要以特定状态码拒绝时抛 <see cref="AdaptedActionException"/>。
 /// </summary>
@@ -532,7 +532,7 @@ public sealed class AdaptedAction
     public Func<AdaptedActionRequest, string?>? Handler { get; set; }
 }
 
-/// <summary>[内测] 传给动作处理器的请求上下文。</summary>
+/// <summary>传给动作处理器的请求上下文。</summary>
 public sealed class AdaptedActionRequest
 {
     public string PluginId { get; set; } = "";
@@ -548,7 +548,7 @@ public sealed class AdaptedActionRequest
     public string Transport { get; set; } = "";
 }
 
-/// <summary>[内测] 动作处理器抛出以返回 4xx（默认 400）与自定义 message。</summary>
+/// <summary>动作处理器抛出以返回 4xx（默认 400）与自定义 message。</summary>
 public sealed class AdaptedActionException : Exception
 {
     public int StatusCode { get; }

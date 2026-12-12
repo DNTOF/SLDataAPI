@@ -15,6 +15,7 @@ using Newtonsoft.Json.Linq;
 using SLDataAPI.Data;
 using SLDataAPI.Auth;
 using SLDataAPI.Services;
+using SLDataAPI.Voice;
 
 namespace SLDataAPI.Control;
 
@@ -212,6 +213,17 @@ public static class WsControlService
     }
 
     /// <summary>
+    /// 向所有已连接且有权读取 /control/logs/status 的会话推送录音目录总大小告警事件（不依赖 subscribe_events，线程安全）。
+    /// </summary>
+    public static void BroadcastRecordingsSizeWarning(JObject data)
+    {
+        Session[] snapshot;
+        lock (RegistryLock) snapshot = Sessions.ToArray();
+        foreach (var s in snapshot)
+            s.PushRecordingsSizeWarning(data);
+    }
+
+    /// <summary>
     /// 向所有已鉴权连接的 /ws/control 会话广播服务器计划重启事件（<c>server.restart_scheduled</c>，不依赖 subscribe_events，线程安全）。
     /// </summary>
     public static void BroadcastServerRestartScheduled(JObject data)
@@ -220,6 +232,18 @@ public static class WsControlService
         lock (RegistryLock) snapshot = Sessions.ToArray();
         foreach (var s in snapshot)
             s.PushSystemEvent(PluginInspector.WsEventRestartScheduled, data);
+    }
+
+    /// <summary>
+    /// 仅向已连接的 <c>root</c> <c>/ws/control</c> 会话推送 IP 自动封禁安全事件（<c>security.ip_banned</c>，不依赖 subscribe_events，线程安全）。
+    /// 非 root 会话（duty / admin）绝不接收。
+    /// </summary>
+    public static void BroadcastIpBanned(JObject data)
+    {
+        Session[] snapshot;
+        lock (RegistryLock) snapshot = Sessions.ToArray();
+        foreach (var s in snapshot)
+            s.PushRootSecurityEvent(IpBanPolicy.WsEventIpBanned, data);
     }
 
     /// <summary>插件停用时由 Plugin.Disable 调用：停清扫器并断开全部会话。</summary>
@@ -345,10 +369,26 @@ public static class WsControlService
             SendEventFrame(LogUsagePolicy.WsEventName, data);
         }
 
+        /// <summary>向有权限读取 /control/logs/status 的会话推送录音目录总大小告警事件（不要求 subscribe_events）。</summary>
+        public void PushRecordingsSizeWarning(JObject data)
+        {
+            if (_closed || !_principal.Allows("/control/logs/status", wantWrite: false))
+                return;
+            SendEventFrame(RecordingUsagePolicy.WsEventName, data);
+        }
+
         /// <summary>向该会话推送系统级事件（如 server.restart_scheduled，不要求 subscribe_events）。</summary>
         public void PushSystemEvent(string eventType, JObject data)
         {
             if (_closed) return;
+            SendEventFrame(eventType, data);
+        }
+
+        /// <summary>仅向 root 会话推送安全告警事件（如 security.ip_banned，不要求 subscribe_events）。</summary>
+        public void PushRootSecurityEvent(string eventType, JObject data)
+        {
+            if (_closed || !IpBanPolicy.CanReceiveIpBannedEvent(_principal.Template))
+                return;
             SendEventFrame(eventType, data);
         }
 
@@ -374,7 +414,7 @@ public static class WsControlService
                 ["server"] = "SLDataAPI",
                 ["version"] = Plugin.Instance?.Version?.ToString() ?? "",
                 ["endpoints"] = "/control/*",
-                ["beta"] = BetaFeatures(),
+                ["features"] = EnabledFeatures(),
                 // TLS（contract v1）：tls = 本连接是否加密；cert_fingerprint = 当前证书 SHA-256（tls_mode: off 时为 null）
                 ["tls"] = _isTls,
                 ["cert_fingerprint"] = TlsCertificateService.Mode == TlsMode.Off || TlsCertificateService.Fingerprint == null
@@ -383,7 +423,7 @@ public static class WsControlService
                 ["lang"] = Localization.Language,
             });
 
-            // 鉴权建连后：若当前处于日志空间告警态且该 Key 有权读取 /control/logs/status，立即推送一次 logs.size_warning
+            // 鉴权建连后：若当前处于日志空间或录音总大小告警态且该 Key 有权读取 /control/logs/status，立即推送一次
             try
             {
                 if (_principal.Allows("/control/logs/status", wantWrite: false))
@@ -391,6 +431,10 @@ public static class WsControlService
                     var latest = LogUsageService.GetLatestOrScan();
                     if (latest != null && latest.Warning)
                         PushLogUsageWarning(latest.ToDataJObject());
+
+                    var recLatest = RecordingUsageService.Latest;
+                    if (recLatest != null && recLatest.Exceeded)
+                        PushRecordingsSizeWarning(recLatest.ToWsEventPayload());
                 }
             }
             catch (Exception ex)
@@ -482,17 +526,17 @@ public static class WsControlService
         }
 
         /// <summary>
-        /// [内测] 已开启的内测能力（hello 里告知客户端，便于平台按需启用 UI）：
+        /// 已开启的扩展能力（hello 里告知客户端，便于平台按需启用 UI）：
         /// adapted_actions → /control/adapted/&lt;id&gt;/&lt;action&gt;；file_chunks → /control/files/{stat,read_chunk,write_chunk}。
         /// 均走 call 信封，鉴权 / ACL / 审计与其他 /control/* 一致。
         /// </summary>
-        private static JArray BetaFeatures()
+        private static JArray EnabledFeatures()
         {
             var arr = new JArray();
             var cfg = Plugin.Instance?.Config;
-            if (cfg?.BetaAdaptedPluginActions == true) arr.Add("adapted_actions");
-            if (cfg?.BetaFileRootWs == true) arr.Add("file_chunks");
-            if (cfg?.BetaRoundReplay == true) arr.Add("round_replay");
+            if (cfg?.AdaptedPluginActions == true) arr.Add("adapted_actions");
+            if (cfg?.FileRootWs == true) arr.Add("file_chunks");
+            if (cfg?.RoundReplay == true) arr.Add("round_replay");
             return arr;
         }
 

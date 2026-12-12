@@ -60,7 +60,9 @@ public static class ControlLogService
         if (string.IsNullOrEmpty(configDir))
             configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SCP Secret Laboratory", "SLDataAPI");
         try { Directory.CreateDirectory(configDir); } catch { /* 目录不可创建时写入会失败并在日志可见 */ }
+        PathPermissionHardener.TryHardenDirectory(configDir);
         _filePath = Path.Combine(configDir, "control_log.json");
+        PathPermissionHardener.TryHardenSensitiveFile(_filePath);
     }
 
     /// <summary>由 Plugin.Disable 调用。</summary>
@@ -135,8 +137,10 @@ public static class ControlLogService
         string json = JsonConvert.SerializeObject(new ControlLogStore { entries = list }, Formatting.Indented);
         string tmp = _filePath + ".tmp";
         File.WriteAllText(tmp, json, Encoding.UTF8);
+        PathPermissionHardener.TryHardenSensitiveFile(tmp);
         if (File.Exists(_filePath))
             File.Delete(_filePath);
         File.Move(tmp, _filePath);
+        PathPermissionHardener.TryHardenSensitiveFile(_filePath);
     }
 }

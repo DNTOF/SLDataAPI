@@ -93,6 +93,7 @@ public static class ReportService
         if (string.IsNullOrEmpty(configDir))
             configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SCP Secret Laboratory", "SLDataAPI");
         try { Directory.CreateDirectory(configDir); } catch { /* 目录不可创建时写入会失败并在日志可见 */ }
+        PathPermissionHardener.TryHardenDirectory(configDir);
         _filePath = Path.Combine(configDir, "reports.json");
         _warnedFullPending = false;
 

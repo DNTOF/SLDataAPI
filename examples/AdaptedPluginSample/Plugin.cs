@@ -58,7 +58,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin
         }
         Logger.Info($"[AdaptedPluginSample] registered as {AdaptedId}");
 
-        // [beta] write/action routes -> POST /control/adapted/dntof.sample_adapted/{echo|bump}
+        // write/action routes -> POST /control/adapted/dntof.sample_adapted/{echo|bump}
         // Older SLDataAPI builds have no TryRegisterActions: the call is isolated so the plugin still loads (read-only).
         try
         {

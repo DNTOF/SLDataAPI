@@ -233,6 +233,21 @@ public class HttpServer
                             query = rawTarget.Substring(qIdx + 1);
                         }
 
+                        // ---- IP 暴力破解封禁拦截（入口处早于鉴权与请求体读取，直接 403 ip_banned，限频记日志）----
+                        if (SLDataAPI.Auth.IpBanService.IsBanned(remoteIp))
+                        {
+                            string displayIp = SLDataAPI.Auth.IpBanPolicy.TryNormalizeIp(remoteIp, out string normIp)
+                                ? normIp
+                                : remoteIp;
+                            LogNoiseService.Warn(displayIp, "ip_banned", $"已拦截被封禁 IP 的请求: {displayIp} ({method} {path})");
+                            SendJson(
+                                stream,
+                                403,
+                                Err(Localization.IpBanned, Localization.CodeIpBanned, new { code = Localization.CodeIpBanned }),
+                                omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
+                            return;
+                        }
+
                         // ---- tls_mode: required：明文 HTTP 与明文 WS 升级一律 426（data.code = tls_required）----
                         if (TlsPolicy.IsPlaintextRejected(tlsMode, isTls))
                         {
@@ -429,6 +444,51 @@ public class HttpServer
                 return;
             }
 
+            // ---- 命中部位统计只读数据接口（与 /get_sl_data 同源鉴权，不阻塞主线程） ----
+            if (path == "/get_hitbox_stats")
+            {
+                if (method != "GET")
+                {
+                    SendJson(stream, 405, Err(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+                    return;
+                }
+
+                if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "命中统计接口"))
+                    return;
+
+                string playerIdRaw;
+                string userIdRaw;
+                string userIdAltRaw;
+                string recentRaw;
+                try
+                {
+                    playerIdRaw = ExtractQueryValue(query, "player_id");
+                    userIdRaw = ExtractQueryValue(query, "userid");
+                    userIdAltRaw = ExtractQueryValue(query, "user_id");
+                    recentRaw = ExtractQueryValue(query, "recent");
+                }
+                catch (UriFormatException)
+                {
+                    SendJson(stream, 400, Err(
+                        Localization.T("URL 查询参数格式非法", "Invalid URL query string encoding"),
+                        Localization.CodeInvalidArgument));
+                    return;
+                }
+
+                if (!HitboxStatsQuery.TryParse(playerIdRaw, userIdRaw, userIdAltRaw, recentRaw, out HitboxStatsQuery parsed, out string? parseErr))
+                {
+                    SendJson(stream, 400, Err(parseErr!, Localization.CodeInvalidArgument));
+                    return;
+                }
+
+                var snapshot = SLDataAPI.Capture.HitboxStatsBridge.BuildSnapshot(
+                    parsed.PlayerId,
+                    parsed.UserId,
+                    parsed.IncludeRecent);
+                SendJson(stream, 200, snapshot.ToString(Newtonsoft.Json.Formatting.None));
+                return;
+            }
+
 
             // ---- Adapted plugin discovery (verify_token, same as get_sl_data) ----
             if (path == "/plugins/adapted")
@@ -622,6 +682,7 @@ public class HttpServer
 
         if (!ControlAuth.TryAuthenticate(remoteIp, reqToken, _config.VerifyToken ?? "", out string err, highPrivilege: false))
         {
+            SLDataAPI.Auth.IpBanService.RecordAuthRejection(remoteIp);
             LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI] {logTag} 鉴权失败 from {remoteIp}: {err} {ControlAuth.DescribeMismatch(reqToken, _config.VerifyToken)}");
             SendJson(stream, 403, Err(err, Localization.ErrorCodeFor(403, err)));
             return false;

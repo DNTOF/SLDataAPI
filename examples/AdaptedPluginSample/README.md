@@ -8,9 +8,9 @@ Registers `dntof.sample_adapted` with SLDataAPI:
 
 Build after SLDataAPI Release build, then copy DLL to LabAPI `plugins/global`.
 
-## Beta: write / action routes
+## Write / action routes
 
-Registered via `PluginEndpointRegistry.TryRegisterActions` (SLDataAPI with beta support; older
+Registered via `PluginEndpointRegistry.TryRegisterActions` (older SLDataAPI
 builds are detected via `MissingMethodException` and the sample stays read-only):
 
 | action | body | result |
@@ -21,7 +21,7 @@ builds are detected via `MissingMethodException` and the sample stays read-only)
 Called through the control plane (HTTP `POST /control/adapted/dntof.sample_adapted/echo`, or WS
 `call` with the same path). Requirements:
 
-1. `beta_adapted_plugin_actions: true` in SLDataAPI `config.yml` (otherwise 404, and `actions` is
+1. `adapted_plugin_actions: true` in SLDataAPI `config.yml` (enabled by default; when set to `false` the routes return 404, and `actions` is
    not listed in `/plugins/adapted`).
 2. The API key needs an explicit grant — `/control/adapted/` is **never** granted by `admin`
    duty or `all_control_true`. Use `endpoints_override`, e.g.

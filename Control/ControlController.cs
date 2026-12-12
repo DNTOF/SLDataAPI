@@ -162,11 +162,11 @@ public static partial class ControlController
                 "/control/danger/plugins/inspect" => DangerPluginsAction(body, "inspect", actor, remoteAddress),
                 "/control/danger/plugins/install" => DangerPluginsAction(body, "install", actor, remoteAddress),
                 "/control/danger/plugins/restart" => DangerPluginsAction(body, "restart", actor, remoteAddress),
-                // [内测] beta_file_root_ws：分块读写 + stat（HTTP / WS call 共用）
-                "/control/files/stat" => FilesBetaAction(body, "stat", actor),
-                "/control/files/read_chunk" => FilesBetaAction(body, "read_chunk", actor),
-                "/control/files/write_chunk" => FilesBetaAction(body, "write_chunk", actor),
-                // [内测] beta_adapted_plugin_actions：适配插件写 / 动作路由
+                // file_root_ws：分块读写 + stat（HTTP / WS call 共用）
+                "/control/files/stat" => FilesChunkAction(body, "stat", actor),
+                "/control/files/read_chunk" => FilesChunkAction(body, "read_chunk", actor),
+                "/control/files/write_chunk" => FilesChunkAction(body, "write_chunk", actor),
+                // adapted_plugin_actions：适配插件写 / 动作路由
                 _ when path.StartsWith(AdaptedActionPrefix, StringComparison.Ordinal) => AdaptedPluginAction(path, body, actor),
                 _ => (404, Json(false, Localization.T("未知控制端点（2.6 已移除旧路径别名，请使用 RA 对齐新路径）", "Unknown control endpoint (legacy path aliases were removed in 2.6; use the RA-aligned paths)"), code: Localization.CodeNotFound)),
             };
@@ -239,8 +239,8 @@ public static partial class ControlController
                 case "/control/audit/list":
                 case "/control/player/data":
                 case "/control/map/status":
-                case "/control/files/stat":       // [内测]
-                case "/control/files/read_chunk": // [内测]
+                case "/control/files/stat":
+                case "/control/files/read_chunk":
                     return true;
                 case "/control/map/facility":
                     return false; // 门/梯/灯
@@ -1347,11 +1347,15 @@ public static partial class ControlController
         try
         {
             LogUsageStatusReport report = LogUsageService.ScanNow(broadcastIfChanged: true);
+            JObject data = report.ToDataJObject();
+            var recStatus = RecordingUsageService.GetLatestOrScan();
+            if (recStatus != null)
+                data["recordings"] = recStatus.ToWsEventPayload();
             string json = JsonConvert.SerializeObject(new ControlResponse
             {
                 success = true,
                 message = "ok",
-                data = report.ToDataJObject(),
+                data = data,
                 code = LogUsagePolicy.CodeLogsSizeWarning,
             });
             return (200, json);
@@ -1395,7 +1399,7 @@ public static partial class ControlController
     }
 
     // ------------------------------------------------------------------
-    // [内测] beta_file_root_ws：/control/files/{stat|read_chunk|write_chunk}
+    // file_root_ws：/control/files/{stat|read_chunk|write_chunk}
     // 与 files/list|read|write 同一套：FileRoot 沙箱（含 symlink/junction 拒绝）、ACL（/control/files/ 前缀）、
     // 审计（write_chunk 记录，块数据在审计里只记长度）。纯 IO，不派发主线程。
     // ------------------------------------------------------------------
@@ -1404,11 +1408,11 @@ public static partial class ControlController
     /// <summary>插件停用时清空未完成的分块上传（内存态）。</summary>
     public static void ClearFileUploads() => FileUploads.Clear();
 
-    private static (int, string) FilesBetaAction(string body, string kind, string? actor)
+    private static (int, string) FilesChunkAction(string body, string kind, string? actor)
     {
-        if (Plugin.Instance?.Config.BetaFileRootWs != true)
-            return (404, Json(false, Localization.T("内测端点未开启（config: beta_file_root_ws: false）",
-                    "Beta endpoint is disabled (config: beta_file_root_ws: false)"), code: Localization.CodeNotFound));
+        if (Plugin.Instance?.Config.FileRootWs != true)
+            return (404, Json(false, Localization.T("功能未开启（config: file_root_ws: false）",
+                    "Feature is disabled (config: file_root_ws: false)"), code: Localization.CodeNotFound));
 
         string root = Plugin.Instance?.Config.FileRoot ?? "";
         if (!FileService.IsEnabled(root))
@@ -1701,7 +1705,7 @@ public static partial class ControlController
             recordings_enabled = master && cfg?.DangerRecordingsEnabled == true,
             plugins_enabled = master && cfg?.DangerPluginsEnabled == true,
             replays_enabled = master && cfg?.DangerReplaysEnabled == true,
-            replay_recording_enabled = cfg?.BetaRoundReplay == true,
+            replay_recording_enabled = cfg?.RoundReplay == true,
             native_tls = isTls,
             root_key_exists = ApiKeyService.RootKeyExists,
             caller_is_root = isRoot,
@@ -1713,7 +1717,7 @@ public static partial class ControlController
                 recording_chunk_bytes = limits.RecordingChunkBytes,
                 plugin_max_bytes = limits.PluginMaxBytes,
                 replay_chunk_bytes = limits.RecordingChunkBytes,
-                replay_max_frame_bytes = ReplayFiles.ClampMaxFrameBytes(cfg?.BetaReplayMaxFrameBytes ?? ReplayFiles.DefaultMaxFrameBytes),
+                replay_max_frame_bytes = ReplayFiles.ClampMaxFrameBytes(cfg?.ReplayMaxFrameBytes ?? ReplayFiles.DefaultMaxFrameBytes),
                 replay_max_frames = ReplayCatalog.MaxFramesPerRequest,
             },
         }));
@@ -1891,7 +1895,7 @@ public static partial class ControlController
     }
 
     // ------------------------------------------------------------------
-    // /control/danger/replays/* —— 危险区回合移动回放只读 API（beta；仅 root + 原生 TLS + danger_replays_enabled）
+    // /control/danger/replays/* —— 危险区回合移动回放只读 API（仅 root + 原生 TLS + danger_replays_enabled）
     // ------------------------------------------------------------------
     private static readonly object ReplayCatalogLock = new object();
     private static ReplayCatalog? _replayCatalog;
@@ -1952,7 +1956,7 @@ public static partial class ControlController
                     }
                 }
 
-                res = catalog.List(limit, cfg?.BetaRoundReplay == true, currentRound);
+                res = catalog.List(limit, cfg?.RoundReplay == true, currentRound);
                 break;
             }
 
@@ -2404,7 +2408,7 @@ public static partial class ControlController
     }
 
     // ------------------------------------------------------------------
-    // [内测] beta_adapted_plugin_actions：POST /control/adapted/<plugin_id>/<action>
+    // adapted_plugin_actions：POST /control/adapted/<plugin_id>/<action>
     // 鉴权 / ACL 已在传输层完成（HttpServer / WsControlService：API Key + EndpointAcl，默认拒绝）；
     // 一律按写操作计（IsWriteOperation 默认 true），经 Handle 统一写入 control_log。
     // 处理器在主线程执行（MainThreadExecutor，超时 3s）。
@@ -2413,9 +2417,9 @@ public static partial class ControlController
 
     private static (int, string) AdaptedPluginAction(string path, string body, string? actor)
     {
-        if (Plugin.Instance?.Config.BetaAdaptedPluginActions != true)
-            return (404, Json(false, Localization.T("内测端点未开启（config: beta_adapted_plugin_actions: false）",
-                "Beta endpoint is disabled (config: beta_adapted_plugin_actions: false)"), code: Localization.CodeNotFound));
+        if (Plugin.Instance?.Config.AdaptedPluginActions != true)
+            return (404, Json(false, Localization.T("功能未开启（config: adapted_plugin_actions: false）",
+                    "Feature is disabled (config: adapted_plugin_actions: false)"), code: Localization.CodeNotFound));
 
         string rest = path.Substring(AdaptedActionPrefix.Length);
         string[] segs = rest.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);

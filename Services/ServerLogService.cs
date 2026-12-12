@@ -142,6 +142,8 @@ public static class ServerLogService
             // 列表已改为相对路径：相对段先解析到候选日志目录内
             if (!IsAbsolutePath(path))
             {
+                if (AuditFileGuard.HasWindowsShortNameSegment(path))
+                    throw new ProtectedAuditFileException(Localization.ProtectedAuditFileForbidden);
                 string? resolved = ResolveRelativeLogPath(path);
                 if (resolved == null)
                 {

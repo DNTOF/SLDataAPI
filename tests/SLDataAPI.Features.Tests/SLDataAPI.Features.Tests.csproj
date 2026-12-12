@@ -30,6 +30,7 @@
     <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
     <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
     <Compile Include="..\..\Services\AuditFileGuard.cs" Link="AuditFileGuard.cs" />
+    <Compile Include="..\..\Services\PathPermissionHardener.cs" Link="PathPermissionHardener.cs" />
     <Compile Include="..\..\Services\DangerLimits.cs" Link="DangerLimits.cs" />
     <Compile Include="..\..\Services\DangerAuditHealth.cs" Link="DangerAuditHealth.cs" />
     <Compile Include="..\..\Services\DangerAuditStore.cs" Link="DangerAuditStore.cs" />
@@ -44,6 +45,7 @@
     <Compile Include="..\..\Services\FactoryResetPlan.cs" Link="FactoryResetPlan.cs" />
     <Compile Include="..\..\Services\LogUsagePolicy.cs" Link="LogUsagePolicy.cs" />
     <Compile Include="..\..\Voice\RecordingFiles.cs" Link="RecordingFiles.cs" />
+    <Compile Include="..\..\Voice\RecordingUsagePolicy.cs" Link="RecordingUsagePolicy.cs" />
     <Compile Include="..\..\Voice\SpeakerTimelineBuilder.cs" Link="SpeakerTimelineBuilder.cs" />
     <Compile Include="..\..\Voice\RecordingMixer.cs" Link="RecordingMixer.cs" />
     <Compile Include="..\..\Voice\RecordingCatalog.cs" Link="RecordingCatalog.cs" />
@@ -58,5 +60,7 @@
     <Compile Include="..\..\Services\ConfigLive.cs" Link="ConfigLive.cs" />
     <Compile Include="..\..\Services\LogNoise.cs" Link="LogNoise.cs" />
     <Compile Include="..\..\Services\StartupBanner.cs" Link="StartupBanner.cs" />
+    <Compile Include="..\..\Services\HitboxStatsPolicy.cs" Link="HitboxStatsPolicy.cs" />
+    <Compile Include="..\..\Services\HitboxStatsService.cs" Link="HitboxStatsService.cs" />
   </ItemGroup>
 </Project>

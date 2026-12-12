@@ -578,6 +578,9 @@ public static class PluginInspector
             overwrite: true,
             limits: effectiveLimits);
 
+        if (Directory.Exists(stagingDir))
+            PathPermissionHardener.TryHardenDirectory(stagingDir);
+
         return PluginOperationResult.FromDangerFileResult(res);
     }
 

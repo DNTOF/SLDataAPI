@@ -35,7 +35,7 @@ public class LocalizationCodeIndependenceTests : IDisposable
     [InlineData(400, "系统目录（Windows）受保护，禁止读取", "The Windows system directory is protected; reading is not allowed")]
     [InlineData(400, "系统目录（Windows）受保护，禁止修改", "The Windows system directory is protected; modification is not allowed")]
     [InlineData(400, "消息过大", "Message too large")]
-    [InlineData(400, "内测端点未开启（config: beta_file_root_ws: false）", "Beta endpoint is disabled (config: beta_file_root_ws: false)")]
+    [InlineData(400, "功能未开启（config: file_root_ws: false）", "Feature is disabled (config: file_root_ws: false)")]
     [InlineData(404, "控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled")]
     [InlineData(400, "数据接口已关闭：verify_token 未设置为强随机值（禁止出厂默认/空/弱口令）。请修改 config.yml 后重启。", "Data API is disabled: verify_token is not a strong random value (factory default, empty, and weak values are rejected). Update config.yml and restart.")]
     [InlineData(400, "当前游戏版本不提供假人 API（DummyUtils 不存在）", "This game version does not provide the dummy API (DummyUtils is missing)")]

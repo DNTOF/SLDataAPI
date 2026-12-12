@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -22,11 +23,13 @@
     <Compile Include="..\..\Auth\ApikeyConsoleGuardLogic.cs" Link="ApikeyConsoleGuardLogic.cs" />
     <Compile Include="..\..\Auth\ApiKeyCreateDelivery.cs" Link="ApiKeyCreateDelivery.cs" />
     <Compile Include="..\..\Auth\ControlAuditView.cs" Link="ControlAuditView.cs" />
+    <Compile Include="..\..\Auth\IpBanPolicy.cs" Link="IpBanPolicy.cs" />
     <Compile Include="..\..\Control\ControlAuth.cs" Link="ControlAuth.cs" />
     <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
     <Compile Include="..\..\Control\WsCallGate.cs" Link="WsCallGate.cs" />
     <Compile Include="..\..\Control\ControlMessageValidation.cs" Link="ControlMessageValidation.cs" />
     <Compile Include="..\..\Services\AuditFileGuard.cs" Link="AuditFileGuard.cs" />
+    <Compile Include="..\..\Services\PathPermissionHardener.cs" Link="PathPermissionHardener.cs" />
     <Compile Include="..\..\Services\FileSandbox.cs" Link="FileSandbox.cs" />
     <Compile Include="..\..\Services\FileUploadSessions.cs" Link="FileUploadSessions.cs" />
     <Compile Include="..\..\Services\TlsPolicy.cs" Link="TlsPolicy.cs" />

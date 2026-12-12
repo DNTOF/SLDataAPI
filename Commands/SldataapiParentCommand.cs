@@ -43,7 +43,7 @@ public sealed class SldataapiParentCommand : ParentCommand
     public override string Command => "sldataapi";
     public override string[] Aliases => new[] { "slda" };
     public override string Description =>
-        "SLDataAPI 管理命令（API Key / TLS 证书）。远程 /control/console 已硬拒绝；若用权限插件收窄 RemoteAdmin，请同时拒绝 sldataapi / slda。";
+        "SLDataAPI 管理命令（API Key / TLS 证书 / IP 封禁 / 重置）。远程 /control/console 已硬拒绝；若用权限插件收窄 RemoteAdmin，请同时拒绝 sldataapi / slda。";
 
     /// <summary>i18n / 机器码提示（控制台命令与 README 保持一致）。</summary>
     internal const string I18nHint =
@@ -57,12 +57,13 @@ public sealed class SldataapiParentCommand : ParentCommand
     {
         RegisterCommand(new ApikeyParentCommand());
         RegisterCommand(new CertParentCommand());
+        RegisterCommand(new IpbanParentCommand());
         RegisterCommand(new FactoryResetCommand());
     }
 
     protected override bool ExecuteParent(ArraySegment<string> arguments, ICommandSender sender, out string response)
     {
-        response = "用法: sldataapi apikey <create|create-root|revoke|list> … | sldataapi cert <show|regen> | sldataapi factory-reset [confirm <code> ERASE]（均仅限本地控制台）\n" +
+        response = "用法: sldataapi apikey <create|create-root|revoke|list> … | sldataapi cert <show|regen> | sldataapi ipban <list|unban <ip>|clear> | sldataapi reset [<code>]（兼容 factory-reset，均仅限本地控制台）\n" +
                    I18nHint + "\n" + DangerZoneHint;
         return false;
     }

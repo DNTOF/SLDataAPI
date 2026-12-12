@@ -20,12 +20,14 @@ public sealed class ProtectedAuditFileException : UnauthorizedAccessException
 }
 
 /// <summary>
-/// 受保护审计与录音文件守卫（纯逻辑，仅依赖 BCL + Localization，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接）。
+/// 受保护审计、凭证、插件自身与录音文件守卫（纯逻辑，仅依赖 BCL + Localization，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接）。
 ///
 /// 保护范围（在所有非 root 文件/日志路径上强制拦截，仅限 root-only 的 <c>/control/danger/files/*</c> 与 <c>/control/danger/audit/*</c> 可读）：
-///   1. 已注册的审计文件路径（<c>control_log.json</c>、自定义/默认 <c>terminal_audit_log</c>、自定义/默认 <c>danger_audit_log</c>）及其 <c>.tmp</c>/<c>.bak</c>/轮转后缀变体；
-///   2. 已注册的受保护目录（如语音录音目录 <c>VoiceRecords</c> 及后续回放目录）本身及其下的任意子路径；
-///   3. 文件名前缀模式：<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>、<c>danger-upload-index*</c>、<c>voice_round_*</c>、<c>replay_round_*</c>（含轮转 / <c>.tmp</c> / <c>.bak</c> 变体；Windows 大小写不敏感）。
+///   1. 已注册的受保护文件路径（三类审计日志、SLDataAPI.dll 自身、TLS 证书/密钥文件、ip-bans.json 等）及其 <c>.tmp</c>/<c>.bak</c>/轮转后缀变体；
+///   2. 已注册的受保护目录（SLDataAPI 配置与数据目录、语音录音目录 <c>VoiceRecords</c>、回放目录 <c>Replays</c>、插件暂存目录等）本身及其下的任意子路径；
+///   3. 文件名前缀模式：<c>control_log*</c>、<c>terminal-audit*</c>、<c>danger-audit*</c>、<c>danger-upload-index*</c>、
+///      <c>voice_round_*</c>、<c>replay_round_*</c>、<c>apikey.config*</c>、<c>apikey_once_*</c>、<c>ip-bans.json*</c>、<c>sld_tls.*</c>
+///      （含轮转 / <c>.tmp</c> / <c>.bak</c> 变体；Windows 大小写不敏感，并拦截 Windows 8.3 短文件名）。
 /// </summary>
 public static class AuditFileGuard
 {
@@ -44,6 +46,10 @@ public static class AuditFileGuard
         "danger-upload-index",
         "voice_round_",
         "replay_round_",
+        "apikey.config",
+        "apikey_once_",
+        "ip-bans.json",
+        "sld_tls.",
     };
 
     /// <summary>注册一个受保护的审计文件路径（插件启用时调用，支持自定义路径）。</summary>
@@ -101,6 +107,78 @@ public static class AuditFileGuard
             RegisteredPaths.Clear();
             RegisteredDirectories.Clear();
         }
+    }
+
+    /// <summary>
+    /// 在单次加锁内原子替换全部已注册受保护文件路径与受保护目录，
+    /// 避免热重载先清空再逐条注册期间出现并发未受保护窗口。
+    /// </summary>
+    public static void ReplaceRegistrations(IEnumerable<string?>? paths, IEnumerable<string?>? directories)
+    {
+        StringComparison cmp = DefaultComparison;
+        var nextPaths = new List<string>();
+        if (paths != null)
+        {
+            foreach (string? raw in paths)
+            {
+                string? norm = TryNormalizePath(raw);
+                if (string.IsNullOrEmpty(norm))
+                    continue;
+                bool exists = false;
+                for (int i = 0; i < nextPaths.Count; i++)
+                {
+                    if (string.Equals(nextPaths[i], norm, cmp)) { exists = true; break; }
+                }
+                if (!exists)
+                    nextPaths.Add(norm!);
+            }
+        }
+
+        var nextDirs = new List<string>();
+        if (directories != null)
+        {
+            foreach (string? rawDir in directories)
+            {
+                string? norm = TryNormalizePath(rawDir);
+                if (string.IsNullOrEmpty(norm))
+                    continue;
+                bool exists = false;
+                for (int i = 0; i < nextDirs.Count; i++)
+                {
+                    if (string.Equals(nextDirs[i], norm, cmp)) { exists = true; break; }
+                }
+                if (!exists)
+                    nextDirs.Add(norm!);
+            }
+        }
+
+        lock (RegistryLock)
+        {
+            RegisteredPaths.Clear();
+            RegisteredPaths.AddRange(nextPaths);
+            RegisteredDirectories.Clear();
+            RegisteredDirectories.AddRange(nextDirs);
+        }
+    }
+
+    /// <summary>
+    /// Windows 语义下检查相对路径的任一段是否包含 8.3 短文件名特征（<c>~数字</c>），
+    /// 防止通过受保护目录的 8.3 短名（如 <c>SLDATA~1/config.yml</c>）绕过目录守卫。
+    /// </summary>
+    public static bool HasWindowsShortNameSegment(string? relativePath, bool? caseInsensitive = null)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return false;
+        if (GetComparison(caseInsensitive) != StringComparison.OrdinalIgnoreCase)
+            return false;
+
+        string[] parts = relativePath!.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (ShortNamePattern.IsMatch(parts[i]))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>返回当前已注册的受保护审计文件路径快照。</summary>

@@ -43,7 +43,7 @@ public class Config
     public string Language { get; set; } = "zh-CN";
 
     /// <summary>
-    /// 只读数据口（/get_sl_data、/plugins/adapted 等）的共享口令。
+    /// 只读数据口（/get_sl_data、/get_hitbox_stats、/plugins/adapted 等）的共享口令。
     /// 出厂默认 <c>your_secret_token</c>、空、或未通过强度校验（长度≥8 且同时含大写/小写/数字/特殊符号）
     /// 时 Enable 会 fail-closed：不对外提供数据口；若控制面也未启用则不绑定 HTTP 端口。
     /// </summary>
@@ -86,6 +86,14 @@ public class Config
     /// 只读数据接口 /get_sl_data 不受影响（始终走 HTTP）。非法值启动时按 http 处理并在日志警告。
     /// </summary>
     public string ControlTransport { get; set; } = "http";
+
+    /// <summary>
+    /// 5 分钟滑动窗口内同一非环回 IP 的鉴权拒绝自动封禁阈值（含普通鉴权失败与 <c>auth_locked</c> 锁定期间的继续请求）。
+    /// 默认 40；0 或负数 = 关闭自动封禁；上限钳制 100000。触发后立即永久封禁并落盘 <c>ip-bans.json</c>
+    /// （环回地址 127.0.0.0/8、::1、::ffff:127.x.x.x、localhost 永不封禁），仅可通过本地控制台
+    /// <c>sldataapi ipban unban/clear</c> 解封。热重载立即生效。
+    /// </summary>
+    public int AuthBanThreshold { get; set; } = 40;
 
     /// <summary>
     /// 是否检查 GitHub Releases 上的新版本（启动 + 周期共用同一通道）。
@@ -157,6 +165,13 @@ public class Config
     /// %AppData%/SCP Secret Laboratory/SLDataAPI/VoiceRecords。
     /// </summary>
     public string VoiceRecordDir { get; set; } = "";
+
+    /// <summary>
+    /// 录音目录（VoiceRecords，递归统计全部文件）总字节数告警阈值，默认 2147483648（2 GiB）；0 或负数 = 关闭告警。
+    /// 达到或超过阈值时仅在状态跃迁时输出一次 WARN 日志并向已鉴权 /ws/control 客户端推送 <c>recordings.size_warning</c> 事件，
+    /// 回落至阈值以下时输出一条 INFO 并推送恢复事件。热重载立即生效。
+    /// </summary>
+    public long VoiceRecordWarnTotalBytes { get; set; } = 2147483648L;
 
     // ================== 语音 zip WebDAV 自动上传（v2.6.0 PEAK，默认关闭；仅 https://） ==================
 
@@ -236,43 +251,43 @@ public class Config
     /// </summary>
     public bool ApikeyCopyToClipboard { get; set; } = false;
 
-    // ================== 内测（beta）开关（v2.6.1 推出，代号 Mores）：默认全部关闭，仅供内测 ==================
+    // ================== 扩展功能开关（默认开启；可在 config.yml 中关闭） ==================
 
     /// <summary>
-    /// [内测] 适配插件写操作：允许第三方插件经 PluginEndpointRegistry.TryRegisterActions 注册写/动作路由，
+    /// 适配插件写操作：允许第三方插件经 PluginEndpointRegistry.TryRegisterActions 注册写/动作路由，
     /// 通过控制面 POST /control/adapted/&lt;plugin_id&gt;/&lt;action&gt;（HTTP 或 WS call，随 control_transport）调用。
     /// 鉴权走 API Key；ACL 默认拒绝（/control/adapted/ 不随 admin/all_control_true 授予，需 endpoints_override 显式放开）；
-    /// 每次调用都写入 control_log 审计。关闭时端点一律 404，discovery 不列出 actions。默认 false。
+    /// 每次调用都写入 control_log 审计。关闭时端点一律 404，discovery 不列出 actions。默认 true。
     /// </summary>
-    public bool BetaAdaptedPluginActions { get; set; } = false;
+    public bool AdaptedPluginActions { get; set; } = true;
 
     /// <summary>
-    /// [内测] FileRoot 的 WS 适配：开启 /control/files/stat、/control/files/read_chunk、/control/files/write_chunk
+    /// FileRoot 的 WS 适配：开启 /control/files/stat、/control/files/read_chunk、/control/files/write_chunk
     /// （分块 + sha256 校验，突破 WS 单消息 256KB / HTTP 请求体 64KB 对 files/read|write 的限制）。
     /// 与 files/list|read|write 共用同一套鉴权、ACL（/control/files/ 默认拒绝）、路径沙箱与审计。
-    /// 仍需配置 file_root。关闭时上述新端点一律 404。默认 false。
+    /// 仍需配置 file_root。关闭时上述新端点一律 404。默认 true。
     /// </summary>
-    public bool BetaFileRootWs { get; set; } = false;
+    public bool FileRootWs { get; set; } = true;
 
     /// <summary>
-    /// [内测] 回合移动回放录制（独立于语音录音，默认关闭）。
+    /// 回合移动回放录制（独立于语音录音）。
     /// 开启后每局按 200 ms 采样玩家坐标/朝向/房间（5000 ms 关键帧 + 增量帧），回合结束在后台打包为
     /// <c>replay_round_&lt;局号&gt;_&lt;开始时间&gt;.sldreplay.zip</c> 存放于与 <c>VoiceRecords</c> 同级的 <c>Replays</c> 目录。
     /// 读取回放需额外开启 <c>danger_zone_enabled</c> + <c>danger_replays_enabled</c>（仅 root Key + 原生 TLS）。
     /// </summary>
-    public bool BetaRoundReplay { get; set; } = false;
+    public bool RoundReplay { get; set; } = true;
 
     /// <summary>
-    /// [内测] 回合移动回放最多保留局数，默认 5（≤0 取默认值，钳制范围 1..50）。
+    /// 回合移动回放最多保留局数，默认 5（≤0 取默认值，钳制范围 1..50）。
     /// 新一局定稿后按局基础名分组删除最旧的已定稿回放。
     /// </summary>
-    public int BetaReplayMaxRounds { get; set; } = 5;
+    public int ReplayMaxRounds { get; set; } = 5;
 
     /// <summary>
-    /// [内测] 单局回放未压缩 <c>frames.jsonl</c> 最大字节数，默认 33554432（32 MiB；≤0 取默认值，钳制范围 1 MiB..512 MiB）。
+    /// 单局回放未压缩 <c>frames.jsonl</c> 最大字节数，默认 33554432（32 MiB；≤0 取默认值，钳制范围 1 MiB..512 MiB）。
     /// 达到上限后停止继续写入帧，在 <c>map.json</c> 标记 <c>truncated: true</c> 并记录一次警告日志。
     /// </summary>
-    public long BetaReplayMaxFrameBytes { get; set; } = 33554432L;
+    public long ReplayMaxFrameBytes { get; set; } = 33554432L;
 
     // ================== 危险区（默认关闭；仅限 root API Key + SLDataAPI 原生 TLS） ==================
 
@@ -410,4 +425,14 @@ public class Config
 
     /// <summary>单分类日志文件数告警阈值（严格超过触发 <c>too_many_files</c> / <c>logs_too_many_files</c>），默认 1000。</summary>
     public int LogWarnFileCount { get; set; } = 1000;
+
+    // ================== 命中部位统计（GET /get_hitbox_stats 与 /get_sl_data.hitbox_summary） ==================
+
+    /// <summary>
+    /// 是否启用枪械命中部位统计（默认 true）。
+    /// 开启后采集每局人类受击的原生粗分区（head / body / limb）及细分区提示（head / chest / stomach / left_upper_arm / left_forearm / right_upper_arm / right_forearm / left_thigh / left_calf / right_thigh / right_calf），
+    /// 并经只读数据口 <c>GET /get_hitbox_stats</c> 与 <c>/get_sl_data.hitbox_summary</c> 输出；
+    /// 关闭时 Harmony 前置与受击监听均为空操作，接口返回 <c>enabled: false</c> 与空汇总。支持热重载立即生效。
+    /// </summary>
+    public bool HitboxStatsEnabled { get; set; } = true;
 }

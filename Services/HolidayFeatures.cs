@@ -26,7 +26,7 @@ public static class HolidayFeatures
     {
         try
         {
-            string v = GameCore.Version.VersionString ?? "";
+            string v = ReadGameVersionDirect();
             if (!string.IsNullOrEmpty(v))
                 return v;
         }
@@ -38,11 +38,18 @@ public static class HolidayFeatures
     /// <summary>当前生效的节日：None / Christmas / Halloween / AprilFools。直接读取失败时经跨程序集反射兜底。</summary>
     public static string ActiveHoliday()
     {
-        try { return GameCore.Version.ActiveHoliday.ToString(); }
+        try { return ReadActiveHolidayDirect(); }
         catch { /* 跨版本拆包回退反射 */ }
 
         return GameVersionInfo.ReadActiveHoliday();
     }
+
+    // 独立方法 + 禁止内联：防止 GameCore.Version 程序集迁移导致调用方 JIT 阶段就抛异常、无法进入 catch 回退
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ReadGameVersionDirect() => GameCore.Version.VersionString ?? "";
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ReadActiveHolidayDirect() => GameCore.Version.ActiveHoliday.ToString();
 
     /// <summary>
     /// 玩家当前生效的效果。14.2.8+ 直接用 PlayerEffectsController.EnabledEffects；

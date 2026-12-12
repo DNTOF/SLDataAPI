@@ -295,7 +295,9 @@ public static partial class ControlController
                     var list = Generator.List.Where(g => g != null).Select(g => new
                     {
                         room = g.Room?.Name.ToString() ?? "",
+#if SCPSL15
                         type = g.Base?.GetType().Name ?? "",
+#endif
                         engaged = g.Engaged,
                         activating = g.Activating,
                         remaining_time = (int)g.RemainingTime,
@@ -322,14 +324,31 @@ public static partial class ControlController
         return err != null ? (400, Json(false, err.Message)) : (status, json);
     }
 
+    // 进程级缓存跨版本设施反射成员，避免每次 /control/map/status 重复拼接键与查表
+    private static readonly Lazy<System.Reflection.MemberInfo?> DecontaminationTimeMember =
+        new Lazy<System.Reflection.MemberInfo?>(() =>
+            ReflectionLookup.FindFirstMember(typeof(Decontamination), "ElapsedTime", "ServerTime"));
+
+    private static readonly Lazy<(System.Reflection.MemberInfo? Knob, System.Reflection.MemberInfo? IsUpgrading)> Scp914Members =
+        new Lazy<(System.Reflection.MemberInfo?, System.Reflection.MemberInfo?)>(() =>
+        {
+            Type? scp914Type = ReflectionLookup.FindFirstType(
+                "LabApi.Features.Wrappers.Scp914Room",
+                "LabApi.Features.Wrappers.Scp914");
+            if (scp914Type == null)
+                return (null, null);
+            return (
+                ReflectionLookup.FindMember(scp914Type, "KnobSetting"),
+                ReflectionLookup.FindMember(scp914Type, "IsUpgrading"));
+        });
+
     /// <summary>
     /// 跨版本读取 LCZ 净化计时：15.0（LabAPI 1.2）改名为 <c>ElapsedTime (float)</c>，
     /// 14.x（LabAPI 1.1）为 <c>ServerTime (double)</c>；对外 JSON 保持 <c>server_time</c> 字段兼容。
     /// </summary>
     private static double ReadDecontaminationTime()
     {
-        var member = ReflectionLookup.FindFirstMember(typeof(Decontamination), "ElapsedTime", "ServerTime");
-        if (ReflectionLookup.TryGetValue(member, null, out object? raw) &&
+        if (ReflectionLookup.TryGetValue(DecontaminationTimeMember.Value, null, out object? raw) &&
             ScpSl15Compat.TryConvertFiniteDouble(raw, out double value))
             return value;
         return 0.0;
@@ -341,14 +360,10 @@ public static partial class ControlController
     /// </summary>
     private static object? ReadScp914Status()
     {
-        Type? scp914Type = ReflectionLookup.FindFirstType(
-            "LabApi.Features.Wrappers.Scp914Room",
-            "LabApi.Features.Wrappers.Scp914");
-        if (scp914Type == null)
+        var (knobMember, upgradingMember) = Scp914Members.Value;
+        if (knobMember == null || upgradingMember == null)
             return null;
 
-        var knobMember = ReflectionLookup.FindMember(scp914Type, "KnobSetting");
-        var upgradingMember = ReflectionLookup.FindMember(scp914Type, "IsUpgrading");
         if (!ReflectionLookup.TryGetValue(knobMember, null, out object? knobRaw) ||
             !ReflectionLookup.TryGetValue(upgradingMember, null, out object? upgradingRaw))
             return null;

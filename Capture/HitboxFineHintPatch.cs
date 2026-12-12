@@ -194,6 +194,10 @@ public static class HitboxFineHintPatch
             Config? cfg = Plugin.Instance?.Config;
             if (cfg == null || !cfg.HitboxStatsEnabled)
                 return true;
+#if SCPSL15
+            if (cfg.HitboxFineUseHitregEvent)
+                return true;
+#endif
 
             if (__instance == null || __1 is not FirearmDamageHandler)
                 return true;

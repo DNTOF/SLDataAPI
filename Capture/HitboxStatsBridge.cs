@@ -24,7 +24,8 @@ public static class HitboxStatsBridge
     private static bool _registered;
 #if SCPSL15
     private static readonly HitboxFineEventQueue HitregHintQueue = new HitboxFineEventQueue();
-    private static bool _hitregEventRegistered;
+    // volatile：BuildSnapshot 在 HTTP 线程读取，ConfigureFineCapture/Disable 在主线程修改
+    private static volatile bool _hitregEventRegistered;
 #endif
 
     private static bool IsEnabled => Plugin.Instance?.Config?.HitboxStatsEnabled ?? false;
@@ -52,7 +53,8 @@ public static class HitboxStatsBridge
     {
         if (_registered)
         {
-            LabApi.Events.Handlers.PlayerEvents.Hurt -= OnPlayerHurt;
+            try { LabApi.Events.Handlers.PlayerEvents.Hurt -= OnPlayerHurt; }
+            catch { /* 退订异常兜底忽略 */ }
             _registered = false;
         }
 
@@ -101,11 +103,15 @@ public static class HitboxStatsBridge
 #if SCPSL15
         if (useLabApiHitregEvent)
         {
+            // 切换至原生事件路径时同步卸载 Harmony 补丁，避免热重载后双路径并行开销
+            if (HitboxFineHintPatch.IsPatched)
+                HitboxFineHintPatch.Shutdown();
+
             if (!_hitregEventRegistered)
             {
                 LabApi.Events.Handlers.PlayerEvents.HitregApplyingDamage += OnHitregApplyingDamage;
                 _hitregEventRegistered = true;
-                Log.Info("[SLDataAPI] 枪械命中细分区已切换至 LabAPI 1.2 原生事件路径（PlayerEvents.HitregApplyingDamage）。");
+                Log.Info("枪械命中细分区已切换至 LabAPI 1.2 原生事件路径（PlayerEvents.HitregApplyingDamage）。");
             }
             return;
         }
@@ -133,7 +139,8 @@ public static class HitboxStatsBridge
     {
         if (_hitregEventRegistered)
         {
-            LabApi.Events.Handlers.PlayerEvents.HitregApplyingDamage -= OnHitregApplyingDamage;
+            try { LabApi.Events.Handlers.PlayerEvents.HitregApplyingDamage -= OnHitregApplyingDamage; }
+            catch { /* LabAPI 1.2 LabEvent.Remove 异常兜底忽略 */ }
             _hitregEventRegistered = false;
         }
         HitregHintQueue.Clear();

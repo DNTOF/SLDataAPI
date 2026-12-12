@@ -253,21 +253,14 @@ public static class Sl15CompatRecovery
         Has15RuntimeAssemblyName(referencedAssemblyNames);
 
     /// <summary>
-    /// 纯逻辑：基于注入的宿主程序集短名称集合、可选的版本读取回调以及当前插件引用程序集清单，
-    /// 判定是否处于「不兼容的 SCP:SL 15.0 运行时」。
-    /// 若当前插件构建已静态引用 Northwood.SCPSL / DigitalDust（即 15.0 原生构建），直接返回 false；
-    /// 否则宿主命中 Northwood.SCPSL / DigitalDust 时直接短路返回 true，不调用反射回调；
-    /// 命中 Northwood.Versioning 时仅当其可读版本以 "15" 开头才返回 true。
+    /// 纯逻辑：基于注入的宿主程序集短名称集合与可选的版本读取回调，判定宿主服务器是否运行在 SCP:SL 15.0 运行时上
+    /// （与当前插件自身的构建目标无关，供 UpdateChecker 决策资产偏好及 2×2 兼容矩阵判定使用）。
     /// </summary>
-    public static bool EvaluateIsIncompatible15Runtime(
+    public static bool EvaluateIs15Runtime(
         IEnumerable<string?>? assemblyNames,
         Func<string?>? readVersioningVersion = null,
-        Func<string?>? readFallbackVersion = null,
-        IEnumerable<string?>? pluginReferencedAssemblies = null)
+        Func<string?>? readFallbackVersion = null)
     {
-        if (IsBuildTargeting15(pluginReferencedAssemblies))
-            return false;
-
         bool hasVersioning = false;
         if (assemblyNames != null)
         {
@@ -312,6 +305,25 @@ public static class Sl15CompatRecovery
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 纯逻辑：基于注入的宿主程序集短名称集合、可选的版本读取回调以及当前插件引用程序集清单，
+    /// 判定是否处于「不兼容的 SCP:SL 15.0 运行时」。
+    /// 若当前插件构建已静态引用 Northwood.SCPSL / DigitalDust（即 15.0 原生构建），直接返回 false；
+    /// 否则宿主命中 Northwood.SCPSL / DigitalDust 时直接短路返回 true，不调用反射回调；
+    /// 命中 Northwood.Versioning 时仅当其可读版本以 "15" 开头才返回 true。
+    /// </summary>
+    public static bool EvaluateIsIncompatible15Runtime(
+        IEnumerable<string?>? assemblyNames,
+        Func<string?>? readVersioningVersion = null,
+        Func<string?>? readFallbackVersion = null,
+        IEnumerable<string?>? pluginReferencedAssemblies = null)
+    {
+        if (IsBuildTargeting15(pluginReferencedAssemblies))
+            return false;
+
+        return EvaluateIs15Runtime(assemblyNames, readVersioningVersion, readFallbackVersion);
     }
 
     private static bool DetectIs15RuntimeCore()
@@ -647,7 +659,7 @@ public static class Sl15CompatRecovery
             ref _triggered,
             current,
             logWarn,
-            () => LaunchBackgroundUpdateTask(current, explicitSelfPath: null, selfPathProvider, logWarn, logInfo));
+            () => LaunchBackgroundUpdateTask(current, explicitSelfPath: null, selfPathProvider, logWarn, logInfo, is15: true));
     }
 
     /// <summary>
@@ -665,10 +677,14 @@ public static class Sl15CompatRecovery
         if (Interlocked.CompareExchange(ref _triggered, 1, 0) != 0)
             return false;
 
+        bool hostIs15 = Is15Runtime();
         SafeLog(logWarn,
-            $"检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
-            "当前版本不兼容 SCP:SL 15.0；正在后台强制检查并下载兼容版本（完成后需重启服务器生效）。");
-        LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo);
+            hostIs15
+                ? $"检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+                  "当前版本不兼容 SCP:SL 15.0；正在后台强制检查并下载兼容版本（完成后需重启服务器生效）。"
+                : $"检测到 SCP:SL 运行时程序集兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+                  "正在后台检查 GitHub 兼容版本（完成后需重启服务器生效）。");
+        LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo, is15: hostIs15);
         return true;
     }
 
@@ -848,7 +864,7 @@ public static class Sl15CompatRecovery
         if (Interlocked.CompareExchange(ref _triggered, 1, 0) != 0)
             return;
 
-        LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo);
+        LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo, is15: Is15Runtime());
     }
 
     private static void LaunchBackgroundUpdateTask(
@@ -856,7 +872,8 @@ public static class Sl15CompatRecovery
         string? explicitSelfPath,
         Func<string?>? selfPathProvider,
         Action<string>? logWarn,
-        Action<string>? logInfo)
+        Action<string>? logInfo,
+        bool is15)
     {
         _ = Task.Run(() => ForceCompatibilityUpdateCoreAsync(
             current,
@@ -865,7 +882,7 @@ public static class Sl15CompatRecovery
             allowAssemblyFallback: true,
             logWarn,
             logInfo,
-            is15: true,
+            is15: is15,
             httpClient: null,
             expectedAsmName: null,
             useCustomPublicKeyToken: false,
@@ -886,6 +903,7 @@ public static class Sl15CompatRecovery
         if (Interlocked.CompareExchange(ref _triggered, 1, 0) != 0)
             return Task.FromResult(CompatUpdateOutcome.SkippedAlreadyTriggered);
 
+        bool hostIs15 = Is15Runtime();
         return Task.Run(() => ForceCompatibilityUpdateCoreAsync(
             current,
             selfPath,
@@ -893,7 +911,7 @@ public static class Sl15CompatRecovery
             allowAssemblyFallback: true,
             logWarn,
             logInfo,
-            is15: true,
+            is15: hostIs15,
             httpClient: null,
             expectedAsmName: null,
             useCustomPublicKeyToken: false,

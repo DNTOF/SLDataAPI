@@ -73,10 +73,20 @@ public class LandlineCallProbeTests
     [Fact]
     public void TryIsOnLandline_InNonGameEnvironmentReturnsNullSafely()
     {
-        // 纯 net8.0 单测环境无游戏程序集，探测不抛异常并安全返回 null
+        // 纯 net8.0 单测环境无游戏程序集，首次探测后缓存不可用状态，后续热路径调用零重复反射解析
+        ReflectionLookup.ResetForTests();
+        LandlineCallProbe.ResetCacheForTests();
+
         Assert.False(LandlineCallProbe.IsAvailable);
-        Assert.Null(LandlineCallProbe.TryIsOnLandline(new FakeHub("X")));
+        int resolvesAfterFirstProbe = ReflectionLookup.ResolveCount;
+        Assert.True(resolvesAfterFirstProbe >= 1);
+
+        var hub = new FakeHub("X");
+        for (int i = 0; i < 200; i++)
+            Assert.Null(LandlineCallProbe.TryIsOnLandline(hub));
+
         Assert.Null(LandlineCallProbe.TryIsOnLandline(null));
         Assert.Null(LandlineCallProbe.TryGetActiveUserCount());
+        Assert.Equal(resolvesAfterFirstProbe, ReflectionLookup.ResolveCount);
     }
 }

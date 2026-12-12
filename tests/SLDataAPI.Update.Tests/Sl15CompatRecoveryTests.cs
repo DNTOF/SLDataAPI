@@ -363,6 +363,91 @@ public class Sl15CompatRecoveryTests
         Assert.False(Sl15CompatRecovery.IsCurrentBuildTargeting15());
     }
 
+    [Theory]
+    // (宿主是否 15.0, 构建是否 15.0, 预期 IsIncompatible15Runtime, 通用缺成员异常是否触发恢复, 常规更新首选资产, 恢复通道选资产)
+    [InlineData(false, false, false, false, "SLDataAPI.dll", "SLDataAPI.dll")]
+    [InlineData(true, false, true, true, "SLDataAPI-15.dll", "SLDataAPI-15.dll")]
+    [InlineData(true, true, false, false, "SLDataAPI-15.dll", "SLDataAPI-15.dll")]
+    [InlineData(false, true, false, false, "SLDataAPI.dll", "SLDataAPI.dll")]
+    public void FourQuadrantMatrix_HostByBuild_CompatRecoveryAndUpdaterDecision(
+        bool hostIs15,
+        bool buildIs15,
+        bool expectedIncompatible15,
+        bool expectedGenericRecovery,
+        string expectedUpdaterAsset,
+        string expectedRecoveryAsset)
+    {
+        string[] hostAssemblies = hostIs15
+            ? new[] { "mscorlib", "Northwood.SCPSL", "Northwood.Versioning", "DigitalDust", "LabApi" }
+            : new[] { "mscorlib", "Assembly-CSharp", "Assembly-CSharp-firstpass", "LabApi", "Mirror" };
+        string[] buildReferences = buildIs15
+            ? new[] { "mscorlib", "Northwood.SCPSL", "Northwood.Versioning", "DigitalDust", "LabApi" }
+            : new[] { "mscorlib", "Assembly-CSharp", "Assembly-CSharp-firstpass", "LabApi", "Mirror" };
+
+        // 1) 宿主识别与构建识别相互独立
+        bool detectedHost15 = Sl15CompatRecovery.EvaluateIs15Runtime(hostAssemblies);
+        bool detectedBuild15 = Sl15CompatRecovery.IsBuildTargeting15(buildReferences);
+        bool incompatible15 = Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            hostAssemblies,
+            pluginReferencedAssemblies: buildReferences);
+
+        Assert.Equal(hostIs15, detectedHost15);
+        Assert.Equal(buildIs15, detectedBuild15);
+        Assert.Equal(expectedIncompatible15, incompatible15);
+
+        // 2) 异常恢复触发门控（通用加载失败 / 业务异常 / 提及 Assembly-CSharp）
+        var genericMissing = new MissingMethodException("SomeType", "SomeMethod");
+        var legacyMention = new TypeLoadException("Could not load type from Assembly-CSharp");
+        var nonCompat = new InvalidOperationException("Assembly-CSharp logic error");
+
+        Assert.Equal(expectedGenericRecovery,
+            Sl15CompatRecovery.ShouldTriggerRecovery(genericMissing, detectedHost15, detectedBuild15));
+        Assert.Equal(!buildIs15,
+            Sl15CompatRecovery.ShouldTriggerRecovery(legacyMention, detectedHost15, detectedBuild15));
+        Assert.False(Sl15CompatRecovery.ShouldTriggerRecovery(nonCompat, detectedHost15, detectedBuild15));
+
+        // 3) 常规 UpdateChecker 在双资产正式版下始终按宿主运行时（detectedHost15）挑选资产
+        var dualRelease = MakeRelease(
+            "v2.6.5",
+            prerelease: false,
+            draft: false,
+            assets: new[]
+            {
+                ("SLDataAPI.dll", "https://example.test/v2.6.5/SLDataAPI.dll"),
+                ("SLDataAPI-15.dll", "https://example.test/v2.6.5/SLDataAPI-15.dll"),
+            });
+
+        string? updaterUrl = UpdateCheckLogic.TrySelectReleaseAssetUrl(
+            dualRelease,
+            "SLDataAPI.dll",
+            preferSl15Asset: detectedHost15,
+            out string pickedUpdaterAsset);
+        Assert.NotNull(updaterUrl);
+        Assert.Equal(expectedUpdaterAsset, pickedUpdaterAsset);
+
+        // 4) 兼容恢复候选选择同样严格跟随宿主运行时（14.x 宿主绝不选 SLDataAPI-15.dll）
+        var recoveryPick = Sl15CompatRecovery.SelectRecoveryCandidate(
+            dualRelease,
+            null,
+            new Version(2, 6, 4),
+            is15: detectedHost15);
+        Assert.NotNull(recoveryPick);
+        Assert.Equal(expectedRecoveryAsset, recoveryPick!.AssetName);
+        Assert.Equal(hostIs15, recoveryPick.IsSl15Asset);
+
+        // 5) 2.6.5-preview 预发布构建看到同号正式版 v2.6.5 触发升级，看到预发布 v2.6.5-preview 跳过
+        bool is265Pre = UpdateCheckLogic.IsPreReleaseInformationalVersion("2.6.5-preview");
+        Assert.True(is265Pre);
+        Assert.Equal(UpdateCheckOutcome.UpdateAvailable,
+            UpdateCheckLogic.EvaluateLatestRelease(
+                dualRelease.ToString(),
+                new Version(2, 6, 5),
+                out Version? remoteVer,
+                out _,
+                currentIsPreRelease: is265Pre));
+        Assert.Equal(new Version(2, 6, 5), remoteVer);
+    }
+
     // ──────────────────── 15.0 vs 14.x 发布与资产选择 ────────────────────
 
     [Fact]

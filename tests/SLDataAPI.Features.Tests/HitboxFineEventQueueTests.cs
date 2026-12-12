@@ -132,4 +132,34 @@ public class HitboxFineEventQueueTests
         Assert.Contains("hitbox_fine_use_hitreg_event", diff.Applied);
         Assert.Empty(diff.RestartRequired);
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task ConcurrentEnqueueDequeue_IsThreadSafeAndBounded()
+    {
+        long now = 1000;
+        var queue = new HitboxFineEventQueue(ttlMs: 500, maxPerPair: 16, maxTotalEntries: 128, clockMs: () => now);
+
+        var writers = new System.Threading.Tasks.Task[4];
+        var readers = new System.Threading.Tasks.Task[4];
+        for (int t = 0; t < 4; t++)
+        {
+            uint attacker = (uint)(t + 1);
+            writers[t] = System.Threading.Tasks.Task.Run(() =>
+            {
+                for (int i = 0; i < 300; i++)
+                    queue.Enqueue(attacker, (uint)(i % 8 + 100), new HitboxFineHint("Chest", i));
+            });
+            readers[t] = System.Threading.Tasks.Task.Run(() =>
+            {
+                for (int i = 0; i < 300; i++)
+                    queue.TryDequeue(attacker, (uint)(i % 8 + 100), out _);
+            });
+        }
+
+        await System.Threading.Tasks.Task.WhenAll(writers);
+        await System.Threading.Tasks.Task.WhenAll(readers);
+        Assert.InRange(queue.Count, 0, 128);
+        queue.Clear();
+        Assert.Equal(0, queue.Count);
+    }
 }

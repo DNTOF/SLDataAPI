@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### 2.6.5p（2.6.5-preview）— SCP:SL 15.0 适配与探测
+
+本预发布版本（`2.6.5p` / `2.6.5-preview`，程序集版本 `2.6.5.0`）面向 SCP:SL 15.0 public-beta（拆包程序集与 LabAPI 1.2）做兼容适配与探测，同时保持对 SCP:SL 14.x / LabAPI 1.1.7 的完全向后兼容：
+
+- **15.0 拆包程序集条件编译与引用（`SLDataAPI.csproj`、`Plugin.cs`）**：按 `$(SCPSL_DIR)` 文件存在性条件引入 `Northwood.SCPSL`、`Northwood.Versioning`、`DigitalDust`、`Northwood.Centrals` 与 `Northwood.UnityTools`（`Private=false`），并在检测到 `Northwood.SCPSL.dll` 时自动定义 `SCPSL15` 编译常量；`Plugin.RequiredApiVersion` 按编译目标自动切换（15.0 构建为 `1.2.0`，14.x 构建保持 `1.1.7`），旧版 14.x 编译环境无需任何额外配置。
+- **跨拆包反射查找与迁移别名（`Services/ReflectionLookup.cs`、`Capture/CommandOutputCapture.cs`）**：`FindType` 自动识别并剥离旧版程序集限定名（`Assembly-CSharp` / `Assembly-CSharp-firstpass`），按 15.0 拆包与 14.x 程序集优先级跨程序集解析，内置 14.x ↔ 15.0 迁移类型双向别名（`ItemType` / `ItemCategory` / `Scp914`↔`Scp914Room` / `ParticleDisruptorItem`↔`ParticleDisruptorFirearm` / `PocketDimension`↔`PocketDimensionRoom`），新增 `FindFirstType` 与 `FindFirstMember`；`CommandOutputCapture` 的 `CommandSender` 查找同步接入跨程序集回退。
+- **独立游戏版本与节日探测（`Services/GameVersionInfo.cs`、`Services/HolidayFeatures.cs`）**：新增无 Unity/LabAPI 依赖的纯逻辑版本解析与反射探测模块，兼容 14.x（`Assembly-CSharp`）与 15.0（`Northwood.Versioning`）下的 `GameCore.Version` / `BuildData`（含 `public-beta` 预发布后缀、新增 `DemoBuild` 属性及 `ActiveHoliday`），并为 `HolidayFeatures.GameVersion()` / `ActiveHoliday()` 补充安全降级路径。
+- **15.0 兼容恢复壳自识别防误触（`Services/Sl15CompatRecovery.cs`）**：区分宿主运行环境探测（`Is15Runtime()`，仍供 `UpdateChecker` 识别 15.0 资产）与构建不匹配判定（`IsIncompatible15Runtime()` / `IsCurrentBuildTargeting15()`）；通过程序集引用列表识别当前 DLL 是否已原生面向 15.0（引用 `Northwood.SCPSL` 或 `DigitalDust`），避免 15.0 原生构建在 15.0 服务器上误报兼容告警或误触发自覆盖恢复。
+- **LabAPI 1.2 设施接口双版本兼容（`Control/ControlController.Features.cs`、`Services/ScpSl15Compat.cs`）**：移除对已改名包装类 `LabApi.Features.Wrappers.Scp914` 与已删除属性 `Decontamination.ServerTime` 的编译期硬绑定，改为经 `ReflectionLookup` 双版本读取 `Scp914Room` / `Scp914` 与 `ElapsedTime (float)` / `ServerTime (double)`（保持外部 JSON `server_time` 与 `scp914` 字段兼容）；`/control/map/status` 的发电机列表非破坏性追加 `type` 字段以区分 15.0 地表 `EmergencyGenerator` 与 `Scp079Generator`。
+- **15.0 新增角色、房间、电梯与地图网格适配（`Services/ScpSl15Compat.cs`、`Services/Localization.cs`、`Services/HitboxStatsPolicy.cs`、`Capture/HitboxStatsBridge.cs`、`Capture/HitboxFineHintPatch.cs`、`Control/ControlController.cs`、`Map/MapLayoutService.cs`）**：
+  - 本地化新增 15.0 角色 `Scp953`（`SCP-953`）与 `DrivableChaosCar`（`混沌装甲车` / `Chaos Insurgency Car`）；
+  - 枪械命中部位统计显式排除 `DrivableChaosCar`（归属 `Team.OtherAlive`，游戏侧 `IsHuman` 为 `true`）及全部 `Scp*` 角色，防止载具受击污染人体解剖统计；
+  - `/control/map` 灯光控制双向兼容 14.x `Outside` 与 15.0 `SzExterior`；电梯控制改为动态枚举别名解析并新增 15.0 电梯别名（`LczC` / `LiftC`、`Scp914` / `914`、`SzMiniwave` / `Miniwave`）；
+  - 修复 `MapLayoutService.ExportRooms()` 读取 `Vector3Int` 网格坐标的反射缺陷，兼容 15.0 可空 `MainCoords (Vector3Int?)` 与 `NotAlignedWithGrid`，并输出 `has_grid` 字段供回放房间查找表准确过滤无网格房间。
+- **单元测试补充**：新增 `GameVersionInfoTests` 与 `ScpSl15CompatTests`，扩展 `ReflectionLookupTests` 与 `Sl15CompatRecoveryTests`。
+
 ## 2.6.4 Profundis
 
 SLDataAPI **2.6.4 Profundis**（相对 2.6.3 Saluton），发布日期 **2026-12-12**。以 GitHub **正式版（Latest）**发布，程序集版本 **2.6.4** / **2.6.4.0**，强名称签名（公钥令牌 `3ec73bb20070fa9c`）。本版本按 **14.2.x / LabApi 1.1.7** 编译；此前安装 2.6.4-preview Profundis 预发布构建的服务器，更新检查会提示升级到本正式版。

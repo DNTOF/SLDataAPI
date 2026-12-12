@@ -31,10 +31,14 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private volatile bool _enabledOnce;
 
     public override string Name => "SLDataAPI";
-    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.4，代号 Profundis）";
+    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.5-preview）";
     public override string Author => "DNT_OF";
-    public override Version Version => new Version(2, 6, 4);
+    public override Version Version => new Version(2, 6, 5);
+#if SCPSL15
+    public override Version RequiredApiVersion => new Version(1, 2, 0);
+#else
     public override Version RequiredApiVersion => new Version(1, 1, 7);
+#endif
 
     /// <summary>
     /// 【临时】SCP:SL 15.0 兼容壳首选入口：LabAPI 1.2 在调用 Enable() 之前就会扫描插件程序集类型
@@ -328,7 +332,11 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             var term = TerminalService.CurrentSettings;
             var facts = new BannerFacts
             {
-                VersionText = "2.6.4 Profundis (LabAPI)",
+#if SCPSL15
+                VersionText = "2.6.5-preview (LabAPI 1.2 / SCPSL 15.0)",
+#else
+                VersionText = "2.6.5-preview (LabAPI)",
+#endif
                 DeveloperMode = Config.DeveloperMode,
                 Language = Localization.Language,
                 ControlEnabled = Config.ControlEnabled,

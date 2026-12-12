@@ -617,7 +617,7 @@ public static partial class ControlController
             throw new HolidayGateException(gate);
     }
 
-    private static T? SafeValue<T>(Func<T> f) where T : class
+    private static T? SafeValue<T>(Func<T?> f) where T : class
     {
         try { return f(); }
         catch { return null; }

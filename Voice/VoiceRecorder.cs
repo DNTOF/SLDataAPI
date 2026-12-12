@@ -830,7 +830,7 @@ public static class VoiceRecorder
 
     private static void AppendTimelineHeader()
     {
-        _timeline!.AppendLine("# SLDataAPI 语音时间轴（v2.6.4 · Profundis）");
+        _timeline!.AppendLine("# SLDataAPI 语音时间轴（v2.6.5-preview）");
         _timeline.AppendLine($"# 局号: {_roundNumber}  回合开始: {_roundStart:yyyy-MM-dd HH:mm:ss.fff}  采样率: {SampleRate}Hz");
         _timeline.AppendLine("# 列: 回合内秒\t绝对时间\t事件\t昵称\tsteamid\t角色\t频道\tnetid\t音轨文件\t详情");
         _timeline.AppendLine("# 对齐: 文件采样号 = 该说话人音轨 WAV 文件内采样偏移（字节偏移 = 44 + 文件采样号 × 2，连续拼接，静默不占文件空间）");

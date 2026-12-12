@@ -2705,20 +2705,20 @@ public static partial class ControlController
                             throw new InvalidOperationException(Localization.T("缺少 elevator_type 字段", "Missing elevator_type field"));
 
                         string typeKey = req.elevator_type.Trim();
-                        // 1) 当前 ElevatorGroup 枚举名直接匹配（如 Nuke01/LczA01/GateA01——单轿厢粒度）
+                        // 1) 当前 ElevatorGroup 枚举名直接匹配（如 Nuke01/LczA01/GateA01/LczC01/Scp914——单轿厢粒度）
                         bool asGroup = Enum.TryParse<ElevatorGroup>(typeKey, true, out var group);
-                        // 2) 旧名别名（Nuke/GateA/GateB/Scp049/LczA/LczB/ServerRoom——双轿厢组整组操作）
-                        bool asAlias = ElevatorAliases.TryGetValue(typeKey, out var aliasGroups);
+                        // 2) 跨版本别名（Nuke/GateA/GateB/Scp049/LczA/LczB/LczC/Scp914/ServerRoom/SzMiniwave——整组操作）
+                        bool asAlias = TryResolveElevatorAlias(typeKey, out var aliasGroups);
 
                         if (!asGroup && !asAlias)
                             throw new InvalidOperationException(Localization.F(
-                                "未知电梯类型: {0}（支持当前 ElevatorGroup 名如 Nuke01/LczA01/GateA01，或旧名 Nuke/GateA/GateB/Scp049/LczA/LczB/ServerRoom）",
-                                "Unknown elevator type: {0} (use a current ElevatorGroup name such as Nuke01/LczA01/GateA01, or a legacy name such as Nuke/GateA/GateB/Scp049/LczA/LczB/ServerRoom)",
+                                "未知电梯类型: {0}（支持当前 ElevatorGroup 名如 Nuke01/LczA01/GateA01，或别名 Nuke/GateA/GateB/Scp049/LczA/LczB/LczC/Scp914/ServerRoom）",
+                                "Unknown elevator type: {0} (use a current ElevatorGroup name such as Nuke01/LczA01/GateA01, or an alias such as Nuke/GateA/GateB/Scp049/LczA/LczB/LczC/Scp914/ServerRoom)",
                                 req.elevator_type));
 
                         targets = Elevator.List
                             .Where(e => (asGroup && e.Group == group) ||
-                                        (asAlias && aliasGroups!.Contains(e.Group)))
+                                        (asAlias && aliasGroups.Contains(e.Group)))
                             .ToList();
                         if (targets.Count == 0)
                             throw new InvalidOperationException(Localization.F("未找到电梯: {0}", "Elevator not found: {0}", req.elevator_type));
@@ -2807,7 +2807,7 @@ public static partial class ControlController
                     }
                     else
                     {
-                        if (!Enum.TryParse<MapGeneration.RoomName>(req.room_type, true, out var roomName))
+                        if (!TryParseRoomName(req.room_type, out var roomName))
                             throw new InvalidOperationException(Localization.F("无效房间类型: {0}", "Invalid room type: {0}", req.room_type));
                         // ★ N-05：同名房间可能有多处（Room.Get 返回集合），统一全部处理（此前只处理第一间）
                         rooms = Room.Get(roomName).ToList();
@@ -2862,22 +2862,35 @@ public static partial class ControlController
     }
 
     /// <summary>
-    /// 电梯类型别名：旧/平台命名 → 当前 ElevatorGroup 集合（Exiled.API 权威映射 + 更老命名的兜底）。
-    /// ElA/ElB 属旧地图入口区电梯，现行地图已无对应组，不映射（返回明确错误）。
+    /// 电梯类型别名解析：经 <see cref="ScpSl15Compat.ResolveElevatorGroupNames"/> 映射并动态解析为
+    /// 当前运行版本实际存在的 <see cref="ElevatorGroup"/> 枚举值（14.x 与 15.0 共用，无编译期硬编码新增枚举成员）。
     /// </summary>
-    private static readonly Dictionary<string, ElevatorGroup[]> ElevatorAliases =
-        new(StringComparer.OrdinalIgnoreCase)
+    private static bool TryResolveElevatorAlias(string typeKey, out HashSet<ElevatorGroup> resolved)
+    {
+        resolved = new HashSet<ElevatorGroup>();
+        var candidateNames = ScpSl15Compat.ResolveElevatorGroupNames(typeKey);
+        for (int i = 0; i < candidateNames.Count; i++)
         {
-            ["nuke"] = new[] { ElevatorGroup.Nuke01, ElevatorGroup.Nuke02 },
-            ["scp049"] = new[] { ElevatorGroup.Scp049 },
-            ["gatea"] = new[] { ElevatorGroup.GateA01, ElevatorGroup.GateA02 },
-            ["gateb"] = new[] { ElevatorGroup.GateB },
-            ["lifta"] = new[] { ElevatorGroup.LczA01, ElevatorGroup.LczA02 },
-            ["liftb"] = new[] { ElevatorGroup.LczB01, ElevatorGroup.LczB02 },
-            ["lcza"] = new[] { ElevatorGroup.LczA01, ElevatorGroup.LczA02 },
-            ["lczb"] = new[] { ElevatorGroup.LczB01, ElevatorGroup.LczB02 },
-            ["serverroom"] = new[] { ElevatorGroup.ServerRoom },
-        };
+            if (Enum.TryParse<ElevatorGroup>(candidateNames[i], true, out var parsed))
+                resolved.Add(parsed);
+        }
+        return resolved.Count > 0;
+    }
+
+    /// <summary>
+    /// 房间枚举名解析：自动双向兼容 14.x <c>Outside</c> 与 15.0 <c>SzExterior</c>。
+    /// </summary>
+    private static bool TryParseRoomName(string? input, out MapGeneration.RoomName roomName)
+    {
+        roomName = default;
+        var candidates = ScpSl15Compat.ResolveRoomNameCandidates(input);
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (Enum.TryParse<MapGeneration.RoomName>(candidates[i], true, out roomName))
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// 解析门标识：优先 LabAPI 的 DoorName 枚举（旧 EXILED DoorType 名称大多一致），

@@ -98,10 +98,12 @@ public static class HitboxStatsBridge
             if (ev.DamageHandler is not FirearmDamageHandler firearmHandler)
                 return;
 
-            // 仅统计人类受击者（排除 SCP、观察者与非人类角色）
+            // 仅统计人类受击者（排除 SCP、观察者、15.0 载具角色 DrivableChaosCar 等非人类角色）
             if (!victim.IsHuman)
                 return;
             if (victim.ReferenceHub != null && !victim.ReferenceHub.IsHuman())
+                return;
+            if (HitboxStatsPolicy.IsExcludedVictimRole(victim.Role.ToString()))
                 return;
 
             double damage = firearmHandler.TotalDamageDealt;

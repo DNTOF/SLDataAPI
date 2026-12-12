@@ -1,0 +1,192 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+using System;
+using System.Collections.Generic;
+
+namespace SLDataAPI.Services;
+
+/// <summary>
+/// SCP:SL 14.x ↔ 15.0 实体命名、地图网格与运行时数值转换兼容辅助（纯逻辑，无 Unity / LabAPI 依赖，可供单测直接链接）。
+///
+/// 覆盖已确认的 15.0 变更点：
+///   - <c>MapGeneration.RoomName</c>：<c>Outside (35)</c> 改名为 <c>SzExterior (35)</c>；
+///   - <c>Interactables.Interobjects.ElevatorGroup</c>：新增 <c>Scp914</c> / <c>LczC01..02</c> / <c>SzMiniwaveSpawn01..05</c>；
+///   - <c>PlayerRoles.RoleTypeId</c>：新增 <c>Scp953 (30)</c> 与 <c>DrivableChaosCar (31)</c>（后者属 <c>Team.OtherAlive</c> 会被 <c>IsHuman</c> 误判为人类）；
+///   - <c>MapGeneration.RoomIdentifier</c>：<c>MainCoords</c> 改为可空并新增 <c>NotAlignedWithGrid</c>；
+///   - <c>LabApi.Features.Wrappers.Decontamination</c>：<c>ServerTime (double)</c> 替换为 <c>ElapsedTime (float)</c>。
+/// </summary>
+public static class ScpSl15Compat
+{
+    private static readonly Dictionary<string, string[]> ElevatorGroupAliases =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["nuke"] = new[] { "Nuke01", "Nuke02" },
+            ["scp049"] = new[] { "Scp049" },
+            ["gatea"] = new[] { "GateA01", "GateA02" },
+            ["gateb"] = new[] { "GateB" },
+            ["lifta"] = new[] { "LczA01", "LczA02" },
+            ["liftb"] = new[] { "LczB01", "LczB02" },
+            ["liftc"] = new[] { "LczC01", "LczC02" },
+            ["lcza"] = new[] { "LczA01", "LczA02" },
+            ["lczb"] = new[] { "LczB01", "LczB02" },
+            ["lczc"] = new[] { "LczC01", "LczC02" },
+            ["scp914"] = new[] { "Scp914" },
+            ["914"] = new[] { "Scp914" },
+            ["serverroom"] = new[] { "ServerRoom" },
+            ["szminiwave"] = new[]
+            {
+                "SzMiniwaveSpawn01",
+                "SzMiniwaveSpawn02",
+                "SzMiniwaveSpawn03",
+                "SzMiniwaveSpawn04",
+                "SzMiniwaveSpawn05",
+            },
+            ["miniwave"] = new[]
+            {
+                "SzMiniwaveSpawn01",
+                "SzMiniwaveSpawn02",
+                "SzMiniwaveSpawn03",
+                "SzMiniwaveSpawn04",
+                "SzMiniwaveSpawn05",
+            },
+        };
+
+    /// <summary>
+    /// 展开房间枚举名候选列表（原名优先），自动双向兼容 14.x <c>Outside</c> 与 15.0 <c>SzExterior</c>。
+    /// </summary>
+    public static IReadOnlyList<string> ResolveRoomNameCandidates(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return Array.Empty<string>();
+
+        string trimmed = input!.Trim();
+        if (string.Equals(trimmed, "Outside", StringComparison.OrdinalIgnoreCase))
+            return new[] { trimmed, "SzExterior" };
+        if (string.Equals(trimmed, "SzExterior", StringComparison.OrdinalIgnoreCase))
+            return new[] { trimmed, "Outside" };
+
+        return new[] { trimmed };
+    }
+
+    /// <summary>
+    /// 将电梯简写 / 跨版本别名解析为候选 <c>ElevatorGroup</c> 枚举成员名列表（无编译期枚举绑定，14.x 与 15.0 共用）。
+    /// 未命中别名表时返回空列表。
+    /// </summary>
+    public static IReadOnlyList<string> ResolveElevatorGroupNames(string? alias)
+    {
+        if (string.IsNullOrWhiteSpace(alias))
+            return Array.Empty<string>();
+
+        string key = alias!.Trim();
+        if (ElevatorGroupAliases.TryGetValue(key, out string[]? groups))
+            return groups;
+
+        return Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// 判断角色名是否为非人类载具角色（如 15.0 新增的 <c>DrivableChaosCar</c>）。
+    /// 该角色归属 <c>Team.OtherAlive</c>，游戏侧 <c>IsHuman</c> 会返回 <c>true</c>，需显式排除在人体解剖统计之外。
+    /// </summary>
+    public static bool IsNonHumanVehicleRole(string? roleCode)
+    {
+        if (string.IsNullOrWhiteSpace(roleCode))
+            return false;
+
+        return string.Equals(roleCode!.Trim(), "DrivableChaosCar", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 判断角色名是否为 SCP 角色（如 <c>Scp173</c> / 15.0 新增 <c>Scp953</c>）。
+    /// </summary>
+    public static bool IsNonHumanScpRole(string? roleCode)
+    {
+        if (string.IsNullOrWhiteSpace(roleCode))
+            return false;
+
+        string trimmed = roleCode!.Trim();
+        return trimmed.Length > 3 &&
+               trimmed.StartsWith("Scp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 综合 14.x 与 15.0 语义判定房间是否拥有有效网格坐标（供 <c>MapLayoutService.ExportRooms</c> 写入 <c>has_grid</c>）：
+    ///   - 15.0 标记 <c>NotAlignedWithGrid == true</c> 或可空 <c>MainCoords == null</c> → <c>false</c>；
+    ///   - 14.x 地表区域 <c>Surface</c> 且坐标为默认 <c>(0, 0)</c> → <c>false</c>；
+    ///   - 其余情况 → <c>true</c>。
+    /// </summary>
+    public static bool ComputeRoomHasGrid(
+        string? zoneName,
+        bool hasMainCoords,
+        int gx,
+        int gz,
+        bool notAlignedWithGrid)
+    {
+        if (notAlignedWithGrid || !hasMainCoords)
+            return false;
+
+        if (string.Equals(zoneName?.Trim(), "Surface", StringComparison.OrdinalIgnoreCase) &&
+            gx == 0 && gz == 0)
+            return false;
+
+        return true;
+    }
+
+    /// <summary>
+    /// 将反射读取到的数值（如 14.x <c>double</c> 或 15.0 <c>float</c>）安全转换为有限 <c>double</c>。
+    /// </summary>
+    public static bool TryConvertFiniteDouble(object? value, out double result)
+    {
+        result = 0.0;
+        if (value == null)
+            return false;
+
+        double parsed;
+        switch (value)
+        {
+            case double d:
+                parsed = d;
+                break;
+            case float f:
+                parsed = f;
+                break;
+            case decimal m:
+                parsed = (double)m;
+                break;
+            case int i:
+                parsed = i;
+                break;
+            case long l:
+                parsed = l;
+                break;
+            case short s:
+                parsed = s;
+                break;
+            case byte b:
+                parsed = b;
+                break;
+            case uint ui:
+                parsed = ui;
+                break;
+            case ulong ul:
+                parsed = ul;
+                break;
+            case ushort us:
+                parsed = us;
+                break;
+            case sbyte sb:
+                parsed = sb;
+                break;
+            default:
+                return false;
+        }
+
+        if (double.IsNaN(parsed) || double.IsInfinity(parsed))
+            return false;
+
+        result = parsed;
+        return true;
+    }
+}

@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using SLDataAPI.Services;
 using UnityEngine;
 
 namespace SLDataAPI.Map;
@@ -44,6 +45,8 @@ public static class MapLayoutService
         RoomIdType.GetProperty("MainCoords", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly FieldInfo? MainCoordsBackingField =
         RoomIdType.GetField("<MainCoords>k__BackingField", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly PropertyInfo? NotAlignedWithGridProp =
+        RoomIdType.GetProperty("NotAlignedWithGrid", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
 
     /// <summary>回合开始/等待玩家事件调用（主线程）：采集本回合布局。
     /// 失败时自动重试（每 5 秒，最多 12 次）——新装服务器/自定义地图下
@@ -210,28 +213,52 @@ public static class MapLayoutService
             if (string.IsNullOrEmpty(name) || name == "Unnamed")
                 name = id.gameObject.name;
 
-            // 网格坐标（Vector3Int，internal 反射读：属性优先，backing field 兜底）
+            // 网格坐标（14.x 为 Vector3Int，15.0 改为可空 Vector3Int? 并新增 NotAlignedWithGrid）：
+            // 属性优先，仅在属性缺失时回退 backing field；直接匹配 Vector3Int 避免旧 GetField("x") 读取失败。
             int gx = 0, gz = 0;
+            bool hasMainCoords = false;
+            bool notAligned = false;
             try
             {
-                object? mc = MainCoordsProp?.GetValue(id);
-                if (mc == null && MainCoordsBackingField != null)
-                    mc = MainCoordsBackingField.GetValue(id);
-                if (mc != null)
+                if (NotAlignedWithGridProp?.GetValue(id) is bool na)
+                    notAligned = na;
+
+                object? mc = MainCoordsProp != null
+                    ? MainCoordsProp.GetValue(id)
+                    : MainCoordsBackingField?.GetValue(id);
+
+                if (mc is Vector3Int vi)
                 {
-                    gx = (int)(mc.GetType().GetField("x")?.GetValue(mc) ?? 0);
-                    gz = (int)(mc.GetType().GetField("z")?.GetValue(mc) ?? 0);
+                    gx = vi.x;
+                    gz = vi.z;
+                    hasMainCoords = true;
+                }
+                else if (mc != null)
+                {
+                    Type mcType = mc.GetType();
+                    object? xVal = mcType.GetProperty("x")?.GetValue(mc) ?? mcType.GetField("x")?.GetValue(mc);
+                    object? zVal = mcType.GetProperty("z")?.GetValue(mc) ?? mcType.GetField("z")?.GetValue(mc);
+                    if (xVal != null && zVal != null)
+                    {
+                        gx = Convert.ToInt32(xVal);
+                        gz = Convert.ToInt32(zVal);
+                        hasMainCoords = true;
+                    }
                 }
             }
             catch { }
 
+            string zone = ZoneField?.GetValue(id)?.ToString() ?? "";
+            bool hasGrid = ScpSl15Compat.ComputeRoomHasGrid(zone, hasMainCoords, gx, gz, notAligned);
+
             rooms.Add(new
             {
                 name,
-                zone = ZoneField?.GetValue(id)?.ToString() ?? "",
+                zone,
                 shape = ShapeField?.GetValue(id)?.ToString() ?? "",
                 gx,
                 gz,
+                has_grid = hasGrid,
                 rot_y = Math.Round(id.transform.eulerAngles.y, 0),
                 x = Math.Round(id.transform.position.x, 1),
                 z = Math.Round(id.transform.position.z, 1),

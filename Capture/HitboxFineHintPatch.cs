@@ -164,6 +164,8 @@ public static class HitboxFineHintPatch
             ReferenceHub? victimHub = model.OwnerHub;
             if (victimHub == null || !victimHub.IsHuman())
                 return true;
+            if (HitboxStatsPolicy.IsExcludedVictimRole(victimHub.GetRoleId().ToString()))
+                return true;
 
             string hitboxName = __instance.name ?? "";
             int hitboxIndex = -1;

@@ -276,7 +276,7 @@ public class MapControlRequest
     /// </summary>
     public string scope { get; set; } = "";
 
-    /// <summary>elevators 用：电梯类型（旧名 Nuke/Scp049/GateA/GateB/LiftA/LiftB/LczA/LczB/ServerRoom，或当前 ElevatorGroup 名如 Nuke01/LczA01）。scope=all 时忽略。</summary>
+    /// <summary>elevators 用：电梯类型（别名 Nuke/Scp049/GateA/GateB/LiftA/LiftB/LczA/LczB/LczC/Scp914/ServerRoom/SzMiniwave，或当前 ElevatorGroup 名如 Nuke01/LczA01/LczC01）。scope=all 时忽略。</summary>
     public string elevator_type { get; set; } = "";
 
     /// <summary>elevators 用：up（升一层）| down（降一层）| send（直达 level 目标楼层）。</summary>

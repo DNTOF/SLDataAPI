@@ -19,7 +19,6 @@ using Round = LabApi.Features.Wrappers.Round;
 using Warhead = LabApi.Features.Wrappers.Warhead;
 using Generator = LabApi.Features.Wrappers.Generator;
 using Decontamination = LabApi.Features.Wrappers.Decontamination;
-using Scp914Wrapper = LabApi.Features.Wrappers.Scp914;
 
 namespace SLDataAPI.Control;
 
@@ -289,13 +288,14 @@ public static partial class ControlController
                 {
                     status = Decontamination.Status.ToString(),
                     is_decontaminating = Decontamination.IsDecontaminating,
-                    server_time = Math.Round(Decontamination.ServerTime, 1),
+                    server_time = Math.Round(ReadDecontaminationTime(), 1),
                 }),
                 ["generators"] = SafeValue<object>(() =>
                 {
                     var list = Generator.List.Where(g => g != null).Select(g => new
                     {
                         room = g.Room?.Name.ToString() ?? "",
+                        type = g.Base?.GetType().Name ?? "",
                         engaged = g.Engaged,
                         activating = g.Activating,
                         remaining_time = (int)g.RemainingTime,
@@ -314,16 +314,50 @@ public static partial class ControlController
                     detonated = Warhead.IsDetonated,
                     time_until_detonation = Warhead.IsDetonationInProgress ? Math.Round(Warhead.DetonationTime, 1) : (double?)null,
                 }),
-                ["scp914"] = SafeValue<object>(() => new
-                {
-                    knob = Scp914Wrapper.KnobSetting.ToString(),
-                    is_upgrading = Scp914Wrapper.IsUpgrading,
-                }),
+                ["scp914"] = SafeValue<object>(ReadScp914Status),
                 ["holiday"] = SafeValue(HolidayRuntime.Snapshot),
             };
             return (200, Json(true, "ok", data));
         }, out var err);
         return err != null ? (400, Json(false, err.Message)) : (status, json);
+    }
+
+    /// <summary>
+    /// 跨版本读取 LCZ 净化计时：15.0（LabAPI 1.2）改名为 <c>ElapsedTime (float)</c>，
+    /// 14.x（LabAPI 1.1）为 <c>ServerTime (double)</c>；对外 JSON 保持 <c>server_time</c> 字段兼容。
+    /// </summary>
+    private static double ReadDecontaminationTime()
+    {
+        var member = ReflectionLookup.FindFirstMember(typeof(Decontamination), "ElapsedTime", "ServerTime");
+        if (ReflectionLookup.TryGetValue(member, null, out object? raw) &&
+            ScpSl15Compat.TryConvertFiniteDouble(raw, out double value))
+            return value;
+        return 0.0;
+    }
+
+    /// <summary>
+    /// 跨版本读取 SCP-914 状态：15.0（LabAPI 1.2）包装类改名为 <c>Scp914Room</c>，
+    /// 14.x（LabAPI 1.1）为 <c>Scp914</c>；均经静态 <c>KnobSetting</c> 与 <c>IsUpgrading</c> 读取。
+    /// </summary>
+    private static object? ReadScp914Status()
+    {
+        Type? scp914Type = ReflectionLookup.FindFirstType(
+            "LabApi.Features.Wrappers.Scp914Room",
+            "LabApi.Features.Wrappers.Scp914");
+        if (scp914Type == null)
+            return null;
+
+        var knobMember = ReflectionLookup.FindMember(scp914Type, "KnobSetting");
+        var upgradingMember = ReflectionLookup.FindMember(scp914Type, "IsUpgrading");
+        if (!ReflectionLookup.TryGetValue(knobMember, null, out object? knobRaw) ||
+            !ReflectionLookup.TryGetValue(upgradingMember, null, out object? upgradingRaw))
+            return null;
+
+        return new
+        {
+            knob = knobRaw?.ToString() ?? "",
+            is_upgrading = upgradingRaw is bool b && b,
+        };
     }
 
 

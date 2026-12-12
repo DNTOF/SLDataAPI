@@ -57,12 +57,16 @@ public static class TerminalAuditLogger
             {
                 string? dir = Path.GetDirectoryName(_activeFilePath);
                 if (!string.IsNullOrEmpty(dir))
+                {
                     Directory.CreateDirectory(dir);
+                    PathPermissionHardener.TryHardenDirectory(dir);
+                }
             }
             catch
             {
                 // 目录不可创建时在实际写入处安全捕获
             }
+            PathPermissionHardener.TryHardenSensitiveFile(_activeFilePath);
         }
     }
 
@@ -116,14 +120,19 @@ public static class TerminalAuditLogger
             {
                 string fullPath = Path.GetFullPath(filePath!);
                 string? dir = Path.GetDirectoryName(fullPath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    if (!Directory.Exists(dir))
+                        Directory.CreateDirectory(dir);
+                    PathPermissionHardener.TryHardenDirectory(dir);
+                }
 
                 using (var fs = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.Read))
                 {
                     fs.Write(bytes, 0, bytes.Length);
                     fs.Flush();
                 }
+                PathPermissionHardener.TryHardenSensitiveFile(fullPath);
                 return true;
             }
             catch (Exception ex)

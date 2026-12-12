@@ -69,6 +69,7 @@ public static class ApiKeyService
                 "SCP Secret Laboratory", "SLDataAPI");
 
         try { Directory.CreateDirectory(configDir); } catch { /* 写入失败会在日志可见 */ }
+        PathPermissionHardener.TryHardenDirectory(configDir);
 
         lock (Gate)
         {
@@ -78,13 +79,22 @@ public static class ApiKeyService
                 WriteDefaultUnlocked();
                 Log.Info($"[SLDataAPI] 已创建默认 apikey.config：{_path}");
             }
+            else
+            {
+                PathPermissionHardener.TryHardenSensitiveFile(_path);
+            }
             ReloadUnlocked();
         }
     }
 
     public static void Reload()
     {
-        lock (Gate) ReloadUnlocked();
+        PathPermissionHardener.TryHardenDirectory(ConfigDirectory);
+        lock (Gate)
+        {
+            PathPermissionHardener.TryHardenSensitiveFile(_path);
+            ReloadUnlocked();
+        }
     }
 
     /// <summary>
@@ -409,6 +419,7 @@ public static class ApiKeyService
         sb.AppendLine();
         sb.AppendLine("keys: []");
         File.WriteAllText(_path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        PathPermissionHardener.TryHardenSensitiveFile(_path);
     }
 
     private static void ReloadUnlocked()
@@ -594,8 +605,10 @@ public static class ApiKeyService
                       serializer.Serialize(root);
         string tmp = _path + ".tmp";
         File.WriteAllText(tmp, yaml, new UTF8Encoding(false));
+        PathPermissionHardener.TryHardenSensitiveFile(tmp);
         if (File.Exists(_path)) File.Delete(_path);
         File.Move(tmp, _path);
+        PathPermissionHardener.TryHardenSensitiveFile(_path);
     }
 
     private static Dictionary<object, object> BuildTemplatesForSave()

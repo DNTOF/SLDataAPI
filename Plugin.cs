@@ -158,6 +158,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 控制台日志降噪（聚合摘要 / 告警限频）；必须先于任何 HTTP / WS 服务启动
         LogNoiseService.Init();
 
+        // 操作系统级目录与敏感文件权限收紧告警回调（不附加重复 [SLDataAPI] 前缀）
+        PathPermissionHardener.WarnLogger = msg => Log.Warn(msg);
+
         LabApi.Events.Handlers.ServerEvents.WaitingForPlayers += OnWaitingForPlayers;
         LabApi.Events.Handlers.ServerEvents.RoundStarted    += OnRoundStarted;
         LabApi.Events.Handlers.ServerEvents.RoundEnded      += OnRoundEnded;
@@ -254,6 +257,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         // 原子注册全部受保护路径与目录至 AuditFileGuard（审计日志、插件 DLL、TLS 证书/私钥、ip-bans.json、配置/数据目录、录音/回放/暂存目录）
         RegisterAuditFileGuardPaths(Config);
+
+        // 尽最大努力收紧 SLDataAPI 专用目录与敏感文件的操作系统级权限（Windows NTFS ACL / Unix 0700 & 0600）
+        HardenOwnedFileSystemPaths();
 
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
         if (dataPlaneOk || Config.ControlEnabled)
@@ -450,6 +456,66 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         AuditFileGuard.ReplaceRegistrations(protectedPaths, protectedDirs);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void HardenOwnedFileSystemPaths()
+    {
+        string? defaultDataDir = null;
+        try
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (!string.IsNullOrWhiteSpace(appData))
+                defaultDataDir = Path.Combine(appData, "SCP Secret Laboratory", "SLDataAPI");
+        }
+        catch { /* ignore */ }
+
+        string controlLogPath = ControlLogService.FilePath;
+        string terminalAuditPath = TerminalService.CurrentSettings.AuditLogPath;
+        string dangerAuditPath = DangerAuditService.FilePath;
+        string dangerUploadIndexPath = DangerUploadIndex.ResolveIndexPath(_configDir);
+        string tlsPfxPath = TlsCertificateService.PfxPath;
+        string tlsPwdPath = TlsCertificateService.PasswordPath;
+
+        var candidateDirs = new[]
+        {
+            ApiKeyService.ConfigDirectory,
+            _configDir,
+            defaultDataDir,
+            TryGetDirectoryNameSafe(controlLogPath),
+            TryGetDirectoryNameSafe(terminalAuditPath),
+            TryGetDirectoryNameSafe(dangerAuditPath),
+            TryGetDirectoryNameSafe(tlsPfxPath),
+            TryGetDirectoryNameSafe(tlsPwdPath),
+            VoiceRecorder.EffectiveDir,
+            ReplayRecorder.EffectiveDir,
+            PluginInspector.ResolveStagingDir(_configDir),
+        };
+
+        var candidateFiles = new[]
+        {
+            ApiKeyService.ConfigPath,
+            IpBanService.FilePath,
+            tlsPfxPath,
+            tlsPwdPath,
+            controlLogPath,
+            terminalAuditPath,
+            dangerAuditPath,
+            dangerUploadIndexPath,
+        };
+
+        PathPermissionHardener.HardenAll(
+            candidateDirs,
+            candidateFiles,
+            scanDedicatedDirectoriesForSensitiveFiles: true);
+    }
+
+    private static string? TryGetDirectoryNameSafe(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try { return Path.GetDirectoryName(path!.Trim()); }
+        catch { return null; }
+    }
+
     private static string? TryReadOptionalConfigPath(Config? cfg, string propertyName)
     {
         if (cfg == null)
@@ -477,6 +543,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (!diff.HasChanges)
         {
             RegisterAuditFileGuardPaths(after);
+            HardenOwnedFileSystemPaths();
             Log.Info(Localization.T("配置已重新加载，无变化。", "Config reloaded; no changes."));
             return;
         }
@@ -495,6 +562,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         {
             DangerUploadCleanupService.Init(after, _configDir);
         }
+
+        HardenOwnedFileSystemPaths();
 
         if (diff.Applied.Count > 0)
         {
@@ -574,6 +643,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         _enabledOnce = false;
         LogNoiseService.Stop();
+        PathPermissionHardener.WarnLogger = null;
 
         Instance = null;
     }

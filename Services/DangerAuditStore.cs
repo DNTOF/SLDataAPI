@@ -249,6 +249,11 @@ public sealed class DangerAuditStore
     {
         lock (_lock)
         {
+            if (!string.IsNullOrEmpty(_filePath))
+            {
+                PathPermissionHardener.HardenDedicatedParentDirectoryOf(_filePath);
+                PathPermissionHardener.TryHardenSensitiveFile(_filePath);
+            }
             _lineCount = CountExistingLinesUnlocked();
             _initialized = true;
             return _lineCount;
@@ -287,14 +292,19 @@ public sealed class DangerAuditStore
                 }
 
                 string? dir = Path.GetDirectoryName(_filePath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    if (!Directory.Exists(dir))
+                        Directory.CreateDirectory(dir);
+                    PathPermissionHardener.TryHardenDirectory(dir);
+                }
 
                 using (var fs = new FileStream(_filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
                 {
                     fs.Write(bytes, 0, bytes.Length);
                     fs.Flush();
                 }
+                PathPermissionHardener.TryHardenSensitiveFile(_filePath);
 
                 _lineCount++;
 
@@ -331,14 +341,19 @@ public sealed class DangerAuditStore
             try
             {
                 string? dir = Path.GetDirectoryName(_filePath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    if (!Directory.Exists(dir))
+                        Directory.CreateDirectory(dir);
+                    PathPermissionHardener.TryHardenDirectory(dir);
+                }
 
                 using (var fs = new FileStream(_filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
                 {
                     fs.Write(Array.Empty<byte>(), 0, 0);
                     fs.Flush();
                 }
+                PathPermissionHardener.TryHardenSensitiveFile(_filePath);
 
                 return true;
             }
@@ -417,11 +432,13 @@ public sealed class DangerAuditStore
                 sw.Flush();
                 tmpFs.Flush();
             }
+            PathPermissionHardener.TryHardenSensitiveFile(tmpPath);
 
             if (File.Exists(_filePath))
                 File.Replace(tmpPath, _filePath, destinationBackupFileName: null);
             else
                 File.Move(tmpPath, _filePath);
+            PathPermissionHardener.TryHardenSensitiveFile(_filePath);
 
             _lineCount = kept;
         }

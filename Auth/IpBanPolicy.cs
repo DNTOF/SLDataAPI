@@ -12,6 +12,7 @@ using System.Net.Sockets;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using SLDataAPI.Services;
 
 namespace SLDataAPI.Auth;
 
@@ -413,6 +414,9 @@ public sealed class IpBanPolicy
         if (string.IsNullOrWhiteSpace(_filePath) || !File.Exists(_filePath))
             return;
 
+        PathPermissionHardener.HardenDedicatedParentDirectoryOf(_filePath);
+        PathPermissionHardener.TryHardenSensitiveFile(_filePath);
+
         try
         {
             string text = File.ReadAllText(_filePath, Encoding.UTF8);
@@ -480,8 +484,12 @@ public sealed class IpBanPolicy
         try
         {
             string? dir = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                if (!Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+                PathPermissionHardener.TryHardenDirectory(dir);
+            }
 
             var arr = new JArray();
             foreach (IpBanRecord b in _bans.Values
@@ -508,6 +516,7 @@ public sealed class IpBanPolicy
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush();
             }
+            PathPermissionHardener.TryHardenSensitiveFile(tmpPath);
 
             if (File.Exists(_filePath))
             {
@@ -524,6 +533,7 @@ public sealed class IpBanPolicy
             {
                 File.Move(tmpPath, _filePath);
             }
+            PathPermissionHardener.TryHardenSensitiveFile(_filePath);
 
             return true;
         }

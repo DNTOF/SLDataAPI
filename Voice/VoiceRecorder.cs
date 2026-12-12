@@ -144,6 +144,7 @@ public static class VoiceRecorder
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "SCP Secret Laboratory", "SLDataAPI", "VoiceRecords")
             : dir;
+        PathPermissionHardener.TryHardenDirectory(_dir);
     }
 
     // ────────────── 回合生命周期（主线程） ──────────────
@@ -161,6 +162,7 @@ public static class VoiceRecorder
             Log.Error($"[SLDataAPI] 无法创建录音目录 {_dir}: {ex.Message}，本局录音已跳过");
             return;
         }
+        PathPermissionHardener.TryHardenDirectory(_dir);
 
         _roundNumber++;
         _roundStart = DateTime.Now;

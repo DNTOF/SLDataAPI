@@ -18,6 +18,7 @@ using MEC;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Map;
+using SLDataAPI.Services;
 using Player = LabApi.Features.Wrappers.Player;
 using Room = LabApi.Features.Wrappers.Room;
 using Round = LabApi.Features.Wrappers.Round;
@@ -107,6 +108,7 @@ public static class ReplayRecorder
         _maxRounds = ReplayFiles.ClampMaxRounds(maxRounds);
         _maxFrameBytes = ReplayFiles.ClampMaxFrameBytes(maxFrameBytes);
         _dir = ReplayFiles.ResolveDefaultDir();
+        PathPermissionHardener.TryHardenDirectory(_dir);
     }
 
     /// <summary>回合开始（主线程调用）：启动本局回放录制（若上一局尚未收尾则先后台定稿）。</summary>
@@ -395,6 +397,7 @@ public static class ReplayRecorder
         try
         {
             Directory.CreateDirectory(session.RoundDir);
+            PathPermissionHardener.TryHardenDirectory(session.RoundDir);
             string framesTempPath = Path.Combine(session.RoundDir, ReplayFiles.FramesTempFileName(session.BaseName));
             session.Outcome.FramesTempPath = framesTempPath;
 
@@ -485,6 +488,7 @@ public static class ReplayRecorder
             }
 
             Directory.CreateDirectory(session.RoundDir);
+            PathPermissionHardener.TryHardenDirectory(session.RoundDir);
 
             WriterOutcome outcome = session.Outcome;
             ReplayFrameBuilder builder = outcome.Builder ?? new ReplayFrameBuilder(ReplayRoomLookup.Empty);

@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="..\..\Services\UpdateCheckLogic.cs" Link="UpdateCheckLogic.cs" />
     <Compile Include="..\..\Services\StrongNameVerifier.cs" Link="StrongNameVerifier.cs" />
+    <Compile Include="..\..\Services\Sl15CompatRecovery.cs" Link="Sl15CompatRecovery.cs" />
     <Compile Include="..\..\Config.cs" Link="Config.cs" />
   </ItemGroup>
 </Project>

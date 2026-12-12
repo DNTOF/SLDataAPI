@@ -6,11 +6,24 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 
 namespace SLDataAPI.Services;
+
+/// <summary>插件 DLL 校验与替换结果。</summary>
+public enum PluginDllInstallStatus
+{
+    Installed,
+    SkippedIdentical,
+    Failed,
+}
 
 /// <summary>GitHub latest 评估结果（无网络、无 LabAPI）。</summary>
 public enum UpdateCheckOutcome
@@ -51,6 +64,12 @@ public static class UpdateCheckLogic
 {
     public const string StateFileName = "update_check_state.json";
     public const int DefaultIntervalHours = 72;
+
+    /// <summary>下载 DLL 字节上限（5 MiB），防止异常/恶意超大文件引发内存膨胀。</summary>
+    public const int MaxDllBytes = 5 * 1024 * 1024;
+
+    /// <summary>SCP:SL 15.0 专用发布资产文件名。</summary>
+    public const string Sl15AssetFileName = "SLDataAPI-15.dll";
 
     /// <summary>正式发布构建的公钥令牌（与 SECURITY.md / key.snk 一致）。</summary>
     public const string ExpectedPublicKeyTokenHex = "3ec73bb20070fa9c";
@@ -335,15 +354,273 @@ public static class UpdateCheckLogic
     }
 
     /// <summary>容错解析版本号：支持 v2.1.0 / 2.1.0 等。预发布 tag 不解析。</summary>
-    public static bool TryParseVersion(string tag, out Version version)
+    public static bool TryParseVersion(string tag, out Version version) =>
+        TryParseVersion(tag, allowPreRelease: false, out version);
+
+    /// <summary>
+    /// 容错解析三位版本号：支持 v2.6.3_Saluton / v2.6.4-preview_Profundis / v2.6.4 等。
+    /// allowPreRelease=false 时拒绝预发布 tag（常规稳定版更新通道）；true 仅用于 15.0 兼容恢复路径。
+    /// </summary>
+    public static bool TryParseVersion(string tag, bool allowPreRelease, out Version version)
     {
         version = null!;
         if (string.IsNullOrEmpty(tag)) return false;
-        if (IsPreReleaseTag(tag)) return false;
+        if (!allowPreRelease && IsPreReleaseTag(tag)) return false;
         var m = Regex.Match(tag, @"(\d+)\.(\d+)\.(\d+)");
         if (!m.Success || !Version.TryParse(m.Value, out var parsed))
             return false;
         version = parsed;
         return true;
+    }
+
+    /// <summary>
+    /// 从单个 GitHub Release JSON 中按名称选择 DLL 资产下载链接：
+    /// preferSl15Asset=true 时优先匹配 SLDataAPI-15.dll，未命中再回退到 defaultDllFile（SLDataAPI.dll）。
+    /// </summary>
+    public static string? TrySelectReleaseAssetUrl(
+        JObject? release,
+        string defaultDllFile,
+        bool preferSl15Asset,
+        out string pickedAssetName)
+    {
+        pickedAssetName = "";
+        if (release == null)
+            return null;
+
+        if (preferSl15Asset)
+        {
+            string? sl15Url = FindAssetDownloadUrl(release, Sl15AssetFileName);
+            if (!string.IsNullOrEmpty(sl15Url))
+            {
+                pickedAssetName = Sl15AssetFileName;
+                return sl15Url;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(defaultDllFile))
+        {
+            string? fallbackUrl = FindAssetDownloadUrl(release, defaultDllFile);
+            if (!string.IsNullOrEmpty(fallbackUrl))
+            {
+                pickedAssetName = defaultDllFile;
+                return fallbackUrl;
+            }
+        }
+
+        return null;
+    }
+
+    internal static string? FindAssetDownloadUrl(JObject release, string assetFileName)
+    {
+        if (release["assets"] is not JArray assets)
+            return null;
+
+        foreach (JToken token in assets)
+        {
+            string? name = token["name"]?.ToString();
+            if (!string.Equals(name, assetFileName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            string? url = token["browser_download_url"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(url))
+                return url;
+        }
+        return null;
+    }
+
+    /// <summary>计算内存字节数组的 SHA-256 摘要。</summary>
+    public static byte[] ComputeSha256(byte[] data)
+    {
+        using var sha = SHA256.Create();
+        return sha.ComputeHash(data);
+    }
+
+    /// <summary>计算磁盘文件的 SHA-256 摘要；文件不存在或读取失败返回 null。</summary>
+    public static byte[]? TryComputeFileSha256(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return null;
+        try
+        {
+            using var sha = SHA256.Create();
+            using var fs = new FileStream(path!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return sha.ComputeHash(fs);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>比较待写入字节与现有磁盘文件的 SHA-256 是否完全一致。</summary>
+    public static bool IsSameFileSha256(byte[]? incomingData, string? existingFilePath)
+    {
+        if (incomingData == null || incomingData.Length == 0)
+            return false;
+        byte[]? existingHash = TryComputeFileSha256(existingFilePath);
+        if (existingHash == null)
+            return false;
+        byte[] incomingHash = ComputeSha256(incomingData);
+        return existingHash.SequenceEqual(incomingHash);
+    }
+
+    /// <summary>流式下载资产并强制限制字节上限（防恶意超大文件引发内存膨胀）。</summary>
+    internal static async Task<byte[]?> DownloadDllBoundedAsync(
+        HttpClient http,
+        string url,
+        int maxBytes,
+        Action<string> logWarn,
+        CancellationToken ct = default)
+    {
+        using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            logWarn($"[SLDataAPI] 下载失败: HTTP {(int)resp.StatusCode}，放弃自动更新。");
+            return null;
+        }
+
+        using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[8192];
+        long total = 0;
+        while (true)
+        {
+            int n = await stream.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+            if (n <= 0) break;
+            total += n;
+            if (total > maxBytes)
+            {
+                logWarn($"[SLDataAPI] 下载文件超过上限 {maxBytes} 字节（已读取 {total}），放弃自动更新。");
+                return null;
+            }
+            ms.Write(buffer, 0, n);
+        }
+
+        byte[] data = ms.ToArray();
+        if (data.Length <= 0)
+        {
+            logWarn("[SLDataAPI] 下载文件为空，放弃自动更新。");
+            return null;
+        }
+        return data;
+    }
+
+    /// <summary>
+    /// 安全校验下载的 DLL 并通过 <c>.tmp</c> 原子替换目标文件（旧版备份为 <c>.bak</c>）。
+    /// 校验项：可选 SHA-256 一致跳过 + 合法 .NET 程序集 + 程序集名一致 + 正式公钥令牌 + StrongName 真验签。
+    /// </summary>
+    internal static PluginDllInstallStatus VerifyAndInstallPluginDll(
+        byte[] data,
+        string selfPath,
+        string targetPath,
+        string expectedAsmName,
+        byte[]? currentPublicKeyToken,
+        bool skipIfSameSha256,
+        Action<string> logWarn)
+    {
+        if (data == null || data.Length == 0)
+        {
+            logWarn("[SLDataAPI] 下载文件为空，放弃自动更新。");
+            return PluginDllInstallStatus.Failed;
+        }
+
+        if (skipIfSameSha256 && IsSameFileSha256(data, selfPath))
+            return PluginDllInstallStatus.SkippedIdentical;
+
+        string tmp = targetPath + ".tmp";
+        try
+        {
+            File.WriteAllBytes(tmp, data);
+        }
+        catch (Exception ex)
+        {
+            logWarn($"[SLDataAPI] 写入临时文件失败: {ex.Message}，放弃自动更新。");
+            SafeDeleteFile(tmp);
+            return PluginDllInstallStatus.Failed;
+        }
+
+        AssemblyName newName;
+        try
+        {
+            newName = AssemblyName.GetAssemblyName(tmp);
+        }
+        catch
+        {
+            logWarn("[SLDataAPI] 下载文件不是合法程序集，已删除并放弃自动更新。");
+            SafeDeleteFile(tmp);
+            return PluginDllInstallStatus.Failed;
+        }
+
+        if (!string.Equals(newName.Name, expectedAsmName, StringComparison.OrdinalIgnoreCase))
+        {
+            logWarn($"[SLDataAPI] 下载程序集名称 {newName.Name} 与自身不一致，已删除并放弃。");
+            SafeDeleteFile(tmp);
+            return PluginDllInstallStatus.Failed;
+        }
+
+        // 入站：正式发布令牌 + StrongName 真验签；当前未签名允许引导升级，已签名则令牌一致并验当前文件
+        byte[]? newToken = newName.GetPublicKeyToken();
+        var incomingVerify = StrongNameVerifier.VerifyFile(tmp);
+        StrongNameVerifyStatus? currentVerify = IsSignedPublicKeyToken(currentPublicKeyToken)
+            ? StrongNameVerifier.VerifyFile(selfPath)
+            : null;
+        var decision = DecideAutoInstallSignature(
+            currentPublicKeyToken, newToken, incomingVerify, currentVerify);
+        if (decision != AutoInstallSignatureDecision.Allow)
+        {
+            logWarn(SignatureRefuseMessage(decision));
+            SafeDeleteFile(tmp);
+            return PluginDllInstallStatus.Failed;
+        }
+
+        // 原子替换（LabAPI 从字节加载插件，文件通常不占用；旧版备份为 .bak）
+        try
+        {
+            if (File.Exists(targetPath))
+            {
+                try
+                {
+                    File.Replace(tmp, targetPath, targetPath + ".bak");
+                }
+                catch
+                {
+                    File.Copy(targetPath, targetPath + ".bak", overwrite: true);
+                    File.Copy(tmp, targetPath, overwrite: true);
+                    SafeDeleteFile(tmp);
+                }
+            }
+            else
+            {
+                File.Move(tmp, targetPath);
+            }
+            return PluginDllInstallStatus.Installed;
+        }
+        catch (Exception ex)
+        {
+            string fileName = Path.GetFileName(targetPath);
+            logWarn($"[SLDataAPI] 自动替换失败（文件可能被占用）: {ex.Message}。已保留 {fileName}.tmp，可手动替换。");
+            return PluginDllInstallStatus.Failed;
+        }
+    }
+
+    internal static string SignatureRefuseMessage(AutoInstallSignatureDecision decision) =>
+        decision switch
+        {
+            AutoInstallSignatureDecision.RefuseUnsignedCurrent =>
+                "[SLDataAPI] 签名校验未通过：当前未签名且入站不符合正式已签名要求，拒绝自动替换。",
+            AutoInstallSignatureDecision.RefuseTokenMismatch =>
+                "[SLDataAPI] 下载程序集公钥令牌与当前版本不一致（可能被篡改），拒绝自动替换。",
+            AutoInstallSignatureDecision.RefuseNotOfficialToken =>
+                "[SLDataAPI] 下载程序集公钥令牌不是正式发布令牌，拒绝自动替换。",
+            AutoInstallSignatureDecision.RefuseSignatureInvalid =>
+                "[SLDataAPI] 强名称验签失败（下载文件或当前插件文件签名无效），拒绝自动替换。",
+            AutoInstallSignatureDecision.RefuseVerifyUnavailable =>
+                "[SLDataAPI] 强名称验签 API 不可用，拒绝自动安装（fail-closed）。",
+            _ =>
+                "[SLDataAPI] 签名校验未通过，拒绝自动替换。",
+        };
+
+    private static void SafeDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { /* ignore */ }
     }
 }

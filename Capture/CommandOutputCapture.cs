@@ -43,9 +43,12 @@ public static class CommandOutputCapture
             int patched = 0;
 
             // 通道 1：ServerConsole.AddLog —— EXILED 日志等控制台日志
+            // 优先精确匹配 (string, ConsoleColor, bool)；若后续 15.0 更新追加可选尾参，回退匹配唯一以 string 起头的静态具体重载
             if (PatchIfFound(typeof(ServerConsole), "AddLog",
                 new[] { typeof(string), typeof(ConsoleColor), typeof(bool) },
-                nameof(OnAddLogPostfix)))
+                nameof(OnAddLogPostfix),
+                requiredPrefixArgTypes: new[] { typeof(string) },
+                isStatic: true))
                 patched++;
 
             // 通道 2：CommandSender.Respond / Print —— 命令系统响应主通道。
@@ -56,13 +59,13 @@ public static class CommandOutputCapture
                 ?? SLDataAPI.Services.ReflectionLookup.FindType("CommandSender");
             if (senderType != null)
             {
-                if (PatchIfFound(senderType, "Respond", new[] { typeof(string), typeof(bool) }, nameof(OnMessagePostfix)))
+                if (PatchIfFound(senderType, "Respond", new[] { typeof(string), typeof(bool) }, nameof(OnMessagePostfix), isStatic: false))
                     patched++;
-                if (PatchIfFound(senderType, "Print", new[] { typeof(string) }, nameof(OnMessagePostfix)))
+                if (PatchIfFound(senderType, "Print", new[] { typeof(string) }, nameof(OnMessagePostfix), isStatic: false))
                     patched++;
-                if (PatchIfFound(senderType, "Print", new[] { typeof(string), typeof(ConsoleColor) }, nameof(OnMessagePostfix)))
+                if (PatchIfFound(senderType, "Print", new[] { typeof(string), typeof(ConsoleColor) }, nameof(OnMessagePostfix), isStatic: false))
                     patched++;
-                if (PatchIfFound(senderType, "Print", new[] { typeof(string), typeof(ConsoleColor), typeof(UnityEngine.Color) }, nameof(OnMessagePostfix)))
+                if (PatchIfFound(senderType, "Print", new[] { typeof(string), typeof(ConsoleColor), typeof(UnityEngine.Color) }, nameof(OnMessagePostfix), isStatic: false))
                     patched++;
             }
 
@@ -79,12 +82,19 @@ public static class CommandOutputCapture
         }
     }
 
-    /// <summary>按签名查找目标方法并 patch postfix；找不到/不可 patch 返回 false。</summary>
-    private static bool PatchIfFound(Type targetType, string method, Type[] argTypes, string postfixName)
+    /// <summary>按签名查找非抽象具体目标方法并 patch postfix；找不到/不可 patch 返回 false。</summary>
+    private static bool PatchIfFound(
+        Type targetType,
+        string method,
+        Type[] argTypes,
+        string postfixName,
+        Type[]? requiredPrefixArgTypes = null,
+        bool? isStatic = null)
     {
-        MethodInfo? target = targetType.GetMethod(method, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance, null, argTypes, null);
-        // 抽象方法没有方法体，无法 patch；跳过
-        if (target == null || target.IsAbstract)
+        MethodInfo? target = SLDataAPI.Services.ReflectionLookup.FindConcreteMethod(
+            targetType, method, argTypes, requiredPrefixArgTypes, isStatic);
+        // 抽象方法或签名不匹配时跳过，避免 Harmony 抛异常
+        if (target == null)
             return false;
 
         MethodInfo? postfix = typeof(CommandOutputCapture).GetMethod(postfixName, BindingFlags.Static | BindingFlags.NonPublic);

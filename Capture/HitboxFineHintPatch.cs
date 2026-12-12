@@ -60,14 +60,15 @@ public static class HitboxFineHintPatch
 
             try
             {
-                MethodInfo? target = typeof(HitboxIdentity).GetMethod(
+                Type[] damageArgs = { typeof(float), typeof(DamageHandlerBase), typeof(Vector3) };
+                MethodInfo? target = ReflectionLookup.FindConcreteMethod(
+                    typeof(HitboxIdentity),
                     "Damage",
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                    null,
-                    new[] { typeof(float), typeof(DamageHandlerBase), typeof(Vector3) },
-                    null);
+                    damageArgs,
+                    requiredPrefixParamTypes: damageArgs,
+                    isStatic: false);
 
-                if (target == null || target.IsAbstract)
+                if (target == null)
                 {
                     Log.Warn("未找到 HitboxIdentity.Damage(float, DamageHandlerBase, Vector3)，细分区采集不可用，将仅提供原生粗分区统计。");
                     _patched = false;

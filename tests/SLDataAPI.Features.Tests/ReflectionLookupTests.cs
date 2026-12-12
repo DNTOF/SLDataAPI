@@ -25,6 +25,36 @@ public class ThrowingProperty
     public static int[] StaticField = { 1, 2, 3 };
 }
 
+public class BaseGeneratorStub
+{
+#pragma warning disable CS0414 // 仅通过反射读取的基类私有字段测试桩
+    private float _zoneHeight = -1000.5f;
+#pragma warning restore CS0414
+    private string SecretProp => "base-secret";
+    public string this[int idx] => "item-" + idx;
+}
+
+public class DerivedGeneratorStub : BaseGeneratorStub
+{
+    public string TargetZone = "Entrance";
+}
+
+public abstract class AbstractSenderStub
+{
+    public abstract void Print(string text);
+    public virtual void Print(string text, ConsoleColor color) { }
+    public virtual void Respond(string message, bool success = true) { }
+}
+
+public class HarmonyTargetStub
+{
+    public static void AddLogExtended(string msg, ConsoleColor color = ConsoleColor.Gray, bool hide = false, bool extra = false) { }
+    public static void AddLogRequiredExtra(string msg, ConsoleColor color, bool hide, int requiredExtra) { }
+    public bool DamageExtended(float dmg, object handler, string pos, bool dryRun = false) => true;
+    public void AmbiguousMethod(string msg, int a = 1) { }
+    public void AmbiguousMethod(string msg, int a = 1, bool b = false) { }
+}
+
 [Collection("HolidayOverride")]
 public class ReflectionLookupTests
 {
@@ -170,5 +200,120 @@ public class ReflectionLookupTests
 
         Assert.Null(ReflectionLookup.FindFirstType("", "NoSuch.TypeA", "NoSuch.TypeB"));
         Assert.Null(ReflectionLookup.FindFirstMember(typeof(SampleHolidayItem), "Missing1", "Missing2"));
+    }
+
+    [Fact]
+    public void FindMember_WalksBaseClassPrivateFieldsAndProperties_AndSkipsIndexers()
+    {
+        ReflectionLookup.ResetForTests();
+        var derived = new DerivedGeneratorStub();
+
+        // 复现 MapGeneration.EntranceZoneGenerator 读取基类 AtlasZoneGenerator._zoneHeight 私有字段的场景
+        var heightMember = ReflectionLookup.FindMember(typeof(DerivedGeneratorStub), "_zoneHeight");
+        Assert.NotNull(heightMember);
+        Assert.True(ReflectionLookup.TryGetValue(heightMember, derived, out object? heightVal));
+        Assert.Equal(-1000.5f, (float)heightVal!);
+
+        // 基类私有属性同样可读取
+        var secretMember = ReflectionLookup.FindMember(typeof(DerivedGeneratorStub), "SecretProp");
+        Assert.NotNull(secretMember);
+        Assert.True(ReflectionLookup.TryGetValue(secretMember, derived, out object? secretVal));
+        Assert.Equal("base-secret", secretVal);
+
+        // 索引器（Item）必须被跳过，不会抛出 TargetParameterCountException
+        Assert.Null(ReflectionLookup.FindMember(typeof(DerivedGeneratorStub), "Item"));
+    }
+
+    [Fact]
+    public void ExpandCandidateTypeNames_CoversAll15NamespaceMovedAliases()
+    {
+        Assert.Equal(
+            new[] { "CentralServer", "Centrals.CentralServer" },
+            ReflectionLookup.ExpandCandidateTypeNames("CentralServer"));
+        Assert.Equal(
+            new[] { "Centrals.CentralServer", "CentralServer" },
+            ReflectionLookup.ExpandCandidateTypeNames("Centrals.CentralServer"));
+
+        Assert.Equal(
+            new[] { "InventorySystem.Items.ItemIdentifier", "InventorySystem.Items.Identifiers.ItemIdentifier" },
+            ReflectionLookup.ExpandCandidateTypeNames("InventorySystem.Items.ItemIdentifier"));
+
+        Assert.Equal(
+            new[] { "InventorySystem.Items.ItemSerialGenerator", "InventorySystem.Items.Identifiers.ItemSerialGenerator" },
+            ReflectionLookup.ExpandCandidateTypeNames("InventorySystem.Items.ItemSerialGenerator"));
+
+        Assert.Equal(
+            new[] { "PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker", "PlayerRoles.PlayableScps.Trackers.LastHumanTracker" },
+            ReflectionLookup.ExpandCandidateTypeNames("PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker"));
+
+        Assert.Equal(
+            new[] { "PlayerStatsSystem.TeslaDamageHandler", "_Scripts.Multiplayer_Core.PlayerStats.TeslaDamageHandler" },
+            ReflectionLookup.ExpandCandidateTypeNames("PlayerStatsSystem.TeslaDamageHandler"));
+    }
+
+    [Fact]
+    public void FindConcreteMethod_SkipsAbstract_AndHandlesExactAndOptionalTrailingFallback()
+    {
+        // 抽象方法（如 CommandSender.Print(string)）必须返回 null，防止 Harmony 补丁失败
+        Assert.Null(ReflectionLookup.FindConcreteMethod(
+            typeof(AbstractSenderStub), "Print", new[] { typeof(string) }, isStatic: false));
+
+        // 虚方法有具体实现（如 CommandSender.Print(string, ConsoleColor) 与 Respond）精确命中
+        var printColor = ReflectionLookup.FindConcreteMethod(
+            typeof(AbstractSenderStub), "Print", new[] { typeof(string), typeof(ConsoleColor) }, isStatic: false);
+        Assert.NotNull(printColor);
+        Assert.Equal(2, printColor!.GetParameters().Length);
+
+        var respond = ReflectionLookup.FindConcreteMethod(
+            typeof(AbstractSenderStub), "Respond", new[] { typeof(string), typeof(bool) }, isStatic: false);
+        Assert.NotNull(respond);
+
+        // 精确签名缺席但存在唯一兼容可选尾参重载：允许安全回退（模拟 AddLog / HitboxIdentity.Damage 新增可选参数）
+        var addLogExt = ReflectionLookup.FindConcreteMethod(
+            typeof(HarmonyTargetStub),
+            "AddLogExtended",
+            new[] { typeof(string), typeof(ConsoleColor), typeof(bool) },
+            requiredPrefixParamTypes: new[] { typeof(string) },
+            isStatic: true);
+        Assert.NotNull(addLogExt);
+        Assert.Equal(4, addLogExt!.GetParameters().Length);
+
+        var dmgExt = ReflectionLookup.FindConcreteMethod(
+            typeof(HarmonyTargetStub),
+            "DamageExtended",
+            new[] { typeof(float), typeof(object), typeof(string) },
+            requiredPrefixParamTypes: new[] { typeof(float), typeof(object), typeof(string) },
+            isStatic: false);
+        Assert.NotNull(dmgExt);
+
+        // 尾参非可选时拒绝回退
+        Assert.Null(ReflectionLookup.FindConcreteMethod(
+            typeof(HarmonyTargetStub),
+            "AddLogRequiredExtra",
+            new[] { typeof(string), typeof(ConsoleColor), typeof(bool) },
+            requiredPrefixParamTypes: new[] { typeof(string) },
+            isStatic: true));
+
+        // 多个重载同时匹配前缀时因存在歧义必须返回 null
+        Assert.Null(ReflectionLookup.FindConcreteMethod(
+            typeof(HarmonyTargetStub),
+            "AmbiguousMethod",
+            new[] { typeof(string) },
+            requiredPrefixParamTypes: new[] { typeof(string) },
+            isStatic: false));
+
+        // 静态/实例不匹配或前缀参数类型不匹配均拒绝
+        Assert.Null(ReflectionLookup.FindConcreteMethod(
+            typeof(HarmonyTargetStub),
+            "AddLogExtended",
+            new[] { typeof(string), typeof(ConsoleColor), typeof(bool) },
+            requiredPrefixParamTypes: new[] { typeof(string) },
+            isStatic: false));
+        Assert.Null(ReflectionLookup.FindConcreteMethod(
+            typeof(HarmonyTargetStub),
+            "DamageExtended",
+            new[] { typeof(int), typeof(object), typeof(string) },
+            requiredPrefixParamTypes: new[] { typeof(int), typeof(object), typeof(string) },
+            isStatic: false));
     }
 }

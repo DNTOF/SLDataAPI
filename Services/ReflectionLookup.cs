@@ -57,6 +57,14 @@ public static class ReflectionLookup
             ["LabApi.Features.Wrappers.PocketDimensionRoom"] = new[] { "LabApi.Features.Wrappers.PocketDimension" },
             ["PlayerStatsSystem.TeslaDamageHandler"] = new[] { "_Scripts.Multiplayer_Core.PlayerStats.TeslaDamageHandler" },
             ["_Scripts.Multiplayer_Core.PlayerStats.TeslaDamageHandler"] = new[] { "PlayerStatsSystem.TeslaDamageHandler" },
+            ["CentralServer"] = new[] { "Centrals.CentralServer" },
+            ["Centrals.CentralServer"] = new[] { "CentralServer" },
+            ["InventorySystem.Items.ItemIdentifier"] = new[] { "InventorySystem.Items.Identifiers.ItemIdentifier" },
+            ["InventorySystem.Items.Identifiers.ItemIdentifier"] = new[] { "InventorySystem.Items.ItemIdentifier" },
+            ["InventorySystem.Items.ItemSerialGenerator"] = new[] { "InventorySystem.Items.Identifiers.ItemSerialGenerator" },
+            ["InventorySystem.Items.Identifiers.ItemSerialGenerator"] = new[] { "InventorySystem.Items.ItemSerialGenerator" },
+            ["PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker"] = new[] { "PlayerRoles.PlayableScps.Trackers.LastHumanTracker" },
+            ["PlayerRoles.PlayableScps.Trackers.LastHumanTracker"] = new[] { "PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker" },
         };
 
     private static readonly ConcurrentDictionary<string, Type?> Types = new(StringComparer.Ordinal);
@@ -263,11 +271,12 @@ public static class ReflectionLookup
         return null;
     }
 
-    /// <summary>查找公开/非公开的实例或静态属性/字段（缓存）。</summary>
+    /// <summary>查找公开/非公开的实例或静态属性/字段（缓存；自动沿基类链回退查找私有成员，跳过索引器）。</summary>
     public static MemberInfo? FindMember(Type? type, string name)
     {
         if (type == null || string.IsNullOrEmpty(name)) return null;
-        string key = type.AssemblyQualifiedName + "::" + name;
+        string typeKey = type.AssemblyQualifiedName ?? type.FullName ?? type.Name;
+        string key = typeKey + "::" + name;
         return Members.GetOrAdd(key, _ =>
         {
             System.Threading.Interlocked.Increment(ref ResolveCount);
@@ -275,14 +284,131 @@ public static class ReflectionLookup
                                        BindingFlags.Instance | BindingFlags.Static;
             try
             {
-                return (MemberInfo?)type.GetProperty(name, flags) ?? type.GetField(name, flags);
-            }
-            catch (AmbiguousMatchException)
-            {
-                return type.GetProperties(flags).FirstOrDefault(p => p.Name == name);
+                PropertyInfo? prop = TryGetNonIndexerProperty(type, name, flags);
+                if (prop != null) return prop;
+
+                FieldInfo? field = type.GetField(name, flags);
+                if (field != null) return field;
+
+                // .NET 反射默认不会在子类上返回基类声明的 private 成员，沿基类链显式补查
+                Type? cur = type.BaseType;
+                while (cur != null && cur != typeof(object))
+                {
+                    const BindingFlags declaredFlags = flags | BindingFlags.DeclaredOnly;
+                    PropertyInfo? baseProp = TryGetNonIndexerProperty(cur, name, declaredFlags);
+                    if (baseProp != null) return baseProp;
+
+                    FieldInfo? baseField = cur.GetField(name, declaredFlags);
+                    if (baseField != null) return baseField;
+
+                    cur = cur.BaseType;
+                }
             }
             catch { return null; }
+            return null;
         });
+    }
+
+    /// <summary>
+    /// 查找可安全用于 Harmony 补丁的非抽象具体方法：
+    /// 1) 优先按 <paramref name="exactParamTypes"/> 精确匹配签名；
+    /// 2) 若精确匹配失败且提供了 <paramref name="requiredPrefixParamTypes"/>，仅当存在唯一一个非抽象重载
+    ///    满足前缀参数类型完全匹配且额外尾参全部为可选参数（<see cref="ParameterInfo.IsOptional"/>）时返回该重载，
+    ///    避免因游戏新增可选尾参导致补丁静默失效，同时杜绝重载歧义或误补丁抽象方法。
+    /// </summary>
+    public static MethodInfo? FindConcreteMethod(
+        Type? type,
+        string methodName,
+        Type[]? exactParamTypes,
+        Type[]? requiredPrefixParamTypes = null,
+        bool? isStatic = null)
+    {
+        if (type == null || string.IsNullOrEmpty(methodName))
+            return null;
+
+        BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+                             (isStatic.HasValue
+                                 ? (isStatic.Value ? BindingFlags.Static : BindingFlags.Instance)
+                                 : (BindingFlags.Static | BindingFlags.Instance));
+
+        try
+        {
+            if (exactParamTypes != null)
+            {
+                MethodInfo? exact = type.GetMethod(methodName, flags, null, exactParamTypes, null);
+                if (exact != null && !exact.IsAbstract && (!isStatic.HasValue || exact.IsStatic == isStatic.Value))
+                    return exact;
+            }
+
+            if (requiredPrefixParamTypes == null)
+                return null;
+
+            MethodInfo? matched = null;
+            MethodInfo[] all = type.GetMethods(flags);
+            for (int i = 0; i < all.Length; i++)
+            {
+                MethodInfo candidate = all[i];
+                if (!string.Equals(candidate.Name, methodName, StringComparison.Ordinal))
+                    continue;
+                if (candidate.IsAbstract)
+                    continue;
+                if (isStatic.HasValue && candidate.IsStatic != isStatic.Value)
+                    continue;
+
+                ParameterInfo[] pars = candidate.GetParameters();
+                if (pars.Length < requiredPrefixParamTypes.Length)
+                    continue;
+
+                bool ok = true;
+                for (int p = 0; p < requiredPrefixParamTypes.Length; p++)
+                {
+                    if (pars[p].ParameterType != requiredPrefixParamTypes[p])
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok)
+                    continue;
+
+                for (int p = requiredPrefixParamTypes.Length; p < pars.Length; p++)
+                {
+                    if (!pars[p].IsOptional)
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok)
+                    continue;
+
+                if (matched != null)
+                    return null; // 多个兼容重载存在歧义，宁可不补丁也不误补
+                matched = candidate;
+            }
+
+            return matched;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static PropertyInfo? TryGetNonIndexerProperty(Type type, string name, BindingFlags flags)
+    {
+        try
+        {
+            PropertyInfo? prop = type.GetProperty(name, flags);
+            if (prop != null && prop.GetIndexParameters().Length == 0)
+                return prop;
+        }
+        catch (AmbiguousMatchException)
+        {
+            return type.GetProperties(flags)
+                .FirstOrDefault(p => p.Name == name && p.GetIndexParameters().Length == 0);
+        }
+        return null;
     }
 
     /// <summary>按顺序查找首个存在的属性或字段（用于跨版本改名成员，如 ElapsedTime / ServerTime）。</summary>

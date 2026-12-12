@@ -613,9 +613,11 @@ public static partial class ControlController
         return err != null ? (400, Json(false, err.Message)) : (status, json);
     }
 
-    /// <summary>隔离对 DummyUtils 的引用：仅在确认类型存在后调用，避免整段方法 JIT 时 TypeLoadException。</summary>
+    /// <summary>隔离对 DummyUtils 的引用：禁止内联，仅在确认类型存在后调用，避免整段方法 JIT 时 TypeLoadException。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static ReferenceHub? SpawnDummySafe(string nickname) => DummyUtils.SpawnDummy(nickname);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void DestroyAllDummiesSafe() => DummyUtils.DestroyAllDummies();
 
     private static Player? FindDummy(string target)

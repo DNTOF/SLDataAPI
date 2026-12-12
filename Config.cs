@@ -435,4 +435,11 @@ public class Config
     /// 关闭时 Harmony 前置与受击监听均为空操作，接口返回 <c>enabled: false</c> 与空汇总。支持热重载立即生效。
     /// </summary>
     public bool HitboxStatsEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 【仅 SCP:SL 15.0 / LabAPI 1.2】是否改用 LabAPI 1.2 原生 <c>PlayerEvents.HitregApplyingDamage</c>
+    /// 事件作为枪械命中细分区采集路径（默认 false，保持既有的 Harmony 前置补丁路径不变）。
+    /// 开启后 15.0 下无需依赖 Harmony 补丁即可按命中碰撞体与命中点采集细分区提示；14.x 下忽略此项。支持热重载立即生效。
+    /// </summary>
+    public bool HitboxFineUseHitregEvent { get; set; } = false;
 }

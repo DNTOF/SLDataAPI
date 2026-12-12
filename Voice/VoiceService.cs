@@ -198,6 +198,8 @@ public static class VoiceService
             player.Nickname ?? "?", player.UserId ?? "?", roleCn, (byte)msg.Channel,
             playerId, player);
 
+        bool? onLandline = LandlineCallProbe.TryIsOnLandline(speaker);
+
         Activities[netId] = new VoiceActivity
         {
             PlayerId = player.PlayerId,
@@ -206,6 +208,7 @@ public static class VoiceService
             Role = roleCn,
             RoleCode = roleCode,
             Channel = (byte)msg.Channel,
+            OnLandline = onLandline,
             LastSeen = now
         };
 
@@ -242,6 +245,7 @@ public static class VoiceService
             UserId = player.UserId ?? "?",
             Role = roleCn,
             RoleCode = roleCode,
+            OnLandline = onLandline,
             NewBurst = newBurst,
             Samples = new float[samples]
         };
@@ -389,7 +393,10 @@ public static class VoiceService
               .Append("\",\"role\":\"").Append(JsonEscape(kv.Value.Role))
               .Append("\",\"channel\":").Append(kv.Value.Channel)
               .Append(",\"role_code\":\"").Append(JsonEscape(kv.Value.RoleCode))
-              .Append('}');
+              .Append('"');
+            if (kv.Value.OnLandline.HasValue)
+                sb.Append(",\"on_landline\":").Append(kv.Value.OnLandline.Value ? "true" : "false");
+            sb.Append('}');
         }
         sb.Append("],\"lang\":\"").Append(JsonEscape(Localization.Language)).Append("\"}");
         return sb.ToString();
@@ -425,6 +432,7 @@ public static class VoiceService
         public string UserId = "";
         public string Role = "";
         public string RoleCode = "";
+        public bool? OnLandline;
         public bool NewBurst;
         public float[] Samples = Array.Empty<float>();
     }
@@ -437,6 +445,7 @@ public static class VoiceService
         public string Role = "";
         public string RoleCode = "";
         public byte Channel;
+        public bool? OnLandline;
         public float LastSeen;
     }
 
@@ -896,11 +905,16 @@ public static class VoiceService
             // JSON 帧，大量文本帧与语音帧竞争，是"听起来卡顿"的主因之一）；
             // NewBurst 时强制重发（前端按 1.5s 超时清理条目，静默后再次说话若被去重
             // 跳过 → 前端有声音但不显示说话者）
-            string key = $"{pkt.Channel}|{pkt.Role}|{pkt.Nickname}";
+            string key = pkt.OnLandline.HasValue
+                ? $"{pkt.Channel}|{pkt.Role}|{pkt.Nickname}|{(pkt.OnLandline.Value ? "1" : "0")}"
+                : $"{pkt.Channel}|{pkt.Role}|{pkt.Nickname}";
             string? lastKey;
             if (pkt.NewBurst || !_speakerKeys.TryGetValue(pkt.PlayerId, out lastKey) || lastKey != key)
             {
-                string json = $"{{\"type\":\"speaker\",\"nickname\":\"{JsonEscape(pkt.Nickname)}\",\"userid\":\"{JsonEscape(pkt.UserId)}\",\"playerid\":{pkt.PlayerId},\"role\":\"{JsonEscape(pkt.Role)}\",\"channel\":{pkt.Channel},\"role_code\":\"{JsonEscape(pkt.RoleCode)}\",\"lang\":\"{JsonEscape(Localization.Language)}\"}}";
+                string landlineField = pkt.OnLandline.HasValue
+                    ? (pkt.OnLandline.Value ? ",\"on_landline\":true" : ",\"on_landline\":false")
+                    : "";
+                string json = $"{{\"type\":\"speaker\",\"nickname\":\"{JsonEscape(pkt.Nickname)}\",\"userid\":\"{JsonEscape(pkt.UserId)}\",\"playerid\":{pkt.PlayerId},\"role\":\"{JsonEscape(pkt.Role)}\",\"channel\":{pkt.Channel},\"role_code\":\"{JsonEscape(pkt.RoleCode)}\"{landlineField},\"lang\":\"{JsonEscape(Localization.Language)}\"}}";
                 SendWsFrame(0x1, Encoding.UTF8.GetBytes(json));
                 _speakerKeys[pkt.PlayerId] = key;
             }

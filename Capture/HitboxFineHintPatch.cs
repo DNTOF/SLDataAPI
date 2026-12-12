@@ -143,6 +143,47 @@ public static class HitboxFineHintPatch
     }
 
     /// <summary>
+    /// 从受击 <see cref="HitboxIdentity"/> 与精确命中点构造细分区提示（供 Harmony 前置与 15.0
+    /// <c>PlayerEvents.HitregApplyingDamage</c> 备选路径共用）。非人类或被排除角色返回 <c>null</c>。
+    /// </summary>
+    internal static HitboxFineHint? TryBuildHint(HitboxIdentity? hitbox, Vector3 exactPos)
+    {
+        if (hitbox == null)
+            return null;
+
+        CharacterModel? model = hitbox.CharacterModel;
+        if (model == null)
+            return null;
+
+        ReferenceHub? victimHub = model.OwnerHub;
+        if (victimHub == null || !victimHub.IsHuman())
+            return null;
+        if (HitboxStatsPolicy.IsExcludedVictimRole(victimHub.GetRoleId().ToString()))
+            return null;
+
+        string hitboxName = hitbox.name ?? "";
+        int hitboxIndex = -1;
+        try
+        {
+            hitboxIndex = hitbox.Index;
+        }
+        catch
+        {
+            hitboxIndex = -1;
+        }
+
+        double heightRatio = double.NaN;
+        try { heightRatio = ComputeHeightRatio(model, exactPos); }
+        catch { heightRatio = double.NaN; }
+
+        double lateralMeters = double.NaN;
+        try { lateralMeters = ComputeLateralMeters(model, exactPos); }
+        catch { lateralMeters = double.NaN; }
+
+        return new HitboxFineHint(hitboxName, hitboxIndex, heightRatio, lateralMeters);
+    }
+
+    /// <summary>
     /// Harmony 前置：对应 <c>HitboxIdentity.Damage(float damage, DamageHandlerBase handler, Vector3 exactPos)</c>。
     /// 必须永不抛异常、始终返回 <c>true</c>（不拦截游戏原有伤害流程）。
     /// </summary>
@@ -157,36 +198,9 @@ public static class HitboxFineHintPatch
             if (__instance == null || __1 is not FirearmDamageHandler)
                 return true;
 
-            CharacterModel? model = __instance.CharacterModel;
-            if (model == null)
+            HitboxFineHint? hint = TryBuildHint(__instance, __2);
+            if (hint == null)
                 return true;
-
-            ReferenceHub? victimHub = model.OwnerHub;
-            if (victimHub == null || !victimHub.IsHuman())
-                return true;
-            if (HitboxStatsPolicy.IsExcludedVictimRole(victimHub.GetRoleId().ToString()))
-                return true;
-
-            string hitboxName = __instance.name ?? "";
-            int hitboxIndex = -1;
-            try
-            {
-                hitboxIndex = __instance.Index;
-            }
-            catch
-            {
-                hitboxIndex = -1;
-            }
-
-            double heightRatio = double.NaN;
-            try { heightRatio = ComputeHeightRatio(model, __2); }
-            catch { heightRatio = double.NaN; }
-
-            double lateralMeters = double.NaN;
-            try { lateralMeters = ComputeLateralMeters(model, __2); }
-            catch { lateralMeters = double.NaN; }
-
-            var hint = new HitboxFineHint(hitboxName, hitboxIndex, heightRatio, lateralMeters);
 
             lock (HintLock)
             {

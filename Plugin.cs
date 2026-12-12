@@ -196,8 +196,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 命令输出捕获（patch ServerConsole.AddLog）
         CommandOutputCapture.Init();
 
-        // 枪械命中部位统计（独立 Harmony 实例采集细分区提示 + PlayerEvents.Hurt 汇总）
-        HitboxStatsBridge.Enable(Config.HitboxStatsEnabled);
+        // 枪械命中部位统计（默认独立 Harmony 实例采集细分区提示；15.0 可选切换 LabAPI 原生 HitregApplyingDamage + PlayerEvents.Hurt 汇总）
+        HitboxStatsBridge.Enable(Config.HitboxStatsEnabled, Config.HitboxFineUseHitregEvent);
 
         ValidateConfigFileIntegrity();
         ValidateControlConfig();
@@ -564,8 +564,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.AdaptedPluginActions;
 
-        if (diff.Applied.Contains("hitbox_stats_enabled"))
-            HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled);
+        if (diff.Applied.Contains("hitbox_stats_enabled") || diff.Applied.Contains("hitbox_fine_use_hitreg_event"))
+            HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled, after.HitboxFineUseHitregEvent);
 
         bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
         TerminalService.Init(after, _configDir, announce: !terminalWasOn);

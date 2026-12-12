@@ -24,6 +24,10 @@ public class PlayerInfo
 
     /// <summary>阵营稳定代码：Team 枚举成员名（不随 language 变化）。</summary>
     public string team_code { get; set; } = "";
+
+    /// <summary>SCP:SL 15.0 座机电话通话状态（仅在运行时存在 LandlineCallManager 时输出；14.x 或不可用时为 null 并省略）。</summary>
+    [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+    public bool? on_landline { get; set; }
 }
 
 public class ServerData

@@ -22,14 +22,17 @@ public static class HitboxStatsBridge
     public static readonly HitboxStatsService Service = new HitboxStatsService();
 
     private static bool _registered;
+#if SCPSL15
+    private static readonly HitboxFineEventQueue HitregHintQueue = new HitboxFineEventQueue();
+    private static bool _hitregEventRegistered;
+#endif
 
     private static bool IsEnabled => Plugin.Instance?.Config?.HitboxStatsEnabled ?? false;
 
-    /// <summary>插件启用时调用：安装细分区 Harmony 补丁（启用时）并订阅受击事件。</summary>
-    public static void Enable(bool enabled)
+    /// <summary>插件启用时调用：按配置初始化细分区采集路径并订阅受击事件。</summary>
+    public static void Enable(bool enabled, bool useLabApiHitregEvent = false)
     {
-        if (enabled)
-            HitboxFineHintPatch.Init();
+        ConfigureFineCapture(enabled, useLabApiHitregEvent);
 
         if (!_registered)
         {
@@ -38,14 +41,13 @@ public static class HitboxStatsBridge
         }
     }
 
-    /// <summary>配置热重载时调用：若由关闭切换为开启，按需初始化 Harmony 补丁。</summary>
-    public static void OnConfigReloaded(bool enabled)
+    /// <summary>配置热重载时调用：按需初始化或切换细分区采集路径。</summary>
+    public static void OnConfigReloaded(bool enabled, bool useLabApiHitregEvent = false)
     {
-        if (enabled)
-            HitboxFineHintPatch.Init();
+        ConfigureFineCapture(enabled, useLabApiHitregEvent);
     }
 
-    /// <summary>插件停用时调用：退订受击事件、卸载 Harmony 补丁并清空当前回合统计。</summary>
+    /// <summary>插件停用时调用：退订受击事件、卸载细分区采集并清空当前回合统计。</summary>
     public static void Disable()
     {
         if (_registered)
@@ -54,19 +56,29 @@ public static class HitboxStatsBridge
             _registered = false;
         }
 
+#if SCPSL15
+        DisableHitregEventCapture();
+#endif
+
         HitboxFineHintPatch.Shutdown();
         Service.Reset();
     }
 
     /// <summary>清空本局统计（等待玩家 / 回合开始时调用；回合结束不清空以便赛后查询）。</summary>
-    public static void Reset() => Service.Reset();
+    public static void Reset()
+    {
+#if SCPSL15
+        HitregHintQueue.Clear();
+#endif
+        Service.Reset();
+    }
 
     /// <summary>构建 <c>GET /get_hitbox_stats</c> JSON 快照（不触碰游戏主线程）。</summary>
     public static JObject BuildSnapshot(int? filterPlayerId, string? filterUserId, bool includeRecent)
     {
         bool enabled = IsEnabled;
         bool roundStarted = DataCollector.CachedData?.round_started ?? false;
-        string fineCapture = HitboxFineHintPatch.GetStatus(enabled);
+        string fineCapture = ResolveFineCaptureStatus(enabled);
         return Service.BuildSnapshot(
             filterPlayerId: filterPlayerId,
             filterUserId: filterUserId,
@@ -75,6 +87,99 @@ public static class HitboxStatsBridge
             fineCaptureStatus: fineCapture,
             roundStarted: roundStarted);
     }
+
+    private static void ConfigureFineCapture(bool enabled, bool useLabApiHitregEvent)
+    {
+        if (!enabled)
+        {
+#if SCPSL15
+            DisableHitregEventCapture();
+#endif
+            return;
+        }
+
+#if SCPSL15
+        if (useLabApiHitregEvent)
+        {
+            if (!_hitregEventRegistered)
+            {
+                LabApi.Events.Handlers.PlayerEvents.HitregApplyingDamage += OnHitregApplyingDamage;
+                _hitregEventRegistered = true;
+                Log.Info("[SLDataAPI] 枪械命中细分区已切换至 LabAPI 1.2 原生事件路径（PlayerEvents.HitregApplyingDamage）。");
+            }
+            return;
+        }
+
+        DisableHitregEventCapture();
+#else
+        _ = useLabApiHitregEvent;
+#endif
+        HitboxFineHintPatch.Init();
+    }
+
+    private static string ResolveFineCaptureStatus(bool enabled)
+    {
+        if (!enabled)
+            return "disabled";
+#if SCPSL15
+        if (_hitregEventRegistered)
+            return "active";
+#endif
+        return HitboxFineHintPatch.GetStatus(enabled);
+    }
+
+#if SCPSL15
+    private static void DisableHitregEventCapture()
+    {
+        if (_hitregEventRegistered)
+        {
+            LabApi.Events.Handlers.PlayerEvents.HitregApplyingDamage -= OnHitregApplyingDamage;
+            _hitregEventRegistered = false;
+        }
+        HitregHintQueue.Clear();
+    }
+
+    /// <summary>
+    /// LabAPI 1.2 原生细分区备选路径：在 <c>HitscanHitregModuleBase.ServerApplyDamage</c>
+    /// 逐条调用 <c>IDestructible.Damage</c> 前，采集每个命中 <see cref="HitboxIdentity"/> 的骨骼名称与几何提示。
+    /// </summary>
+    private static void OnHitregApplyingDamage(PlayerHitregApplyingDamageEventArgs ev)
+    {
+        try
+        {
+            if (!IsEnabled || ev == null || !ev.IsAllowed)
+                return;
+
+            ReferenceHub? attackerHub = ev.Player?.ReferenceHub;
+            if (attackerHub == null)
+                return;
+
+            var destructibles = ev.HitscanResult?.Destructibles;
+            if (destructibles == null || destructibles.Count == 0)
+                return;
+
+            uint attackerNetId = attackerHub.netId;
+            for (int i = 0; i < destructibles.Count; i++)
+            {
+                var pair = destructibles[i];
+                if (pair.Destructible is not HitboxIdentity hitbox)
+                    continue;
+
+                ReferenceHub? victimHub = hitbox.TargetHub ?? hitbox.CharacterModel?.OwnerHub;
+                if (victimHub == null || ReferenceEquals(attackerHub, victimHub))
+                    continue;
+
+                HitboxFineHint? hint = HitboxFineHintPatch.TryBuildHint(hitbox, pair.Hit.point);
+                if (hint != null)
+                    HitregHintQueue.Enqueue(attackerNetId, victimHub.netId, hint);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"命中细分区 HitregApplyingDamage 事件处理异常（忽略）: {ex.Message}");
+        }
+    }
+#endif
 
     /// <summary>构建 <c>/get_sl_data.hitbox_summary</c> 精简摘要（不触碰游戏主线程）。</summary>
     public static JObject BuildCompactSummary() => Service.BuildCompactSummary(IsEnabled);
@@ -111,7 +216,13 @@ public static class HitboxStatsBridge
                 return;
 
             HitboxCoarse coarse = MapCoarse(firearmHandler.Hitbox);
-            HitboxFineHintPatch.TryTakeHint(firearmHandler, out HitboxFineHint? hint);
+            HitboxFineHint? hint = null;
+#if SCPSL15
+            if (_hitregEventRegistered && attacker.ReferenceHub != null && victim.ReferenceHub != null)
+                HitregHintQueue.TryDequeue(attacker.ReferenceHub.netId, victim.ReferenceHub.netId, out hint);
+#endif
+            if (hint == null)
+                HitboxFineHintPatch.TryTakeHint(firearmHandler, out hint);
 
             var attackerKey = new HitboxPlayerKey(
                 attacker.PlayerId,

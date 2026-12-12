@@ -190,7 +190,8 @@ public static class DataCollector
                     y = p.Position.y,
                     z = p.Position.z,
                     role_code = p.Role.ToString(),
-                    team_code = p.Team.ToString()
+                    team_code = p.Team.ToString(),
+                    on_landline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub)
                 })
                 .ToList();
 

@@ -575,7 +575,7 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     private static Dictionary<string, object?> PlayerDataExtras(Player p)
     {
-        return new Dictionary<string, object?>
+        var extras = new Dictionary<string, object?>
         {
             ["max_health"] = SafeValue<object>(() => p.MaxHealth),
             ["artificial_health"] = SafeValue<object>(() => p.ArtificialHealth),
@@ -604,6 +604,12 @@ public static partial class ControlController
             ["voice_channel"] = SafeValue<object>(() => p.VoiceChannel.ToString()),
             ["is_dummy"] = SafeValue<object>(() => p.IsDummy),
         };
+
+        bool? onLandline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub);
+        if (onLandline.HasValue)
+            extras["on_landline"] = onLandline.Value;
+
+        return extras;
     }
 
     // ------------------------------------------------------------------

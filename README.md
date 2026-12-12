@@ -2,6 +2,8 @@
 
 # SLDataAPI
 
+📖 **[快速开始 · 新手完全入门指南](https://github.com/DNTOF/SLDataAPI/wiki/Quick-Start-Guide)**
+
 **把你的 SCP:SL 服务器变成一个可编程的平台**
 
 LabAPI 原生插件 · 数据查询 · 远程控制 · 实时事件流 · 语音转发与录音取证

@@ -43,7 +43,7 @@ public class Config
     public string Language { get; set; } = "zh-CN";
 
     /// <summary>
-    /// 只读数据口（/get_sl_data、/plugins/adapted 等）的共享口令。
+    /// 只读数据口（/get_sl_data、/get_hitbox_stats、/plugins/adapted 等）的共享口令。
     /// 出厂默认 <c>your_secret_token</c>、空、或未通过强度校验（长度≥8 且同时含大写/小写/数字/特殊符号）
     /// 时 Enable 会 fail-closed：不对外提供数据口；若控制面也未启用则不绑定 HTTP 端口。
     /// </summary>
@@ -410,4 +410,14 @@ public class Config
 
     /// <summary>单分类日志文件数告警阈值（严格超过触发 <c>too_many_files</c> / <c>logs_too_many_files</c>），默认 1000。</summary>
     public int LogWarnFileCount { get; set; } = 1000;
+
+    // ================== 命中部位统计（GET /get_hitbox_stats 与 /get_sl_data.hitbox_summary） ==================
+
+    /// <summary>
+    /// 是否启用枪械命中部位统计（默认 true）。
+    /// 开启后采集每局人类受击的原生粗分区（head / body / limb）及细分区提示（head / chest / stomach / left_arm / right_arm / left_leg / right_leg），
+    /// 并经只读数据口 <c>GET /get_hitbox_stats</c> 与 <c>/get_sl_data.hitbox_summary</c> 输出；
+    /// 关闭时 Harmony 前置与受击监听均为空操作，接口返回 <c>enabled: false</c> 与空汇总。支持热重载立即生效。
+    /// </summary>
+    public bool HitboxStatsEnabled { get; set; } = true;
 }

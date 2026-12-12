@@ -189,6 +189,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 命令输出捕获（patch ServerConsole.AddLog）
         CommandOutputCapture.Init();
 
+        // 枪械命中部位统计（独立 Harmony 实例采集细分区提示 + PlayerEvents.Hurt 汇总）
+        HitboxStatsBridge.Enable(Config.HitboxStatsEnabled);
+
         ValidateConfigFileIntegrity();
         ValidateControlConfig();
 
@@ -427,6 +430,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.BetaAdaptedPluginActions;
 
+        if (diff.Applied.Contains("hitbox_stats_enabled"))
+            HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled);
+
         bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
         TerminalService.Init(after, _configDir, announce: !terminalWasOn);
 
@@ -508,6 +514,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();
         UpdateChecker.Stop();
+        HitboxStatsBridge.Disable();
         CommandOutputCapture.Shutdown();
 
         _enabledOnce = false;
@@ -700,6 +707,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     private void OnWaitingForPlayers()
     {
+        HitboxStatsBridge.Reset();
         ReplayRecorder.EndRound(); // 兜底：若上一局经强制重启结束未触发 RoundEnded，此处后台定稿
         DataCollector.UpdateDataNow();
         MapLayoutService.Clear(); // 上一回合的地图布局失效
@@ -711,6 +719,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     {
         try
         {
+            HitboxStatsBridge.Reset();
             DataCollector.UpdateDataNow();
             MapLayoutService.CaptureLayout(); // 采集本回合随机布局（LCZ/HCZ 每回合不同）
             if (Config.VoiceEnabled)

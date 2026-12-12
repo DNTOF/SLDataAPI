@@ -58,5 +58,7 @@
     <Compile Include="..\..\Services\ConfigLive.cs" Link="ConfigLive.cs" />
     <Compile Include="..\..\Services\LogNoise.cs" Link="LogNoise.cs" />
     <Compile Include="..\..\Services\StartupBanner.cs" Link="StartupBanner.cs" />
+    <Compile Include="..\..\Services\HitboxStatsPolicy.cs" Link="HitboxStatsPolicy.cs" />
+    <Compile Include="..\..\Services\HitboxStatsService.cs" Link="HitboxStatsService.cs" />
   </ItemGroup>
 </Project>

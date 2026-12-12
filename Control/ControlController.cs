@@ -2472,6 +2472,13 @@ public static partial class ControlController
             var effectDoor = Interactables.Interobjects.DoorUtils.DoorPermissionFlags.None;
             foreach (var e in enabled)
                 effectDoor |= HolidayFeatures.EffectDoorPermissions(e);
+            bool isChaosCar = ScpSl15EntityBridge.TryGetChaosCarState(
+                p, includeDriver: true, out var carSnap, out var carPos, out _, out var carRoom, out var carZone);
+            var effectivePos = isChaosCar ? carPos : p.Position;
+            string effectiveRoom = isChaosCar
+                ? (carRoom?.Name.ToString() ?? "")
+                : (p.Room?.Name.ToString() ?? "");
+
             var data = new Dictionary<string, object?>
             {
                 ["nickname"] = p.Nickname,
@@ -2479,14 +2486,14 @@ public static partial class ControlController
                 ["player_id"] = p.PlayerId,
                 ["role"] = p.Role.ToString(),
                 ["health"] = p.Health,
-                ["position"] = new { x = p.Position.x, y = p.Position.y, z = p.Position.z },
-                ["room"] = p.Room?.Name.ToString() ?? "",
+                ["position"] = new { x = effectivePos.x, y = effectivePos.y, z = effectivePos.z },
+                ["room"] = effectiveRoom,
                 ["effects"] = enabled.Select(HolidayFeatures.DescribeEffect).ToList(),
                 ["temporary_bypass"] = HolidayFeatures.DescribeTemporaryBypass(enabled),
                 ["effect_door_permissions"] = effectDoor.ToString(),
             };
             // 扩展字段（逐项容错，读取失败为 null；不含 IP）
-            foreach (var kv in PlayerDataExtras(p))
+            foreach (var kv in PlayerDataExtras(p, carSnap, isChaosCar ? carZone.ToString() : null))
                 data[kv.Key] = kv.Value;
             return (200, Json(true, "ok", data));
         }, out var err);

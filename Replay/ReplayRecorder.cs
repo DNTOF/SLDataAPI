@@ -315,18 +315,51 @@ public static class ReplayRecorder
                 string roomCode = "";
                 string? roomObjName = null;
                 Room? room = null;
-                try { room = p.Room; } catch { }
+                double x = 0.0, zCoord = 0.0, yaw = 0.0;
+                bool isVehicle = ScpSl15EntityBridge.TryGetChaosCarState(
+                    p, includeDriver: false, out _, out var carPos, out var carYaw, out var carRoom, out var carZone);
 
-                try
+                if (isVehicle)
                 {
-                    FacilityZone z = p.Zone;
-                    if (z == FacilityZone.None && room != null)
-                        z = room.Zone;
-                    zoneCode = z.ToString();
+                    x = carPos.x;
+                    zCoord = carPos.z;
+                    yaw = carYaw;
+                    room = carRoom;
+                    zoneCode = carZone.ToString();
                 }
-                catch
+                else
                 {
-                    try { zoneCode = room?.Zone.ToString() ?? ""; } catch { }
+                    try { room = p.Room; } catch { }
+
+                    try
+                    {
+                        FacilityZone z = p.Zone;
+                        if (z == FacilityZone.None && room != null)
+                            z = room.Zone;
+                        zoneCode = z.ToString();
+                    }
+                    catch
+                    {
+                        try { zoneCode = room?.Zone.ToString() ?? ""; } catch { }
+                    }
+
+                    try
+                    {
+                        var pos = p.Position;
+                        x = pos.x;
+                        zCoord = pos.z;
+                    }
+                    catch { }
+
+                    try
+                    {
+                        var cam = p.Camera;
+                        yaw = cam != null ? cam.eulerAngles.y : p.Rotation.eulerAngles.y;
+                    }
+                    catch
+                    {
+                        try { yaw = p.Rotation.eulerAngles.y; } catch { }
+                    }
                 }
 
                 if (room != null)
@@ -338,25 +371,7 @@ public static class ReplayRecorder
                     }
                 }
 
-                double x = 0.0, zCoord = 0.0;
-                try
-                {
-                    var pos = p.Position;
-                    x = pos.x;
-                    zCoord = pos.z;
-                }
-                catch { }
-
-                double yaw = 0.0;
-                try
-                {
-                    var cam = p.Camera;
-                    yaw = cam != null ? cam.eulerAngles.y : p.Rotation.eulerAngles.y;
-                }
-                catch
-                {
-                    try { yaw = p.Rotation.eulerAngles.y; } catch { }
-                }
+                string? disguiseRole = isVehicle ? null : ScpSl15EntityBridge.TryGetScp953DisguiseRole(p);
 
                 list.Add(new ReplayPlayerSample(
                     playerId: playerId,
@@ -371,7 +386,9 @@ public static class ReplayRecorder
                     yaw: yaw,
                     alive: alive,
                     isNpc: isNpc,
-                    roomObjectName: roomObjName));
+                    roomObjectName: roomObjName,
+                    isVehicle: isVehicle,
+                    disguiseRole: disguiseRole));
             }
             catch
             {

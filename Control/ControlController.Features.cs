@@ -588,7 +588,10 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // /control/player/data 扩展字段（不含 IP）
     // ------------------------------------------------------------------
-    private static Dictionary<string, object?> PlayerDataExtras(Player p)
+    private static Dictionary<string, object?> PlayerDataExtras(
+        Player p,
+        ChaosCarStateSnapshot? chaosCar = null,
+        string? zoneOverride = null)
     {
         var extras = new Dictionary<string, object?>
         {
@@ -612,7 +615,9 @@ public static partial class ControlController
                 var s = p.CurrentlySpectating;
                 return s == null ? null! : new { nickname = s.Nickname, userid = s.UserId, player_id = s.PlayerId };
             }),
-            ["zone"] = SafeValue<object>(() => p.Zone.ToString()),
+            ["zone"] = !string.IsNullOrEmpty(zoneOverride)
+                ? zoneOverride
+                : SafeValue<object>(() => p.Zone.ToString()),
             ["is_speaking"] = SafeValue<object>(() => p.IsSpeaking),
             ["is_muted"] = SafeValue<object>(() => p.IsMuted),
             ["is_intercom_muted"] = SafeValue<object>(() => p.IsIntercomMuted),
@@ -623,6 +628,13 @@ public static partial class ControlController
         bool? onLandline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub);
         if (onLandline.HasValue)
             extras["on_landline"] = onLandline.Value;
+
+        var scp953 = ScpSl15EntityBridge.TryGetScp953State(p);
+        if (scp953 != null)
+            extras["scp953"] = scp953;
+
+        if (chaosCar != null)
+            extras["chaos_car"] = chaosCar;
 
         return extras;
     }

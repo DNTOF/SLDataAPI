@@ -180,18 +180,34 @@ public static class DataCollector
                 .Where(p => p.Role != RoleTypeId.None) // 排除尚未分配职业的玩家
                 .OrderBy(p => TeamOrder.ContainsKey(p.Team) ? TeamOrder[p.Team] : 99)
                 .ThenBy(p => p.Role.ToString())
-                .Select(p => new PlayerInfo
+                .Select(p =>
                 {
-                    nickname = Sanitize(p.Nickname),
-                    steam_id = p.UserId ?? "",
-                    role = GetRoleText(p.Role),
-                    team = GetTeamText(p.Team),
-                    x = p.Position.x,
-                    y = p.Position.y,
-                    z = p.Position.z,
-                    role_code = p.Role.ToString(),
-                    team_code = p.Team.ToString(),
-                    on_landline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub)
+                    var pos = p.Position;
+                    ChaosCarSummary? vehicleSummary = null;
+                    if (ScpSl15EntityBridge.TryGetChaosCarState(
+                            p, includeDriver: false, out var carSnap, out var carPos, out _, out _, out _) &&
+                        carSnap != null)
+                    {
+                        pos = carPos;
+                        vehicleSummary = carSnap.ToSummary();
+                    }
+
+                    var scp953Summary = ScpSl15EntityBridge.TryGetScp953State(p)?.ToSummary();
+                    return new PlayerInfo
+                    {
+                        nickname = Sanitize(p.Nickname),
+                        steam_id = p.UserId ?? "",
+                        role = GetRoleText(p.Role),
+                        team = GetTeamText(p.Team),
+                        x = pos.x,
+                        y = pos.y,
+                        z = pos.z,
+                        role_code = p.Role.ToString(),
+                        team_code = p.Team.ToString(),
+                        on_landline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub),
+                        scp953 = scp953Summary,
+                        vehicle = vehicleSummary,
+                    };
                 })
                 .ToList();
 

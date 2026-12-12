@@ -21,32 +21,67 @@ public class HitboxStatsTests : IDisposable
     // ──────────────────── 1. 名称分词与名称分类 ────────────────────
 
     [Theory]
-    [InlineData(HitboxCoarse.Limb, "Left_Arm", "left_arm", "name")]
-    [InlineData(HitboxCoarse.Limb, "arm.L", "left_arm", "name")]
-    [InlineData(HitboxCoarse.Limb, "R_Leg", "right_leg", "name")]
-    [InlineData(HitboxCoarse.Limb, "legR", "right_leg", "name")]
-    [InlineData(HitboxCoarse.Limb, "LArm", "left_arm", "name")]
-    [InlineData(HitboxCoarse.Limb, "RLeg", "right_leg", "name")]
-    [InlineData(HitboxCoarse.Limb, "mixamorig:LeftForeArm", "left_arm", "name")]
-    [InlineData(HitboxCoarse.Limb, "mixamorig:RightUpLeg", "right_leg", "name")]
-    [InlineData(HitboxCoarse.Limb, "leftarm", "left_arm", "name")]
-    [InlineData(HitboxCoarse.Limb, "rightleg", "right_leg", "name")]
-    [InlineData(HitboxCoarse.Limb, "R_Hand", "right_arm", "name")]
-    [InlineData(HitboxCoarse.Limb, "L_Foot", "left_leg", "name")]
-    [InlineData(HitboxCoarse.Limb, "LeftShoulder", "left_arm", "name")]
-    [InlineData(HitboxCoarse.Limb, "RightThigh", "right_leg", "name")]
+    // SCP:SL 14.2.x 实机 9 枪样本（原生粗分区 + 真实骨骼名；Arm.L / Arm.R 原生为 Body）
     [InlineData(HitboxCoarse.Head, "Head", "head", "name")]
+    [InlineData(HitboxCoarse.Body, "Chest", "chest", "name")]
+    [InlineData(HitboxCoarse.Body, "Hip", "stomach", "name")]
+    [InlineData(HitboxCoarse.Body, "Arm.L", "left_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Body, "Arm.R", "right_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Limb, "Thigh.L", "left_thigh", "name")]
+    [InlineData(HitboxCoarse.Limb, "Thigh.R", "right_thigh", "name")]
+    [InlineData(HitboxCoarse.Limb, "leg.L", "left_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "leg.R", "right_calf", "name")]
+    // 小臂 / 手（猜测命名，先于大臂匹配）
+    [InlineData(HitboxCoarse.Body, "ForeArm.L", "left_forearm", "name")]
+    [InlineData(HitboxCoarse.Body, "ForeArm.R", "right_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "Hand.R", "right_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "Hand.L", "left_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "mixamorig:LeftForeArm", "left_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "LowerArm_R", "right_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "lowerarm.L", "left_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "R_Hand", "right_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "Wrist.L", "left_forearm", "name")]
+    [InlineData(HitboxCoarse.Limb, "Elbow.R", "right_forearm", "name")]
+    // 大臂
+    [InlineData(HitboxCoarse.Limb, "Left_Arm", "left_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Limb, "LArm", "left_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Limb, "leftarm", "left_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Limb, "UpperArm.R", "right_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Limb, "Upper_Arm_L", "left_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Limb, "LeftShoulder", "left_upper_arm", "name")]
+    [InlineData(HitboxCoarse.Limb, "Bicep.R", "right_upper_arm", "name")]
+    // 大腿（先于小腿 / leg 匹配）
+    [InlineData(HitboxCoarse.Limb, "mixamorig:RightUpLeg", "right_thigh", "name")]
+    [InlineData(HitboxCoarse.Limb, "RightThigh", "right_thigh", "name")]
+    [InlineData(HitboxCoarse.Limb, "UpperLeg.L", "left_thigh", "name")]
+    [InlineData(HitboxCoarse.Limb, "Upper_Leg_R", "right_thigh", "name")]
+    // 小腿 / 脚
+    [InlineData(HitboxCoarse.Limb, "R_Leg", "right_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "legR", "right_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "RLeg", "right_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "rightleg", "right_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "L_Foot", "left_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "Calf.L", "left_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "Shin.R", "right_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "LowerLeg.L", "left_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "Knee.R", "right_calf", "name")]
+    [InlineData(HitboxCoarse.Limb, "Ankle.L", "left_calf", "name")]
+    // 头
     [InlineData(HitboxCoarse.Head, "Skull_Hitbox", "head", "name")]
     [InlineData(HitboxCoarse.Head, "Neck1", "head", "name")]
-    [InlineData(HitboxCoarse.Body, "Spine", "chest", "name")]
+    // 胸
     [InlineData(HitboxCoarse.Body, "Spine2", "chest", "name")]
     [InlineData(HitboxCoarse.Body, "UpperBody", "chest", "name")]
     [InlineData(HitboxCoarse.Body, "upperbody", "chest", "name")]
+    [InlineData(HitboxCoarse.Body, "UpperChest", "chest", "name")]
     [InlineData(HitboxCoarse.Body, "Chest_Collider", "chest", "name")]
     [InlineData(HitboxCoarse.Body, "Ribs", "chest", "name")]
     [InlineData(HitboxCoarse.Body, "Torso", "chest", "name")]
+    // 腹 / 胯
+    [InlineData(HitboxCoarse.Body, "Spine", "stomach", "name")]
     [InlineData(HitboxCoarse.Body, "Hips", "stomach", "name")]
     [InlineData(HitboxCoarse.Body, "Pelvis", "stomach", "name")]
+    [InlineData(HitboxCoarse.Body, "Waist", "stomach", "name")]
     [InlineData(HitboxCoarse.Body, "LowerBody", "stomach", "name")]
     [InlineData(HitboxCoarse.Body, "lowerbody", "stomach", "name")]
     [InlineData(HitboxCoarse.Body, "LowerSpine", "stomach", "name")]
@@ -106,7 +141,7 @@ public class HitboxStatsTests : IDisposable
         var resBothSides = HitboxStatsPolicy.Classify(
             HitboxCoarse.Limb,
             new HitboxFineHint("Left_Right_Arm", 0, 0.70, 0.25));
-        Assert.Equal(HitboxStatsPolicy.FineRightArm, resBothSides.FineZone);
+        Assert.Equal(HitboxStatsPolicy.FineRightUpperArm, resBothSides.FineZone);
         Assert.Equal(HitboxStatsPolicy.SourceGeometry, resBothSides.Source);
 
         // 名称同时含 chest 与 stomach -> 部位冲突，回退几何高度
@@ -137,14 +172,20 @@ public class HitboxStatsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0.70, -0.20, "left_arm")]
-    [InlineData(0.50, -0.04, "left_arm")]   // 高度边界 0.50 -> arm；横向边界 -0.04 -> left
-    [InlineData(0.70, 0.20, "right_arm")]
-    [InlineData(0.50, 0.04, "right_arm")]   // 高度边界 0.50 -> arm；横向边界 +0.04 -> right
-    [InlineData(0.499, -0.20, "left_leg")]  // 高度 < 0.50 -> leg
-    [InlineData(0.25, -0.10, "left_leg")]
-    [InlineData(0.499, 0.20, "right_leg")]
-    [InlineData(0.20, 0.12, "right_leg")]
+    [InlineData(0.80, -0.20, "left_upper_arm")]
+    [InlineData(0.64, -0.04, "left_upper_arm")]   // 高度边界 0.64 -> 大臂
+    [InlineData(0.80, 0.20, "right_upper_arm")]
+    [InlineData(0.64, 0.0, "right_upper_arm")]    // lateral >= 0 -> 右侧
+    [InlineData(0.639, -0.20, "left_forearm")]    // 高度 [0.50, 0.64) -> 小臂
+    [InlineData(0.50, -0.04, "left_forearm")]     // 高度边界 0.50 -> 手臂
+    [InlineData(0.55, 0.20, "right_forearm")]
+    [InlineData(0.50, 0.04, "right_forearm")]
+    [InlineData(0.499, -0.20, "left_thigh")]      // 高度 < 0.50 -> 腿；>= 0.28 -> 大腿
+    [InlineData(0.28, -0.10, "left_thigh")]       // 大腿边界 0.28
+    [InlineData(0.40, 0.12, "right_thigh")]
+    [InlineData(0.279, 0.20, "right_calf")]       // 高度 < 0.28 -> 小腿
+    [InlineData(0.17, -0.13, "left_calf")]
+    [InlineData(0.20, 0.12, "right_calf")]
     public void Classify_LimbGeometryFallback_ClassifiesArmLegAndSide(
         double heightRatio,
         double lateralMeters,
@@ -159,16 +200,40 @@ public class HitboxStatsTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Forearm", -0.15, "left_arm")]
-    [InlineData("Hand", 0.18, "right_arm")]
-    [InlineData("Thigh", -0.10, "left_leg")]
-    [InlineData("Calf", 0.12, "right_leg")]
+    [InlineData(0.70, -0.20, "left_upper_arm")]
+    [InlineData(0.60, 0.18, "right_upper_arm")]   // 阈值边界：|x| >= 0.18、高度 >= 0.60 -> 大臂
+    [InlineData(0.85, 0.30, "right_upper_arm")]   // 高度上界 0.85 含
+    [InlineData(0.599, -0.18, "left_forearm")]    // 高度 [0.45, 0.60) -> 小臂
+    [InlineData(0.45, 0.25, "right_forearm")]     // 高度下界 0.45 含
+    [InlineData(0.70, -0.179, "chest")]           // |x| < 0.18 -> 回到躯干
+    [InlineData(0.449, 0.30, "stomach")]          // 高度 < 0.45 -> 躯干
+    [InlineData(0.851, 0.30, "chest")]            // 高度 > 0.85 -> 躯干
+    public void Classify_BodyGeometryFallback_DetectsArmsByLateralAndHeight(
+        double heightRatio,
+        double lateralMeters,
+        string expectedFine)
+    {
+        var hint = new HitboxFineHint("Collider_0", 0, heightRatio, lateralMeters);
+        var (coarse, fine, source) = HitboxStatsPolicy.Classify(HitboxCoarse.Body, hint);
+
+        Assert.Equal(HitboxCoarse.Body, coarse);
+        Assert.Equal(expectedFine, fine);
+        Assert.Equal(HitboxStatsPolicy.SourceGeometry, source);
+    }
+
+    [Theory]
+    [InlineData("Forearm", -0.15, "left_forearm")]
+    [InlineData("Hand", 0.18, "right_forearm")]
+    [InlineData("Arm", -0.30, "left_upper_arm")]
+    [InlineData("Thigh", -0.10, "left_thigh")]
+    [InlineData("Calf", 0.12, "right_calf")]
+    [InlineData("Leg", 0.0, "right_calf")]        // lateral >= 0 -> 右侧
     public void Classify_LimbNameWithoutSide_UsesLateralMeters(
         string hitboxName,
         double lateralMeters,
         string expectedFine)
     {
-        // 即使 heightRatio 为 NaN，只要名称给出臂/腿且横向偏移在死区外即可推导细分区
+        // 即使 heightRatio 为 NaN，只要名称给出肢体且横向偏移有限即可推导左右
         var hint = new HitboxFineHint(hitboxName, 2, double.NaN, lateralMeters);
         var (coarse, fine, source) = HitboxStatsPolicy.Classify(HitboxCoarse.Limb, hint);
 
@@ -178,13 +243,10 @@ public class HitboxStatsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0.0)]
-    [InlineData(0.039)]
-    [InlineData(-0.039)]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
     [InlineData(double.NegativeInfinity)]
-    public void Classify_LimbDeadZoneOrNonFiniteLateral_FallsBackToCoarseOnly(double lateralMeters)
+    public void Classify_LimbNonFiniteLateral_FallsBackToCoarseOnly(double lateralMeters)
     {
         // 无名称四肢
         var resNoName = HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("", 0, 0.30, lateralMeters));
@@ -214,6 +276,36 @@ public class HitboxStatsTests : IDisposable
         Assert.Equal(HitboxStatsPolicy.SourceNative, limbRes.Source);
     }
 
+    [Fact]
+    public void Classify_RealShots_CoarseStaysFaithfulToNativeHitboxType()
+    {
+        // 14.2.x 实机校准：Arm.L / Arm.R 原生为 Body，粗分区必须保持 body，细分区改按骨骼名判为大臂
+        var armL = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("Arm.L", 5, 0.6917, -0.2299));
+        Assert.Equal(HitboxCoarse.Body, armL.Coarse);
+        Assert.Equal(HitboxStatsPolicy.FineLeftUpperArm, armL.FineZone);
+        Assert.Equal(HitboxStatsPolicy.SourceName, armL.Source);
+
+        var armR = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("Arm.R", 7, 0.6824, 0.2344));
+        Assert.Equal(HitboxCoarse.Body, armR.Coarse);
+        Assert.Equal(HitboxStatsPolicy.FineRightUpperArm, armR.FineZone);
+        Assert.Equal(HitboxStatsPolicy.SourceName, armR.Source);
+
+        // 未知命名时同样的几何也应落在大臂（|x| >= 0.18、高度 0.68/0.69 >= 0.60）
+        var geoL = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("???", 5, 0.6917, -0.2299));
+        Assert.Equal(HitboxStatsPolicy.FineLeftUpperArm, geoL.FineZone);
+        Assert.Equal(HitboxStatsPolicy.SourceGeometry, geoL.Source);
+        var geoR = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("???", 7, 0.6824, 0.2344));
+        Assert.Equal(HitboxStatsPolicy.FineRightUpperArm, geoR.FineZone);
+
+        // 其余实机样本的几何回退也应落在对应分区
+        Assert.Equal(HitboxStatsPolicy.FineChest, HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("?", 2, 0.747, -0.0142)).FineZone);
+        Assert.Equal(HitboxStatsPolicy.FineStomach, HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("?", 0, 0.5408, 0.0184)).FineZone);
+        Assert.Equal(HitboxStatsPolicy.FineLeftThigh, HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("?", 9, 0.4158, -0.115)).FineZone);
+        Assert.Equal(HitboxStatsPolicy.FineRightThigh, HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("?", 12, 0.3902, 0.1265)).FineZone);
+        Assert.Equal(HitboxStatsPolicy.FineRightCalf, HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("?", 13, 0.1738, 0.1762)).FineZone);
+        Assert.Equal(HitboxStatsPolicy.FineLeftCalf, HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("?", 10, 0.1714, -0.1304)).FineZone);
+    }
+
     // ──────────────────── 3. 原生权威冲突与无 Hint 降级 ────────────────────
 
     [Fact]
@@ -225,22 +317,31 @@ public class HitboxStatsTests : IDisposable
         Assert.Equal(HitboxStatsPolicy.FineHead, headConflict.FineZone);
         Assert.Equal(HitboxStatsPolicy.SourceNative, headConflict.Source);
 
-        // 名称说是 Head（如霰弹枪击中头部但游戏将 Hitbox 重写为 Body）=> 忽略 Head 名称，走 Body 几何
-        var bodyConflictChest = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("Head", 0, 0.85, 0.0));
-        Assert.Equal(HitboxCoarse.Body, bodyConflictChest.Coarse);
-        Assert.Equal(HitboxStatsPolicy.FineChest, bodyConflictChest.FineZone);
-        Assert.Equal(HitboxStatsPolicy.SourceGeometry, bodyConflictChest.Source);
+        // 明确解剖名称优先于原生粗分区得到细分区，但 coarse 始终保持原生值
+        var bodyNamedArm = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("Left_Arm"));
+        Assert.Equal(HitboxCoarse.Body, bodyNamedArm.Coarse);
+        Assert.Equal(HitboxStatsPolicy.FineLeftUpperArm, bodyNamedArm.FineZone);
+        Assert.Equal(HitboxStatsPolicy.SourceName, bodyNamedArm.Source);
 
-        var bodyConflictNoGeo = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("Left_Arm"));
-        Assert.Equal(HitboxCoarse.Body, bodyConflictNoGeo.Coarse);
-        Assert.Null(bodyConflictNoGeo.FineZone);
-        Assert.Equal(HitboxStatsPolicy.SourceNative, bodyConflictNoGeo.Source);
+        var bodyNamedHead = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("Head", 0, 0.85, 0.0));
+        Assert.Equal(HitboxCoarse.Body, bodyNamedHead.Coarse);
+        Assert.Equal(HitboxStatsPolicy.FineHead, bodyNamedHead.FineZone);
 
-        // 名称说是 Chest，但原生是 Limb => 忽略 Chest 名称，走 Limb 几何
-        var limbConflict = HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("Chest", 0, 0.30, -0.25));
-        Assert.Equal(HitboxCoarse.Limb, limbConflict.Coarse);
-        Assert.Equal(HitboxStatsPolicy.FineLeftLeg, limbConflict.FineZone);
-        Assert.Equal(HitboxStatsPolicy.SourceGeometry, limbConflict.Source);
+        var limbNamedChest = HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("Chest", 0, 0.30, -0.25));
+        Assert.Equal(HitboxCoarse.Limb, limbNamedChest.Coarse);
+        Assert.Equal(HitboxStatsPolicy.FineChest, limbNamedChest.FineZone);
+
+        // 名称不可识别时才走几何回退，且 coarse 不变
+        var limbGeo = HitboxStatsPolicy.Classify(HitboxCoarse.Limb, new HitboxFineHint("Collider", 0, 0.30, -0.25));
+        Assert.Equal(HitboxCoarse.Limb, limbGeo.Coarse);
+        Assert.Equal(HitboxStatsPolicy.FineLeftThigh, limbGeo.FineZone);
+        Assert.Equal(HitboxStatsPolicy.SourceGeometry, limbGeo.Source);
+
+        // 无几何的 Body + 无名称 => 仅粗分区
+        var bodyBare = HitboxStatsPolicy.Classify(HitboxCoarse.Body, new HitboxFineHint("garbage"));
+        Assert.Equal(HitboxCoarse.Body, bodyBare.Coarse);
+        Assert.Null(bodyBare.FineZone);
+        Assert.Equal(HitboxStatsPolicy.SourceNative, bodyBare.Source);
     }
 
     [Fact]
@@ -264,14 +365,14 @@ public class HitboxStatsTests : IDisposable
         var atk = new HitboxPlayerKey(1, "u1@steam", "Shooter");
         var vic = new HitboxPlayerKey(2, "u2@steam", "Target");
 
-        // 覆盖全部 7 个细分区
+        // 覆盖 11 个解剖细分区中的 9 个（其中 Arm.L / Arm.R 原生粗分区为 Body）
         svc.RecordHit(atk, vic, "GunE11SR", 80.0, HitboxCoarse.Head, new HitboxFineHint("Head"));
-        svc.RecordHit(atk, vic, "GunE11SR", 40.0, HitboxCoarse.Body, new HitboxFineHint("Spine"));
-        svc.RecordHit(atk, vic, "GunE11SR", 35.0, HitboxCoarse.Body, new HitboxFineHint("Hips"));
-        svc.RecordHit(atk, vic, "GunE11SR", 25.0, HitboxCoarse.Limb, new HitboxFineHint("Left_Arm"));
-        svc.RecordHit(atk, vic, "GunE11SR", 25.0, HitboxCoarse.Limb, new HitboxFineHint("arm.R"));
-        svc.RecordHit(atk, vic, "GunE11SR", 20.0, HitboxCoarse.Limb, new HitboxFineHint("L_Leg"));
-        svc.RecordHit(atk, vic, "GunE11SR", 20.0, HitboxCoarse.Limb, new HitboxFineHint("legR"));
+        svc.RecordHit(atk, vic, "GunE11SR", 40.0, HitboxCoarse.Body, new HitboxFineHint("Chest"));
+        svc.RecordHit(atk, vic, "GunE11SR", 35.0, HitboxCoarse.Body, new HitboxFineHint("Hip"));
+        svc.RecordHit(atk, vic, "GunE11SR", 25.0, HitboxCoarse.Body, new HitboxFineHint("Arm.L", 5, 0.6917, -0.2299));
+        svc.RecordHit(atk, vic, "GunE11SR", 25.0, HitboxCoarse.Body, new HitboxFineHint("Arm.R", 7, 0.6824, 0.2344));
+        svc.RecordHit(atk, vic, "GunE11SR", 20.0, HitboxCoarse.Limb, new HitboxFineHint("Thigh.L"));
+        svc.RecordHit(atk, vic, "GunE11SR", 20.0, HitboxCoarse.Limb, new HitboxFineHint("leg.R"));
 
         JObject snapFine = svc.BuildSnapshot(enabled: true, fineCaptureStatus: "active", roundStarted: true);
         JObject sumFine = (JObject)snapFine["summary"]!;
@@ -294,19 +395,26 @@ public class HitboxStatsTests : IDisposable
         JObject coarse = (JObject)sumFine["coarse"]!;
         JObject fine = (JObject)sumFine["fine"]!;
 
-        // 细分区严格汇总到粗分区
-        Assert.Equal((int)coarse["head"]!["hits"]!, (int)fine["head"]!["hits"]!);
-        Assert.Equal((int)coarse["body"]!["hits"]!, (int)fine["chest"]!["hits"]! + (int)fine["stomach"]!["hits"]!);
-        Assert.Equal(
-            (int)coarse["limb"]!["hits"]!,
-            (int)fine["left_arm"]!["hits"]! + (int)fine["right_arm"]!["hits"]! +
-            (int)fine["left_leg"]!["hits"]! + (int)fine["right_leg"]!["hits"]!);
+        // 粗分区忠实于原生：Arm.L / Arm.R 仍计入 body（4 枪），limb 仅两枪腿
+        Assert.Equal(1, (int)coarse["head"]!["hits"]!);
+        Assert.Equal(4, (int)coarse["body"]!["hits"]!);
+        Assert.Equal(2, (int)coarse["limb"]!["hits"]!);
+        Assert.Equal(125.0, (double)coarse["body"]!["damage"]!);
 
-        Assert.Equal((double)coarse["body"]!["damage"]!, (double)fine["chest"]!["damage"]! + (double)fine["stomach"]!["damage"]!);
-        Assert.Equal(
-            (double)coarse["limb"]!["damage"]!,
-            (double)fine["left_arm"]!["damage"]! + (double)fine["right_arm"]!["damage"]! +
-            (double)fine["left_leg"]!["damage"]! + (double)fine["right_leg"]!["damage"]!);
+        // 细分区按解剖名：手臂不再被并入胸部
+        Assert.Equal(1, (int)fine["head"]!["hits"]!);
+        Assert.Equal(1, (int)fine["chest"]!["hits"]!);
+        Assert.Equal(1, (int)fine["stomach"]!["hits"]!);
+        Assert.Equal(1, (int)fine["left_upper_arm"]!["hits"]!);
+        Assert.Equal(1, (int)fine["right_upper_arm"]!["hits"]!);
+        Assert.Equal(0, (int)fine["left_forearm"]!["hits"]!);
+        Assert.Equal(0, (int)fine["right_forearm"]!["hits"]!);
+        Assert.Equal(1, (int)fine["left_thigh"]!["hits"]!);
+        Assert.Equal(1, (int)fine["right_calf"]!["hits"]!);
+        Assert.Equal(0, (int)fine["right_thigh"]!["hits"]!);
+        Assert.Equal(0, (int)fine["left_calf"]!["hits"]!);
+        Assert.Equal(25.0, (double)fine["left_upper_arm"]!["damage"]!);
+        Assert.Equal(7, AllFineHits(fine));
 
         // 百分比求和约等于 100%（允许 1 位小数舍入误差）
         double coarseHitPctSum = HitboxStatsPolicy.AllCoarseZones.Sum(z => (double)coarse[z]!["hit_percent"]!);
@@ -321,7 +429,7 @@ public class HitboxStatsTests : IDisposable
 
         // 再加入无细分区命中（body-only 与 limb 死区）-> granularity 变为 mixed，粗分区仍包含细分区+仅粗分区
         svc.RecordHit(atk, vic, "GunE11SR", 30.0, HitboxCoarse.Body, null);
-        svc.RecordHit(atk, vic, "GunE11SR", 15.0, HitboxCoarse.Limb, new HitboxFineHint("Arm", 0, 0.7, 0.01));
+        svc.RecordHit(atk, vic, "GunE11SR", 15.0, HitboxCoarse.Limb, new HitboxFineHint("Arm", 0, 0.7, double.NaN));
 
         JObject snapMixed = svc.BuildSnapshot(enabled: true, fineCaptureStatus: "active", roundStarted: true);
         JObject sumMixed = (JObject)snapMixed["summary"]!;
@@ -332,11 +440,9 @@ public class HitboxStatsTests : IDisposable
 
         JObject mixedCoarse = (JObject)sumMixed["coarse"]!;
         JObject mixedFine = (JObject)sumMixed["fine"]!;
-        Assert.Equal((int)mixedFine["chest"]!["hits"]! + (int)mixedFine["stomach"]!["hits"]! + 1, (int)mixedCoarse["body"]!["hits"]!);
-        Assert.Equal(
-            (int)mixedFine["left_arm"]!["hits"]! + (int)mixedFine["right_arm"]!["hits"]! +
-            (int)mixedFine["left_leg"]!["hits"]! + (int)mixedFine["right_leg"]!["hits"]! + 1,
-            (int)mixedCoarse["limb"]!["hits"]!);
+        Assert.Equal(5, (int)mixedCoarse["body"]!["hits"]!);   // Chest、Hip、Arm.L、Arm.R + 1 条无细分区
+        Assert.Equal(3, (int)mixedCoarse["limb"]!["hits"]!);   // 2 条腿 + 1 条无左右侧的 Arm
+        Assert.Equal(7, AllFineHits(mixedFine));
 
         // fine 百分比仍以 fine_hits 为分母，总和约 100%，且每项在 [0, 100]
         double mixedFinePctSum = HitboxStatsPolicy.AllFineZones.Sum(z => (double)mixedFine[z]!["hit_percent"]!);
@@ -346,6 +452,14 @@ public class HitboxStatsTests : IDisposable
             Assert.InRange((double)mixedFine[z]!["hit_percent"]!, 0.0, 100.0);
             Assert.InRange((double)mixedFine[z]!["damage_percent"]!, 0.0, 100.0);
         }
+    }
+
+    private static int AllFineHits(JObject fine)
+    {
+        int sum = 0;
+        foreach (string z in HitboxStatsPolicy.AllFineZones)
+            sum += (int)fine[z]!["hits"]!;
+        return sum;
     }
 
     [Fact]
@@ -389,7 +503,7 @@ public class HitboxStatsTests : IDisposable
         var anon2 = new HitboxPlayerKey(31, "", "Dummy31");              // 空 userId -> pid:31
 
         svc.RecordHit(alice1, bob, "GunAK", 60.0, HitboxCoarse.Head, new HitboxFineHint("Head"));
-        svc.RecordHit(bob, alice2, "GunFSP9", 22.0, HitboxCoarse.Body, new HitboxFineHint("Spine"));
+        svc.RecordHit(bob, alice2, "GunFSP9", 22.0, HitboxCoarse.Body, new HitboxFineHint("Chest"));
         svc.RecordHit(anon1, anon2, "GunCOM18", 18.0, HitboxCoarse.Limb, new HitboxFineHint("Left_Leg"));
 
         JObject snap = svc.BuildSnapshot();
@@ -444,7 +558,7 @@ public class HitboxStatsTests : IDisposable
             var v = new HitboxPlayerKey(200 + i, $"v{i}@steam", $"V{i}");
             var hint = i % 2 == 0
                 ? new HitboxFineHint("Head", i, 0.92, 0.0)
-                : new HitboxFineHint("Spine", i, double.NaN, double.NaN);
+                : new HitboxFineHint("Chest", i, double.NaN, double.NaN);
             svc.RecordHit(a, v, $"Gun_{i % 5}", 10.0 + i, i % 2 == 0 ? HitboxCoarse.Head : HitboxCoarse.Body, hint);
         }
 
@@ -535,7 +649,7 @@ public class HitboxStatsTests : IDisposable
                 HitboxFineHint h = c switch
                 {
                     HitboxCoarse.Head => new HitboxFineHint("Head"),
-                    HitboxCoarse.Body => new HitboxFineHint("Spine"),
+                    HitboxCoarse.Body => new HitboxFineHint("Chest"),
                     _ => new HitboxFineHint("Left_Arm"),
                 };
                 svc.RecordHit(atk, vic, "GunE11SR", 10.0, c, h);
@@ -579,7 +693,7 @@ public class HitboxStatsTests : IDisposable
         var p1 = new HitboxPlayerKey(5, "76561198000000001@steam", "Alpha");
         var p2 = new HitboxPlayerKey(6, "76561198000000002@steam", "Bravo");
 
-        svc.RecordHit(p1, p2, "GunLogicer", 30.0, HitboxCoarse.Body, new HitboxFineHint("Spine"));
+        svc.RecordHit(p1, p2, "GunLogicer", 30.0, HitboxCoarse.Body, new HitboxFineHint("Chest"));
         svc.RecordHit(p2, p1, "GunRevolver", 90.0, HitboxCoarse.Head, new HitboxFineHint("Head"));
 
         // 默认不含 recent
@@ -680,7 +794,7 @@ public class HitboxStatsTests : IDisposable
         var a = new HitboxPlayerKey(1, "a@steam", "A");
         var b = new HitboxPlayerKey(2, "b@steam", "B");
         svc.RecordHit(a, b, "GunE11SR", 80.0, HitboxCoarse.Head, new HitboxFineHint("Head"));
-        svc.RecordHit(a, b, "GunE11SR", 30.0, HitboxCoarse.Body, new HitboxFineHint("Spine"));
+        svc.RecordHit(a, b, "GunE11SR", 30.0, HitboxCoarse.Body, new HitboxFineHint("Chest"));
         svc.RecordHit(a, b, "GunE11SR", 30.0, HitboxCoarse.Body, new HitboxFineHint("Hips"));
         svc.RecordHit(a, b, "GunE11SR", 20.0, HitboxCoarse.Limb, new HitboxFineHint("Left_Leg"));
 

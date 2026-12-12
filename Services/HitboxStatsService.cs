@@ -106,7 +106,7 @@ public readonly struct HitboxStatsQuery
 ///     "granularity": "fine" | "mixed" | "coarse" | "none",
 ///     "fine_hits": 0, "coarse_only_hits": 0,
 ///     "coarse": { "head": Z, "body": Z, "limb": Z },
-///     "fine": { "head": Z, "chest": Z, "stomach": Z, "left_arm": Z, "right_arm": Z, "left_leg": Z, "right_leg": Z, "unknown": Z },
+///     "fine": { "head": Z, "chest": Z, "stomach": Z, "left_upper_arm": Z, "left_forearm": Z, "right_upper_arm": Z, "right_forearm": Z, "left_thigh": Z, "left_calf": Z, "right_thigh": Z, "right_calf": Z, "unknown": Z },
 ///     "by_weapon": [ { "weapon": "...", "hits": 0, "damage": 0.0, "headshots": 0, "headshot_rate": 0.0 } ]
 ///   },
 ///   "players": [ { "player_id": 1, "user_id": "...", "nickname": "...", "dealt": BLOCK, "taken": BLOCK } ],
@@ -116,7 +116,8 @@ public readonly struct HitboxStatsQuery
 /// </code>
 /// 其中 <c>Z = { "hits": int, "damage": number(1位小数), "hit_percent": number(0.0-100.0), "damage_percent": number(0.0-100.0) }</c>；
 /// 粗分区百分比以 <c>total_hits</c>/<c>total_damage</c> 为分母；细分区百分比以 <c>fine_hits</c>/<c>fine_damage</c> 为分母。
-/// 细分区计数始终汇总进对应原生粗分区（<c>coarse.body.hits = chest + stomach + body_only</c> 等）。
+/// 粗分区忠实于游戏原生 <c>HitboxType</c>；细分区优先按解剖骨骼名称推导，因此可能与粗分区不严格嵌套
+/// （例如游戏把 <c>Arm.L</c> / <c>Arm.R</c> 标为 Body，细分区仍计入 <c>left_upper_arm</c> / <c>right_upper_arm</c>）。
 /// </summary>
 public sealed class HitboxStatsService
 {
@@ -544,10 +545,9 @@ public sealed class HitboxStatsService
         public readonly int[] CoarseHits = new int[3];
         public readonly double[] CoarseDamage = new double[3];
 
-        // Fine 顺序与 HitboxStatsPolicy.AllFineZones 对齐:
-        // 0=head, 1=chest, 2=stomach, 3=left_arm, 4=right_arm, 5=left_leg, 6=right_leg, 7=unknown
-        public readonly int[] FineZoneHits = new int[8];
-        public readonly double[] FineZoneDamage = new double[8];
+        // Fine 顺序与 HitboxStatsPolicy.AllFineZones 对齐（11 个解剖分区 + 末位 unknown 兜底桶）
+        public readonly int[] FineZoneHits = new int[HitboxStatsPolicy.AllFineZones.Length];
+        public readonly double[] FineZoneDamage = new double[HitboxStatsPolicy.AllFineZones.Length];
 
         public int TotalHits;
         public double TotalDamage;
@@ -593,17 +593,8 @@ public sealed class HitboxStatsService
 
         private static int ResolveFineIndex(string fineZone)
         {
-            switch (fineZone)
-            {
-                case HitboxStatsPolicy.FineHead: return 0;
-                case HitboxStatsPolicy.FineChest: return 1;
-                case HitboxStatsPolicy.FineStomach: return 2;
-                case HitboxStatsPolicy.FineLeftArm: return 3;
-                case HitboxStatsPolicy.FineRightArm: return 4;
-                case HitboxStatsPolicy.FineLeftLeg: return 5;
-                case HitboxStatsPolicy.FineRightLeg: return 6;
-                default: return 7; // unknown 兜底桶
-            }
+            int idx = Array.IndexOf(HitboxStatsPolicy.AllFineZones, fineZone);
+            return idx >= 0 ? idx : HitboxStatsPolicy.AllFineZones.Length - 1; // unknown 兜底桶
         }
     }
 

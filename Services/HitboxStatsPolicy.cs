@@ -56,10 +56,13 @@ public sealed class HitboxFineHint
 /// <summary>单次命中的分类结果（原生粗分区 + 可选细分区 + 细分区判定来源）。</summary>
 public readonly struct HitboxClassification
 {
+    /// <summary>忠实于游戏原生 <c>HitboxType</c> 的粗分区（用于伤害机制分类，永不被细分区覆盖）。</summary>
     public HitboxCoarse Coarse { get; }
 
     /// <summary>
-    /// 细分区名称（<c>head</c> / <c>chest</c> / <c>stomach</c> / <c>left_arm</c> / <c>right_arm</c> / <c>left_leg</c> / <c>right_leg</c>）；
+    /// 细分区名称（11 个解剖分区：<c>head</c> / <c>chest</c> / <c>stomach</c> /
+    /// <c>left_upper_arm</c> / <c>left_forearm</c> / <c>right_upper_arm</c> / <c>right_forearm</c> /
+    /// <c>left_thigh</c> / <c>left_calf</c> / <c>right_thigh</c> / <c>right_calf</c>）；
     /// 无法可靠推导时为 <c>null</c>（该次命中仅计入原生粗分区）。
     /// </summary>
     public string? FineZone { get; }
@@ -86,26 +89,41 @@ public readonly struct HitboxClassification
 /// 命中部位分类策略（纯逻辑，无 Unity / LabAPI 依赖，可供单元测试直接链接）。
 ///
 /// 核心原则：
-///   1. 游戏原生粗分区（<see cref="HitboxCoarse"/>）始终为权威结果，细分区必须与之一致：
-///      <c>Head</c> 仅允许 <c>head</c>；<c>Body</c> 仅允许 <c>chest</c> / <c>stomach</c>；
-///      <c>Limb</c> 仅允许 <c>left_arm</c> / <c>right_arm</c> / <c>left_leg</c> / <c>right_leg</c>。
-///   2. 优先使用 Hitbox 名称分词（忽略大小写、按非字母数字与驼峰拆分），仅在与原生粗分区一致时采纳。
-///   3. 名称未提供左右侧（或名称不可识别 / 与原生粗分区冲突）时，按几何提示回退：
-///      - 横向偏移 <c>LateralMeters</c>（受击者局部 +X = 受击者右侧）：<c>|x| &lt; 0.04 m</c> 视为中心死区无左右；
-///      - 躯干高度 <c>HeightRatio</c>：<c>&gt;= 0.62</c> 判为 <c>chest</c>，否则判为 <c>stomach</c>；
-///      - 四肢高度 <c>HeightRatio</c>：<c>&lt; 0.50</c> 判为腿部，否则判为手臂，并结合横向偏移判左右；无法判左右则仅计粗分区。
-///   4. 任何缺失 / NaN / Infinity / 乱码输入均不抛出异常，安全降级为 <c>(nativeCoarse, null, "native")</c>。
+///   1. 粗分区（<see cref="HitboxCoarse"/>）始终原样忠实于游戏原生 <c>HitboxType</c>，用于伤害机制分类；
+///   2. 细分区优先采用明确的解剖骨骼名称（忽略大小写、按非字母数字与驼峰拆分），
+///      即使原生粗分区为 <c>Body</c> 也采纳（例如游戏把 <c>Arm.L</c> / <c>Arm.R</c> 标为 Body，细分区仍判为 <c>left_upper_arm</c> / <c>right_upper_arm</c>）；
+///      原生爆头（<c>Head</c>）仍权威对应 <c>head</c>；
+///   3. 名称含肢体但无左右侧时，按受击者局部横向偏移 <c>LateralMeters</c> 判定（<c>&gt;= 0</c> 为右侧，<c>&lt; 0</c> 为左侧）；
+///   4. 名称缺失 / 不可识别 / 冲突时按几何回退：
+///      - Body：<c>|x| &gt;= 0.18 m</c> 且高度在 <c>[0.45, 0.85]</c> 判为手臂（高度 <c>&gt;= 0.60</c> 为大臂，否则小臂），否则高度 <c>&gt;= 0.62</c> 为胸，其余为腹；
+///      - Limb：高度 <c>&gt;= 0.50</c> 为手臂（<c>&gt;= 0.64</c> 大臂，否则小臂），否则为腿（<c>&gt;= 0.28</c> 大腿，否则小腿），并按横向偏移判左右；
+///   5. 任何缺失 / NaN / Infinity / 乱码输入均不抛出异常，安全降级为 <c>(nativeCoarse, null, "native")</c>。
 /// </summary>
 public static class HitboxStatsPolicy
 {
     /// <summary>躯干细分区高度阈值：相对身高比例 <c>&gt;= 0.62</c> 判为胸部（chest），否则判为腹部（stomach）。</summary>
     public const double ChestHeightThreshold = 0.62;
 
-    /// <summary>四肢无名称回退高度阈值：相对身高比例 <c>&lt; 0.50</c> 判为腿部（leg），否则判为手臂（arm）。</summary>
+    /// <summary>四肢无名称回退高度阈值：相对身高比例 <c>&lt; 0.50</c> 判为腿部，否则判为手臂。</summary>
     public const double LimbLegHeightThreshold = 0.50;
 
-    /// <summary>受击者局部横向中心死区半径（米）：<c>|LateralMeters| &lt; 0.04</c> 时视为无法可靠区分左右侧。</summary>
-    public const double LateralDeadZoneMeters = 0.04;
+    /// <summary>四肢手臂高度阈值：<c>&gt;= 0.64</c> 判为大臂，否则判为小臂。</summary>
+    public const double LimbUpperArmHeightThreshold = 0.64;
+
+    /// <summary>四肢腿部高度阈值：<c>&gt;= 0.28</c> 判为大腿，否则判为小腿。</summary>
+    public const double LimbThighHeightThreshold = 0.28;
+
+    /// <summary>躯干（Body）几何回退判为手臂所需的横向偏移下限（米）。</summary>
+    public const double BodyArmLateralThreshold = 0.18;
+
+    /// <summary>躯干（Body）几何回退判为手臂的高度区间下限。</summary>
+    public const double BodyArmHeightMin = 0.45;
+
+    /// <summary>躯干（Body）几何回退判为手臂的高度区间上限。</summary>
+    public const double BodyArmHeightMax = 0.85;
+
+    /// <summary>躯干（Body）几何回退手臂内大臂高度阈值：<c>&gt;= 0.60</c> 为大臂，否则为小臂。</summary>
+    public const double BodyUpperArmHeightThreshold = 0.60;
 
     /// <summary>名称分词扫描的最大字符数，防止异常超长名称占用 CPU。</summary>
     private const int MaxNameScanLength = 256;
@@ -119,10 +137,14 @@ public static class HitboxStatsPolicy
     public const string FineHead = "head";
     public const string FineChest = "chest";
     public const string FineStomach = "stomach";
-    public const string FineLeftArm = "left_arm";
-    public const string FineRightArm = "right_arm";
-    public const string FineLeftLeg = "left_leg";
-    public const string FineRightLeg = "right_leg";
+    public const string FineLeftUpperArm = "left_upper_arm";
+    public const string FineLeftForearm = "left_forearm";
+    public const string FineRightUpperArm = "right_upper_arm";
+    public const string FineRightForearm = "right_forearm";
+    public const string FineLeftThigh = "left_thigh";
+    public const string FineLeftCalf = "left_calf";
+    public const string FineRightThigh = "right_thigh";
+    public const string FineRightCalf = "right_calf";
     public const string FineUnknown = "unknown";
 
     // 推导来源稳定标识
@@ -137,15 +159,20 @@ public static class HitboxStatsPolicy
         CoarseLimb,
     };
 
+    /// <summary>全部细分区键名（11 个解剖分区 + unknown 兜底桶，顺序即统计桶下标）。</summary>
     public static readonly string[] AllFineZones =
     {
         FineHead,
         FineChest,
         FineStomach,
-        FineLeftArm,
-        FineRightArm,
-        FineLeftLeg,
-        FineRightLeg,
+        FineLeftUpperArm,
+        FineLeftForearm,
+        FineRightUpperArm,
+        FineRightForearm,
+        FineLeftThigh,
+        FineLeftCalf,
+        FineRightThigh,
+        FineRightCalf,
         FineUnknown,
     };
 
@@ -154,8 +181,10 @@ public static class HitboxStatsPolicy
         Head,
         Chest,
         Stomach,
-        Arm,
-        Leg,
+        UpperArm,
+        Forearm,
+        Thigh,
+        Calf,
     }
 
     private enum NameSide
@@ -164,30 +193,27 @@ public static class HitboxStatsPolicy
         Right,
     }
 
-    private static readonly HashSet<string> HeadTokens = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "head", "skull", "neck", "cranium", "face",
-    };
+    private static readonly Dictionary<string, NameZoneClass> WordZones = BuildWordZones();
 
-    private static readonly HashSet<string> ChestTokens = new HashSet<string>(StringComparer.Ordinal)
+    private static Dictionary<string, NameZoneClass> BuildWordZones()
     {
-        "chest", "spine", "torso", "ribs", "rib", "ribcage", "upperbody", "upperchest", "thorax", "pectoral",
-    };
+        var map = new Dictionary<string, NameZoneClass>(StringComparer.Ordinal);
 
-    private static readonly HashSet<string> StomachTokens = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "stomach", "belly", "abdomen", "abdominal", "hips", "hip", "pelvis", "pelvic", "lowerbody", "waist", "groin", "gut",
-    };
+        void Add(NameZoneClass zone, params string[] words)
+        {
+            foreach (string w in words)
+                map[w] = zone;
+        }
 
-    private static readonly HashSet<string> ArmTokens = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "arm", "arms", "shoulder", "forearm", "elbow", "hand", "wrist", "bicep", "upperarm", "lowerarm", "clavicle",
-    };
-
-    private static readonly HashSet<string> LegTokens = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "leg", "legs", "thigh", "calf", "shin", "knee", "foot", "feet", "ankle", "upperleg", "lowerleg",
-    };
+        Add(NameZoneClass.Head, "head", "skull", "neck", "cranium", "face");
+        Add(NameZoneClass.Chest, "chest", "upperchest", "torso", "ribs", "rib", "ribcage", "upperbody", "thorax", "pectoral");
+        Add(NameZoneClass.Stomach, "stomach", "belly", "abdomen", "abdominal", "hips", "hip", "pelvis", "pelvic", "lowerbody", "waist", "groin", "gut");
+        Add(NameZoneClass.Forearm, "forearm", "lowerarm", "hand", "hands", "wrist", "elbow");
+        Add(NameZoneClass.UpperArm, "arm", "arms", "upperarm", "shoulder", "bicep", "clavicle");
+        Add(NameZoneClass.Thigh, "thigh", "upperleg", "upleg");
+        Add(NameZoneClass.Calf, "calf", "shin", "lowerleg", "foot", "feet", "ankle", "knee", "leg", "legs");
+        return map;
+    }
 
     /// <summary>粗分区枚举转稳定 JSON 键名。</summary>
     public static string CoarseToString(HitboxCoarse coarse)
@@ -200,16 +226,12 @@ public static class HitboxStatsPolicy
         }
     }
 
-    /// <summary>是否为 7 个有效细分区之一（不含 <c>unknown</c>）。</summary>
+    /// <summary>是否为 11 个有效解剖细分区之一（不含 <c>unknown</c>）。</summary>
     public static bool IsCanonicalFineZone(string? fineZone)
     {
-        return fineZone == FineHead
-            || fineZone == FineChest
-            || fineZone == FineStomach
-            || fineZone == FineLeftArm
-            || fineZone == FineRightArm
-            || fineZone == FineLeftLeg
-            || fineZone == FineRightLeg;
+        if (fineZone == null || fineZone == FineUnknown)
+            return false;
+        return Array.IndexOf(AllFineZones, fineZone) >= 0;
     }
 
     /// <summary>判断双精度浮点数是否有限（兼容 net48，替代 <c>double.IsFinite</c>）。</summary>
@@ -270,7 +292,7 @@ public static class HitboxStatsPolicy
     }
 
     /// <summary>
-    /// 根据权威原生粗分区与可选细分区提示，推导细分区及推导来源。
+    /// 根据游戏原生粗分区与可选细分区提示，推导细分区及推导来源（粗分区原样保留）。
     /// </summary>
     public static HitboxClassification Classify(HitboxCoarse nativeCoarse, HitboxFineHint? hint)
     {
@@ -285,87 +307,89 @@ public static class HitboxStatsPolicy
             return new HitboxClassification(nativeCoarse, null, SourceNative);
 
         ParseNameHints(hint.HitboxName, out NameZoneClass? nameZone, out NameSide? nameSide);
-        bool hasHeight = IsFinite(hint.HeightRatio);
+        NameSide? lateralSide = DeriveSideFromLateral(hint.LateralMeters);
 
-        switch (nativeCoarse)
+        // 原生爆头唯一对应 head：名称一致标 name，否则以原生权威回落 head(native)
+        if (nativeCoarse == HitboxCoarse.Head)
         {
-            case HitboxCoarse.Head:
-            {
-                // 原生爆头唯一对应 head；若名称一致标为 name，名称冲突或不可识别时仍以原生权威回落为 head(native)
-                if (nameZone == NameZoneClass.Head)
-                    return new HitboxClassification(HitboxCoarse.Head, FineHead, SourceName);
-                return new HitboxClassification(HitboxCoarse.Head, FineHead, SourceNative);
-            }
-
-            case HitboxCoarse.Body:
-            {
-                // 第 1 步：仅采纳与 Body 一致的胸/腹名称词元
-                if (nameZone == NameZoneClass.Chest)
-                    return new HitboxClassification(HitboxCoarse.Body, FineChest, SourceName);
-                if (nameZone == NameZoneClass.Stomach)
-                    return new HitboxClassification(HitboxCoarse.Body, FineStomach, SourceName);
-
-                // 第 3 步：几何高度回退
-                if (hasHeight)
-                {
-                    string zone = hint.HeightRatio >= ChestHeightThreshold ? FineChest : FineStomach;
-                    return new HitboxClassification(HitboxCoarse.Body, zone, SourceGeometry);
-                }
-
-                return new HitboxClassification(HitboxCoarse.Body, null, SourceNative);
-            }
-
-            case HitboxCoarse.Limb:
-            {
-                // 第 1 步：仅采纳与 Limb 一致的臂/腿名称词元
-                if (nameZone == NameZoneClass.Arm || nameZone == NameZoneClass.Leg)
-                {
-                    if (nameSide.HasValue)
-                        return new HitboxClassification(HitboxCoarse.Limb, CombineLimb(nameSide.Value, nameZone.Value), SourceName);
-
-                    // 第 2 步：名称给出臂/腿但无左右，按受击者局部横向偏移判定左右
-                    NameSide? lateralSide = DeriveSideFromLateral(hint.LateralMeters);
-                    if (lateralSide.HasValue)
-                        return new HitboxClassification(HitboxCoarse.Limb, CombineLimb(lateralSide.Value, nameZone.Value), SourceGeometry);
-
-                    return new HitboxClassification(HitboxCoarse.Limb, null, SourceNative);
-                }
-
-                // 第 3 步：无有效四肢名称时，结合高度（<0.50 腿 / 否则臂）与横向偏移（死区外）推导
-                if (!hasHeight)
-                    return new HitboxClassification(HitboxCoarse.Limb, null, SourceNative);
-
-                NameSide? fallbackSide = DeriveSideFromLateral(hint.LateralMeters);
-                if (!fallbackSide.HasValue)
-                    return new HitboxClassification(HitboxCoarse.Limb, null, SourceNative);
-
-                NameZoneClass geoLimb = hint.HeightRatio < LimbLegHeightThreshold
-                    ? NameZoneClass.Leg
-                    : NameZoneClass.Arm;
-                return new HitboxClassification(HitboxCoarse.Limb, CombineLimb(fallbackSide.Value, geoLimb), SourceGeometry);
-            }
-
-            default:
-                return new HitboxClassification(HitboxCoarse.Body, null, SourceNative);
+            return nameZone == NameZoneClass.Head
+                ? new HitboxClassification(HitboxCoarse.Head, FineHead, SourceName)
+                : new HitboxClassification(HitboxCoarse.Head, FineHead, SourceNative);
         }
+
+        // 明确的解剖名称优先（即使原生粗分区为 Body，如 Arm.L / Arm.R）
+        if (nameZone.HasValue)
+        {
+            switch (nameZone.Value)
+            {
+                case NameZoneClass.Head:
+                    return new HitboxClassification(nativeCoarse, FineHead, SourceName);
+                case NameZoneClass.Chest:
+                    return new HitboxClassification(nativeCoarse, FineChest, SourceName);
+                case NameZoneClass.Stomach:
+                    return new HitboxClassification(nativeCoarse, FineStomach, SourceName);
+                default:
+                    if (nameSide.HasValue)
+                        return new HitboxClassification(nativeCoarse, CombineLimb(nameSide.Value, nameZone.Value), SourceName);
+                    if (lateralSide.HasValue)
+                        return new HitboxClassification(nativeCoarse, CombineLimb(lateralSide.Value, nameZone.Value), SourceGeometry);
+                    return new HitboxClassification(nativeCoarse, null, SourceNative);
+            }
+        }
+
+        // 无可用名称：几何回退
+        if (!IsFinite(hint.HeightRatio))
+            return new HitboxClassification(nativeCoarse, null, SourceNative);
+
+        double h = hint.HeightRatio;
+
+        if (nativeCoarse == HitboxCoarse.Body)
+        {
+            if (lateralSide.HasValue &&
+                Math.Abs(hint.LateralMeters) >= BodyArmLateralThreshold &&
+                h >= BodyArmHeightMin && h <= BodyArmHeightMax)
+            {
+                NameZoneClass arm = h >= BodyUpperArmHeightThreshold ? NameZoneClass.UpperArm : NameZoneClass.Forearm;
+                return new HitboxClassification(HitboxCoarse.Body, CombineLimb(lateralSide.Value, arm), SourceGeometry);
+            }
+
+            string zone = h >= ChestHeightThreshold ? FineChest : FineStomach;
+            return new HitboxClassification(HitboxCoarse.Body, zone, SourceGeometry);
+        }
+
+        // Limb
+        if (!lateralSide.HasValue)
+            return new HitboxClassification(HitboxCoarse.Limb, null, SourceNative);
+
+        NameZoneClass limbZone;
+        if (h >= LimbLegHeightThreshold)
+            limbZone = h >= LimbUpperArmHeightThreshold ? NameZoneClass.UpperArm : NameZoneClass.Forearm;
+        else
+            limbZone = h >= LimbThighHeightThreshold ? NameZoneClass.Thigh : NameZoneClass.Calf;
+        return new HitboxClassification(HitboxCoarse.Limb, CombineLimb(lateralSide.Value, limbZone), SourceGeometry);
     }
 
     private static NameSide? DeriveSideFromLateral(double lateralMeters)
     {
         if (!IsFinite(lateralMeters))
             return null;
-        if (Math.Abs(lateralMeters) < LateralDeadZoneMeters)
-            return null;
         // 受击者局部坐标 +X 为受击者右侧，-X 为受击者左侧
-        return lateralMeters < 0.0 ? NameSide.Left : NameSide.Right;
+        return lateralMeters >= 0.0 ? NameSide.Right : NameSide.Left;
     }
 
     private static string CombineLimb(NameSide side, NameZoneClass limbClass)
     {
-        if (limbClass == NameZoneClass.Arm)
-            return side == NameSide.Left ? FineLeftArm : FineRightArm;
-        return side == NameSide.Left ? FineLeftLeg : FineRightLeg;
+        bool left = side == NameSide.Left;
+        switch (limbClass)
+        {
+            case NameZoneClass.UpperArm: return left ? FineLeftUpperArm : FineRightUpperArm;
+            case NameZoneClass.Forearm: return left ? FineLeftForearm : FineRightForearm;
+            case NameZoneClass.Thigh: return left ? FineLeftThigh : FineRightThigh;
+            default: return left ? FineLeftCalf : FineRightCalf;
+        }
     }
+
+    private static bool TryClassifyWord(string word, out NameZoneClass zone) => WordZones.TryGetValue(word, out zone);
 
     private static void ParseNameHints(string? hitboxName, out NameZoneClass? zoneClass, out NameSide? side)
     {
@@ -396,36 +420,29 @@ public static class HitboxStatsPolicy
             }
         }
 
-        // 先匹配双词组合（如 UpperBody / LowerBody / LowerSpine / ForeArm / UpLeg），避免被单词规则误拆
+        // 先匹配双词组合（前臂/小臂先于大臂，大腿先于小腿），避免被单词规则误拆
         for (int i = 0; i + 1 < tokens.Count; i++)
         {
             string a = tokens[i];
             string b = tokens[i + 1];
+            NameZoneClass? pair = null;
 
             if (a == "upper" && (b == "body" || b == "torso" || b == "chest" || b == "spine"))
-            {
-                RecordZone(NameZoneClass.Chest);
-                consumedZone[i] = true;
-                consumedZone[i + 1] = true;
-                i++;
-            }
+                pair = NameZoneClass.Chest;
             else if (a == "lower" && (b == "body" || b == "torso" || b == "spine"))
+                pair = NameZoneClass.Stomach;
+            else if ((a == "fore" || a == "lower") && (b == "arm" || b == "arms"))
+                pair = NameZoneClass.Forearm;
+            else if (a == "upper" && (b == "arm" || b == "arms"))
+                pair = NameZoneClass.UpperArm;
+            else if ((a == "upper" || a == "up") && (b == "leg" || b == "legs"))
+                pair = NameZoneClass.Thigh;
+            else if (a == "lower" && (b == "leg" || b == "legs"))
+                pair = NameZoneClass.Calf;
+
+            if (pair.HasValue)
             {
-                RecordZone(NameZoneClass.Stomach);
-                consumedZone[i] = true;
-                consumedZone[i + 1] = true;
-                i++;
-            }
-            else if ((a == "fore" || a == "upper" || a == "lower") && (b == "arm" || b == "arms"))
-            {
-                RecordZone(NameZoneClass.Arm);
-                consumedZone[i] = true;
-                consumedZone[i + 1] = true;
-                i++;
-            }
-            else if ((a == "upper" || a == "lower" || a == "up") && (b == "leg" || b == "legs"))
-            {
-                RecordZone(NameZoneClass.Leg);
+                RecordZone(pair.Value);
                 consumedZone[i] = true;
                 consumedZone[i + 1] = true;
                 i++;
@@ -451,50 +468,32 @@ public static class HitboxStatsPolicy
             if (consumedZone[i])
                 continue;
 
-            // 全小写黏连形式（如 "leftarm" / "rightleg"）
-            if (t.Length > 4 && t.StartsWith("left", StringComparison.Ordinal))
+            // spine：Spine / Spine1 为腹部，Spine2 及以上为胸部
+            if (t == "spine")
             {
-                string rest = t.Substring(4);
-                if (ArmTokens.Contains(rest))
-                {
-                    hasLeft = true;
-                    RecordZone(NameZoneClass.Arm);
-                    continue;
-                }
-                if (LegTokens.Contains(rest))
-                {
-                    hasLeft = true;
-                    RecordZone(NameZoneClass.Leg);
-                    continue;
-                }
-            }
-            else if (t.Length > 5 && t.StartsWith("right", StringComparison.Ordinal))
-            {
-                string rest = t.Substring(5);
-                if (ArmTokens.Contains(rest))
-                {
-                    hasRight = true;
-                    RecordZone(NameZoneClass.Arm);
-                    continue;
-                }
-                if (LegTokens.Contains(rest))
-                {
-                    hasRight = true;
-                    RecordZone(NameZoneClass.Leg);
-                    continue;
-                }
+                bool upperSpine = false;
+                if (i + 1 < tokens.Count && int.TryParse(tokens[i + 1], out int spineIndex) && spineIndex >= 2)
+                    upperSpine = true;
+                RecordZone(upperSpine ? NameZoneClass.Chest : NameZoneClass.Stomach);
+                continue;
             }
 
-            if (HeadTokens.Contains(t))
-                RecordZone(NameZoneClass.Head);
-            else if (ChestTokens.Contains(t))
-                RecordZone(NameZoneClass.Chest);
-            else if (StomachTokens.Contains(t))
-                RecordZone(NameZoneClass.Stomach);
-            else if (ArmTokens.Contains(t))
-                RecordZone(NameZoneClass.Arm);
-            else if (LegTokens.Contains(t))
-                RecordZone(NameZoneClass.Leg);
+            // 全小写黏连形式（如 "leftarm" / "rightleg" / "leftforearm"）
+            if (t.Length > 4 && t.StartsWith("left", StringComparison.Ordinal) && TryClassifyWord(t.Substring(4), out NameZoneClass leftZone))
+            {
+                hasLeft = true;
+                RecordZone(leftZone);
+                continue;
+            }
+            if (t.Length > 5 && t.StartsWith("right", StringComparison.Ordinal) && TryClassifyWord(t.Substring(5), out NameZoneClass rightZone))
+            {
+                hasRight = true;
+                RecordZone(rightZone);
+                continue;
+            }
+
+            if (TryClassifyWord(t, out NameZoneClass z))
+                RecordZone(z);
         }
 
         zoneClass = zoneAmbiguous ? null : foundZone;

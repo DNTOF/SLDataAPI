@@ -211,4 +211,83 @@ public class ScpSl15CompatTests : IDisposable
         Assert.Equal("Chaos Insurgency Car", Localization.DataRoleText("DrivableChaosCar", 31));
         Assert.Equal("Chaos Insurgency Car", Localization.VoiceRoleText("DrivableChaosCar"));
     }
+
+    // ────────────── 15.0 新增状态效果别名与本地化 ──────────────
+
+    [Theory]
+    [InlineData("burning", "Burned")]
+    [InlineData("burn", "Burned")]
+    [InlineData("flash", "Flashed")]
+    [InlineData("amnesiaitems", "Amnesia")]
+    [InlineData("barbed_wire", "BarbedWire")]
+    [InlineData("wire", "BarbedWire")]
+    [InlineData("grapple", "Grappled")]
+    [InlineData("scp953grapple", "Grappled")]
+    [InlineData("hex", "Hexed")]
+    [InlineData("bewitched", "Hexed")]
+    [InlineData("mouse_lock", "MouseLock")]
+    [InlineData("lockmouse", "MouseLock")]
+    public void ResolveEffectCanonicalName_SupportsLegacyAnd15Aliases(string alias, string expected)
+    {
+        Assert.Equal(expected, ScpSl15Compat.ResolveEffectCanonicalName(alias));
+    }
+
+    [Theory]
+    [InlineData("BarbedWire", true)]
+    [InlineData("barbed_wire", true)]
+    [InlineData("Grappled", true)]
+    [InlineData("grapple", true)]
+    [InlineData("Hexed", true)]
+    [InlineData("bewitched", true)]
+    [InlineData("MouseLock", true)]
+    [InlineData("mouse_lock", true)]
+    [InlineData("Burned", false)]
+    [InlineData("Flashed", false)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    public void IsNew15StatusEffect_DetectsOnly15Effects(string? effectName, bool expected)
+    {
+        Assert.Equal(expected, ScpSl15Compat.IsNew15StatusEffect(effectName));
+    }
+
+    [Fact]
+    public void Localization_CoversNew15EffectsRoomsAndElevatorsInZhAndEn()
+    {
+        Localization.SetLanguage("zh-CN");
+        Assert.Equal("铁丝网", Localization.EffectText("BarbedWire"));
+        Assert.Equal("擒拿", Localization.EffectText("Grappled"));
+        Assert.Equal("魅惑", Localization.EffectText("Hexed"));
+        Assert.Equal("视角锁定", Localization.EffectText("MouseLock"));
+        Assert.Equal("CustomEffect", Localization.EffectText("CustomEffect"));
+
+        Assert.Equal("地表外部", Localization.RoomText("SzExterior"));
+        Assert.Equal("轻收容区C检查点", Localization.RoomText("LczCheckpointC"));
+        Assert.Equal("重收容区C检查点", Localization.RoomText("HczCheckpointC"));
+        Assert.Equal("轻收容区温室2 (VT-01)", Localization.RoomText("LczGreenhouse2"));
+        Assert.Equal("地表A门", Localization.RoomText("SzGateA"));
+        Assert.Equal("地表B门", Localization.RoomText("SzGateB"));
+        Assert.Equal("地表CASSIE室", Localization.RoomText("SzCassie"));
+        Assert.Equal("地表车库", Localization.RoomText("SzGarage"));
+        // 既有 14.x 房间名保持原样回退（向后兼容）
+        Assert.Equal("LczArmory", Localization.RoomText("LczArmory"));
+
+        Assert.Equal("SCP-914电梯", Localization.ElevatorText("Scp914"));
+        Assert.Equal("轻收容C电梯01", Localization.ElevatorText("LczC01"));
+        Assert.Equal("轻收容C电梯02", Localization.ElevatorText("LczC02"));
+        Assert.Equal("地表小波次电梯01", Localization.ElevatorText("SzMiniwaveSpawn01"));
+        Assert.Equal("地表小波次电梯05", Localization.ElevatorText("SzMiniwaveSpawn05"));
+        Assert.Equal("CustomLift", Localization.ElevatorText("CustomLift"));
+
+        Localization.SetLanguage("en");
+        Assert.Equal("Barbed Wire", Localization.EffectText("BarbedWire"));
+        Assert.Equal("Grappled", Localization.EffectText("Grappled"));
+        Assert.Equal("Hexed", Localization.EffectText("Hexed"));
+        Assert.Equal("Mouse Lock", Localization.EffectText("MouseLock"));
+        Assert.Equal("Surface Exterior", Localization.RoomText("SzExterior"));
+        Assert.Equal("LCZ Checkpoint C", Localization.RoomText("LczCheckpointC"));
+        Assert.Equal("Surface Garage", Localization.RoomText("SzGarage"));
+        Assert.Equal("SCP-914 Elevator", Localization.ElevatorText("Scp914"));
+        Assert.Equal("LCZ C Elevator 01", Localization.ElevatorText("LczC01"));
+        Assert.Equal("Surface Miniwave Elevator 03", Localization.ElevatorText("SzMiniwaveSpawn03"));
+    }
 }

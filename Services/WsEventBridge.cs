@@ -7,6 +7,11 @@ using System.Linq;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Arguments.WarheadEvents;
+#if SCPSL15
+using LabApi.Events.Arguments.Scp079Events;
+using LabApi.Events.Arguments.Scp096Events;
+using LabApi.Events.Arguments.Scp106Events;
+#endif
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Control;
 using Player = LabApi.Features.Wrappers.Player;
@@ -39,6 +44,23 @@ public static class WsEventBridge
         LabApi.Events.Handlers.WarheadEvents.Started += OnWarheadStarted;
         LabApi.Events.Handlers.WarheadEvents.Stopped += OnWarheadStopped;
         LabApi.Events.Handlers.WarheadEvents.Detonated += OnWarheadDetonated;
+#if SCPSL15
+        LabApi.Events.Handlers.PlayerEvents.Leaving += OnPlayerLeaving;
+        LabApi.Events.Handlers.ServerEvents.CassieQueuedAnnouncement += OnCassieQueued;
+        LabApi.Events.Handlers.ServerEvents.CassiePlayedAnnouncement += OnCassiePlayed;
+        LabApi.Events.Handlers.ServerEvents.CassieFinishedAnnouncement += OnCassieFinished;
+        LabApi.Events.Handlers.ServerEvents.CassieCancelledAnnouncement += OnCassieCancelled;
+        if (LabApi.Events.Handlers.ServerEvents.CassieClearedQueue != null)
+            LabApi.Events.Handlers.ServerEvents.CassieClearedQueue += OnCassieQueueCleared;
+        LabApi.Events.Handlers.Scp079Events.ScanStarted += OnScp079ScanStarted;
+        LabApi.Events.Handlers.Scp079Events.ScanSuccessful += OnScp079ScanSuccessful;
+        LabApi.Events.Handlers.Scp079Events.ScanFailed += OnScp079ScanFailed;
+        LabApi.Events.Handlers.Scp079Events.LostSignalChanged += OnScp079LostSignalChanged;
+        LabApi.Events.Handlers.Scp096Events.AttackedPlayer += OnScp096AttackedPlayer;
+        LabApi.Events.Handlers.Scp096Events.AttackedDoor += OnScp096AttackedDoor;
+        LabApi.Events.Handlers.Scp096Events.AttackedWindow += OnScp096AttackedWindow;
+        LabApi.Events.Handlers.Scp106Events.Attacked += OnScp106Attacked;
+#endif
     }
 
     public static void Unregister()
@@ -58,6 +80,23 @@ public static class WsEventBridge
         LabApi.Events.Handlers.WarheadEvents.Started -= OnWarheadStarted;
         LabApi.Events.Handlers.WarheadEvents.Stopped -= OnWarheadStopped;
         LabApi.Events.Handlers.WarheadEvents.Detonated -= OnWarheadDetonated;
+#if SCPSL15
+        LabApi.Events.Handlers.PlayerEvents.Leaving -= OnPlayerLeaving;
+        LabApi.Events.Handlers.ServerEvents.CassieQueuedAnnouncement -= OnCassieQueued;
+        LabApi.Events.Handlers.ServerEvents.CassiePlayedAnnouncement -= OnCassiePlayed;
+        LabApi.Events.Handlers.ServerEvents.CassieFinishedAnnouncement -= OnCassieFinished;
+        LabApi.Events.Handlers.ServerEvents.CassieCancelledAnnouncement -= OnCassieCancelled;
+        if (LabApi.Events.Handlers.ServerEvents.CassieClearedQueue != null)
+            LabApi.Events.Handlers.ServerEvents.CassieClearedQueue -= OnCassieQueueCleared;
+        LabApi.Events.Handlers.Scp079Events.ScanStarted -= OnScp079ScanStarted;
+        LabApi.Events.Handlers.Scp079Events.ScanSuccessful -= OnScp079ScanSuccessful;
+        LabApi.Events.Handlers.Scp079Events.ScanFailed -= OnScp079ScanFailed;
+        LabApi.Events.Handlers.Scp079Events.LostSignalChanged -= OnScp079LostSignalChanged;
+        LabApi.Events.Handlers.Scp096Events.AttackedPlayer -= OnScp096AttackedPlayer;
+        LabApi.Events.Handlers.Scp096Events.AttackedDoor -= OnScp096AttackedDoor;
+        LabApi.Events.Handlers.Scp096Events.AttackedWindow -= OnScp096AttackedWindow;
+        LabApi.Events.Handlers.Scp106Events.Attacked -= OnScp106Attacked;
+#endif
     }
 
     private static void Emit(string type, Func<JObject> build)
@@ -220,4 +259,108 @@ public static class WsEventBridge
             ["target_userid"] = targetId,
             ["reason"] = reason,
         });
+
+#if SCPSL15
+    // ────────────── SCP:SL 15.0 / LabAPI 1.2 扩展低频事件 ──────────────
+
+    private static void OnPlayerLeaving(PlayerLeavingEventArgs ev) => Emit("player_leaving", () =>
+    {
+        var o = new JObject();
+        PutPlayer(o, ev.Player);
+        return o;
+    });
+
+    private static JObject BuildCassieFromAnnouncement(global::Cassie.CassieAnnouncement? ann) =>
+        ann == null
+            ? WsEvent15Payloads.BuildCassieAnnouncement("", 0f, false, 0f)
+            : WsEvent15Payloads.BuildCassieAnnouncement(
+                ann.Payload.Content,
+                ann.Priority,
+                ann.Payload.PlayBackground,
+                ann.GlitchScale);
+
+    private static void OnCassieQueued(CassieQueuedAnnouncementEventArgs ev) =>
+        Emit("cassie_queued", () => BuildCassieFromAnnouncement(ev.Announcement));
+
+    private static void OnCassiePlayed(CassiePlayedAnnouncementEventArgs ev) =>
+        Emit("cassie_played", () => BuildCassieFromAnnouncement(ev.Announcement));
+
+    private static void OnCassieFinished(CassieFinishedAnnouncementEventArgs ev) =>
+        Emit("cassie_finished", () => BuildCassieFromAnnouncement(ev.Announcement));
+
+    private static void OnCassieCancelled(CassieCancelledAnnouncementEventArgs ev) =>
+        Emit("cassie_cancelled", () => BuildCassieFromAnnouncement(ev.Announcement));
+
+    private static void OnCassieQueueCleared() =>
+        Emit("cassie_queue_cleared", () => new JObject());
+
+    private static void OnScp079ScanStarted(Scp079ScanStartedEventArgs ev) => Emit("scp079_scan_started", () =>
+    {
+        var o = WsEvent15Payloads.BuildScp079Scan(
+            ev.Teams?.Select(t => t.ToString()),
+            ev.Zones?.Select(z => z.ToString()));
+        PutPlayer(o, ev.Player);
+        return o;
+    });
+
+    private static void OnScp079ScanSuccessful(Scp079ScanSuccessfulEventArgs ev) => Emit("scp079_scan_successful", () =>
+    {
+        var o = WsEvent15Payloads.BuildScp079Scan(
+            ev.Teams?.Select(t => t.ToString()),
+            ev.Zones?.Select(z => z.ToString()));
+        PutPlayer(o, ev.Player);
+        PutPlayer(o, ev.Target, "target_");
+        return o;
+    });
+
+    private static void OnScp079ScanFailed(Scp079ScanFailedEventArgs ev) => Emit("scp079_scan_failed", () =>
+    {
+        var o = WsEvent15Payloads.BuildScp079Scan(
+            ev.Teams?.Select(t => t.ToString()),
+            ev.Zones?.Select(z => z.ToString()));
+        PutPlayer(o, ev.Player);
+        return o;
+    });
+
+    private static void OnScp079LostSignalChanged(Scp079LostSignalChangedEventArgs ev) => Emit("scp079_lost_signal_changed", () =>
+    {
+        var o = WsEvent15Payloads.BuildScp079LostSignal(ev.Lost, ev.LockoutDuration);
+        PutPlayer(o, ev.Player);
+        return o;
+    });
+
+    private static void OnScp096AttackedPlayer(Scp096AttackedPlayerEventArgs ev) => Emit("scp096_attacked_player", () =>
+    {
+        var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString(), isTracked: ev.IsTracked);
+        PutPlayer(o, ev.Player);
+        PutPlayer(o, ev.Target, "target_");
+        return o;
+    });
+
+    private static void OnScp096AttackedDoor(Scp096AttackedDoorEventArgs ev) => Emit("scp096_attacked_door", () =>
+    {
+        string doorName = !string.IsNullOrEmpty(ev.Door?.NameTag)
+            ? ev.Door!.NameTag
+            : ev.Door?.DoorName.ToString() ?? "";
+        var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString(), doorName: doorName);
+        PutPlayer(o, ev.Player);
+        return o;
+    });
+
+    // 注：LabAPI 1.2.0 beta 中 Scp096Events.AttackedWindow 的泛型参数为 Scp096AttackingWindowEventArgs
+    private static void OnScp096AttackedWindow(Scp096AttackingWindowEventArgs ev) => Emit("scp096_attacked_window", () =>
+    {
+        var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString());
+        PutPlayer(o, ev.Player);
+        return o;
+    });
+
+    private static void OnScp106Attacked(Scp106AttackedEventArgs ev) => Emit("scp106_attacked", () =>
+    {
+        var o = WsEvent15Payloads.BuildScp106Attack(ev.IsTraumatized, ev.IsCorroding);
+        PutPlayer(o, ev.Player);
+        PutPlayer(o, ev.Target, "target_");
+        return o;
+    });
+#endif
 }

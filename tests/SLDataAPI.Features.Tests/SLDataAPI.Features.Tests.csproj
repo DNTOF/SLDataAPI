@@ -23,6 +23,7 @@
     <Compile Include="..\..\Services\ScpSl15Compat.cs" Link="ScpSl15Compat.cs" />
     <Compile Include="..\..\Services\LandlineCallProbe.cs" Link="LandlineCallProbe.cs" />
     <Compile Include="..\..\Services\HitboxFineEventQueue.cs" Link="HitboxFineEventQueue.cs" />
+    <Compile Include="..\..\Services\WsEvent15Payloads.cs" Link="WsEvent15Payloads.cs" />
     <Compile Include="..\..\Control\FeatureInputRules.cs" Link="FeatureInputRules.cs" />
     <Compile Include="..\..\Control\PlayerLookup.cs" Link="PlayerLookup.cs" />
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />

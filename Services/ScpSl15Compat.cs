@@ -53,6 +53,45 @@ public static class ScpSl15Compat
             },
         };
 
+    private static readonly Dictionary<string, string> EffectAliases =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            // 既有 14.x 效果名别名（兼容旧 EXILED EffectType 与简写）
+            ["burning"] = "Burned",
+            ["burn"] = "Burned",
+            ["poison"] = "Poisoned",
+            ["bleed"] = "Bleeding",
+            ["blind"] = "Blinded",
+            ["cardiac"] = "CardiacArrest",
+            ["concussion"] = "Concussed",
+            ["corroding"] = "Corroding",
+            ["deaf"] = "Deafened",
+            ["flash"] = "Flashed",
+            ["invisible"] = "Invisible",
+            ["movementboost"] = "MovementBoost",
+            ["207"] = "Scp207",
+            ["268"] = "Scp268",
+            ["amnesiaitems"] = "Amnesia",
+            // SCP:SL 15.0 新增状态效果别名（BarbedWire / Grappled / Hexed / MouseLock）
+            ["barbed_wire"] = "BarbedWire",
+            ["wire"] = "BarbedWire",
+            ["grapple"] = "Grappled",
+            ["scp953grapple"] = "Grappled",
+            ["hex"] = "Hexed",
+            ["bewitched"] = "Hexed",
+            ["mouse_lock"] = "MouseLock",
+            ["lockmouse"] = "MouseLock",
+        };
+
+    private static readonly HashSet<string> New15StatusEffects =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "BarbedWire",
+            "Grappled",
+            "Hexed",
+            "MouseLock",
+        };
+
     /// <summary>
     /// 展开房间枚举名候选列表（原名优先），自动双向兼容 14.x <c>Outside</c> 与 15.0 <c>SzExterior</c>。
     /// </summary>
@@ -87,8 +126,34 @@ public static class ScpSl15Compat
     }
 
     /// <summary>
+    /// 将状态效果别名解析为游戏底层 <c>CustomPlayerEffects</c> 规范类名（兼容 14.x 旧别名与 15.0 新增状态效果别名）。
+    /// 未命中别名表时返回 <c>null</c>。
+    /// </summary>
+    public static string? ResolveEffectCanonicalName(string? alias)
+    {
+        if (string.IsNullOrWhiteSpace(alias))
+            return null;
+
+        string key = alias!.Trim();
+        return EffectAliases.TryGetValue(key, out string? canonical) ? canonical : null;
+    }
+
+    /// <summary>判断效果类名是否属于 SCP:SL 15.0 新增的 4 个状态效果之一。</summary>
+    public static bool IsNew15StatusEffect(string? effectName)
+    {
+        if (string.IsNullOrWhiteSpace(effectName))
+            return false;
+
+        string trimmed = effectName!.Trim();
+        if (New15StatusEffects.Contains(trimmed))
+            return true;
+
+        string? canonical = ResolveEffectCanonicalName(trimmed);
+        return canonical != null && New15StatusEffects.Contains(canonical);
+    }
+
+    /// <summary>
     /// 判断角色名是否为非人类载具角色（如 15.0 新增的 <c>DrivableChaosCar</c>）。
-    /// 该角色归属 <c>Team.OtherAlive</c>，游戏侧 <c>IsHuman</c> 会返回 <c>true</c>，需显式排除在人体解剖统计之外。
     /// </summary>
     public static bool IsNonHumanVehicleRole(string? roleCode)
     {

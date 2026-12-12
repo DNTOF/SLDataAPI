@@ -620,29 +620,8 @@ public static partial class ControlController
         return (200, Json(true, Localization.T("操作完成", "Operation completed")));
     }
 
-    // 效果名别名：旧 EXILED EffectType 枚举名 → base-game 效果类名（大小写不敏感匹配）
-    private static readonly Dictionary<string, string> EffectAliases =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["burning"] = "Burned",
-            ["burn"] = "Burned",
-            ["poison"] = "Poisoned",
-            ["bleed"] = "Bleeding",
-            ["blind"] = "Blinded",
-            ["cardiac"] = "CardiacArrest",
-            ["concussion"] = "Concussed",
-            ["corroding"] = "Corroding",
-            ["deaf"] = "Deafened",
-            ["flash"] = "Flashed",
-            ["invisible"] = "Invisible",
-            ["movementboost"] = "MovementBoost",
-            ["207"] = "Scp207",
-            ["268"] = "Scp268",
-            ["amnesiaitems"] = "Amnesia",
-        };
-
     /// <summary>
-    /// 按名称给玩家上效果：先直接匹配，再走别名表，最后按效果类名兜底。
+    /// 按名称给玩家上效果：先直接匹配，再走 <see cref="ScpSl15Compat.ResolveEffectCanonicalName"/> 别名表（兼容 14.x 旧别名与 15.0 新效果别名），最后按效果类名兜底。
     /// intensity 默认 1（旧行为）；0 = 关闭该效果。
     /// </summary>
     private static bool TryEnableEffect(Player player, string? name, float duration, byte intensity = 1)
@@ -659,7 +638,8 @@ public static partial class ControlController
             return true;
         }
 
-        if (EffectAliases.TryGetValue(effect, out string? canonical) &&
+        string? canonical = ScpSl15Compat.ResolveEffectCanonicalName(effect);
+        if (canonical != null &&
             player.TryGetEffect(canonical, out statusEffect))
         {
             EnsureEffectAvailable(statusEffect, intensity);

@@ -292,8 +292,93 @@ public static class Localization
         return zoneName ?? "";
     }
 
-    /// <summary>房间显示文本；回退为 RoomName 枚举成员名。</summary>
-    public static string RoomText(string? roomName) => roomName ?? "";
+    // SCP:SL 15.0 重命名与新增房间展示映射；既有 14.x 房间沿用枚举成员名兜底以保持向后兼容。
+    private static readonly Dictionary<string, (string Zh, string En)> RoomNames =
+        new(StringComparer.Ordinal)
+        {
+            ["SzExterior"] = ("地表外部", "Surface Exterior"),
+            ["LczCheckpointC"] = ("轻收容区C检查点", "LCZ Checkpoint C"),
+            ["HczCheckpointC"] = ("重收容区C检查点", "HCZ Checkpoint C"),
+            ["LczGreenhouse2"] = ("轻收容区温室2 (VT-01)", "LCZ Greenhouse 2 (VT-01)"),
+            ["SzGateA"] = ("地表A门", "Surface Gate A"),
+            ["SzGateB"] = ("地表B门", "Surface Gate B"),
+            ["SzCassie"] = ("地表CASSIE室", "Surface CASSIE Room"),
+            ["SzGarage"] = ("地表车库", "Surface Garage"),
+        };
+
+    /// <summary>房间显示文本；15.0 新增/改名房间给出中英文映射，其余回退为 RoomName 枚举成员名。</summary>
+    public static string RoomText(string? roomName)
+    {
+        if (roomName != null && RoomNames.TryGetValue(roomName, out var v))
+            return T(v.Zh, v.En);
+        return roomName ?? "";
+    }
+
+    // 电梯组展示映射（覆盖 14.x 全部电梯与 15.0 新增 8 个电梯组）
+    private static readonly Dictionary<string, (string Zh, string En)> ElevatorNames =
+        new(StringComparer.Ordinal)
+        {
+            ["Nuke01"] = ("核弹井电梯01", "Warhead Elevator 01"),
+            ["Nuke02"] = ("核弹井电梯02", "Warhead Elevator 02"),
+            ["Scp049"] = ("SCP-049电梯", "SCP-049 Elevator"),
+            ["GateA01"] = ("A门电梯01", "Gate A Elevator 01"),
+            ["GateA02"] = ("A门电梯02", "Gate A Elevator 02"),
+            ["GateB"] = ("B门电梯", "Gate B Elevator"),
+            ["LczA01"] = ("轻收容A电梯01", "LCZ A Elevator 01"),
+            ["LczA02"] = ("轻收容A电梯02", "LCZ A Elevator 02"),
+            ["LczB01"] = ("轻收容B电梯01", "LCZ B Elevator 01"),
+            ["LczB02"] = ("轻收容B电梯02", "LCZ B Elevator 02"),
+            ["ServerRoom"] = ("服务器机房电梯", "Server Room Elevator"),
+            // SCP:SL 15.0 新增电梯组
+            ["Scp914"] = ("SCP-914电梯", "SCP-914 Elevator"),
+            ["LczC01"] = ("轻收容C电梯01", "LCZ C Elevator 01"),
+            ["LczC02"] = ("轻收容C电梯02", "LCZ C Elevator 02"),
+            ["SzMiniwaveSpawn01"] = ("地表小波次电梯01", "Surface Miniwave Elevator 01"),
+            ["SzMiniwaveSpawn02"] = ("地表小波次电梯02", "Surface Miniwave Elevator 02"),
+            ["SzMiniwaveSpawn03"] = ("地表小波次电梯03", "Surface Miniwave Elevator 03"),
+            ["SzMiniwaveSpawn04"] = ("地表小波次电梯04", "Surface Miniwave Elevator 04"),
+            ["SzMiniwaveSpawn05"] = ("地表小波次电梯05", "Surface Miniwave Elevator 05"),
+        };
+
+    /// <summary>电梯组显示文本；未知或空值回退为 ElevatorGroup 枚举成员名。</summary>
+    public static string ElevatorText(string? elevatorGroupName)
+    {
+        if (elevatorGroupName != null && ElevatorNames.TryGetValue(elevatorGroupName, out var v))
+            return T(v.Zh, v.En);
+        return elevatorGroupName ?? "";
+    }
+
+    // 状态效果展示映射（覆盖常用效果与 SCP:SL 15.0 新增 4 项状态效果）
+    private static readonly Dictionary<string, (string Zh, string En)> EffectNames =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BarbedWire"] = ("铁丝网", "Barbed Wire"),
+            ["Grappled"] = ("擒拿", "Grappled"),
+            ["Hexed"] = ("魅惑", "Hexed"),
+            ["MouseLock"] = ("视角锁定", "Mouse Lock"),
+            ["Burned"] = ("灼伤", "Burned"),
+            ["Poisoned"] = ("中毒", "Poisoned"),
+            ["Bleeding"] = ("流血", "Bleeding"),
+            ["Blinded"] = ("致盲", "Blinded"),
+            ["CardiacArrest"] = ("心脏骤停", "Cardiac Arrest"),
+            ["Concussed"] = ("脑震荡", "Concussed"),
+            ["Corroding"] = ("腐蚀", "Corroding"),
+            ["Deafened"] = ("失聪", "Deafened"),
+            ["Flashed"] = ("闪光致盲", "Flashed"),
+            ["Invisible"] = ("隐身", "Invisible"),
+            ["MovementBoost"] = ("移动加速", "Movement Boost"),
+            ["Scp207"] = ("SCP-207", "SCP-207"),
+            ["Scp268"] = ("SCP-268", "SCP-268"),
+            ["Amnesia"] = ("健忘", "Amnesia"),
+        };
+
+    /// <summary>状态效果显示文本；未知或空值回退为效果类名。</summary>
+    public static string EffectText(string? effectName)
+    {
+        if (effectName != null && EffectNames.TryGetValue(effectName, out var v))
+            return T(v.Zh, v.En);
+        return effectName ?? "";
+    }
 
     /// <summary>物品显示文本；回退为 ItemType 枚举成员名。</summary>
     public static string ItemText(string? itemName) => itemName ?? "";

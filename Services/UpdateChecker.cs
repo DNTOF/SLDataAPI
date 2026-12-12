@@ -4,7 +4,6 @@
 
 using System;
 using System.IO;
-using System.Linq;
 using System.Net.Http;
 using System.Reflection;
 using System.Threading;
@@ -26,7 +25,7 @@ namespace SLDataAPI.Services;
 public static class UpdateChecker
 {
     private const string ReleasesApiUrl = "https://api.github.com/repos/DNTOF/SLDataAPI/releases/latest";
-    private const int MaxDllBytes = 5 * 1024 * 1024;   // 5MB 上限，防恶意超大文件
+    private const int MaxDllBytes = UpdateCheckLogic.MaxDllBytes;   // 5MB 上限，防恶意超大文件
     private static readonly TimeSpan MaxSleep = TimeSpan.FromHours(6);
 
     private static readonly HttpClient Http = new HttpClient
@@ -180,49 +179,20 @@ public static class UpdateChecker
     private static async Task InstallAsync(Version remote, JObject release)
     {
         string dllFile = AsmName + ".dll";
-        string? url = release["assets"]?.Children()
-            .FirstOrDefault(a => string.Equals(a["name"]?.ToString(), dllFile, StringComparison.OrdinalIgnoreCase))
-            ?["browser_download_url"]?.ToString();
+        // 临时过渡：在 15.0 运行时优先下载 SLDataAPI-15.dll，否则回退 SLDataAPI.dll（仍写回原插件文件名）
+        string? url = UpdateCheckLogic.TrySelectReleaseAssetUrl(
+            release, dllFile, preferSl15Asset: Sl15CompatRecovery.Is15Runtime(), out string pickedAsset);
         if (string.IsNullOrEmpty(url))
         {
             Log.Warn($"[SLDataAPI] Release 中未找到 {dllFile} 资产，放弃自动更新。");
             return;
         }
 
-        // X-02：流式下载并限长——GetByteArrayAsync 会先把整个 asset 读进内存（GitHub 单文件
-        // 上限约 2GB），被篡改的巨大文件会在启动期触发 GB 级分配甚至 OOM；改为边读边计数，
-        // 超过 MaxDllBytes 立即中断
-        byte[] data;
-        using (var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
-        {
-            if (!resp.IsSuccessStatusCode)
-            {
-                Log.Warn($"[SLDataAPI] 下载失败: HTTP {(int)resp.StatusCode}，放弃自动更新。");
-                return;
-            }
-            using var stream = await resp.Content.ReadAsStreamAsync();
-            using var ms = new MemoryStream();
-            var buffer = new byte[8192];
-            long total = 0;
-            while (true)
-            {
-                int n = await stream.ReadAsync(buffer, 0, buffer.Length);
-                if (n <= 0) break;
-                total += n;
-                if (total > MaxDllBytes)
-                {
-                    Log.Warn($"[SLDataAPI] 下载文件超过上限 {MaxDllBytes} 字节（已读取 {total}），放弃自动更新。");
-                    return;
-                }
-                ms.Write(buffer, 0, n);
-            }
-            data = ms.ToArray();
-        }
-        if (data.Length <= 0)
-        {
-            Log.Warn("[SLDataAPI] 下载文件为空，放弃自动更新。");
+        // X-02：流式下载并限长（复用共享下载逻辑）
+        byte[]? data = await UpdateCheckLogic.DownloadDllBoundedAsync(Http, url!, MaxDllBytes, Log.Warn)
+            .ConfigureAwait(false);
+        if (data == null)
             return;
-        }
 
         // 目标目录取自身 DLL 所在位置（LabAPI 的 FilePath；程序集是字节加载的，
         // Assembly.Location 为空字符串，不能用）
@@ -241,81 +211,26 @@ public static class UpdateChecker
         }
 
         string target = Path.Combine(pluginsDir, dllFile);
-        string tmp = target + ".tmp";
-
-        // ---- 安全校验：合法程序集 + 名称一致 + 令牌快筛 + StrongName 真验签 ----
-        File.WriteAllBytes(tmp, data);
-        AssemblyName newName;
-        try
-        {
-            newName = AssemblyName.GetAssemblyName(tmp);
-        }
-        catch
-        {
-            Log.Warn("[SLDataAPI] 下载文件不是合法程序集，已删除并放弃自动更新。");
-            SafeDelete(tmp);
-            return;
-        }
-
-        if (!string.Equals(newName.Name, AsmName, StringComparison.OrdinalIgnoreCase))
-        {
-            Log.Warn($"[SLDataAPI] 下载程序集名称 {newName.Name} 与自身不一致，已删除并放弃。");
-            SafeDelete(tmp);
-            return;
-        }
-
-        // 入站：正式发布令牌 + StrongName 真验签；当前未签名允许引导升级，已签名则令牌一致并验当前文件
         byte[]? curToken = typeof(UpdateChecker).Assembly.GetName().GetPublicKeyToken();
-        byte[]? newToken = newName.GetPublicKeyToken();
-        var incomingVerify = StrongNameVerifier.VerifyFile(tmp);
-        StrongNameVerifyStatus? currentVerify = UpdateCheckLogic.IsSignedPublicKeyToken(curToken)
-            ? StrongNameVerifier.VerifyFile(selfPath)
-            : null;
-        var decision = UpdateCheckLogic.DecideAutoInstallSignature(
-            curToken, newToken, incomingVerify, currentVerify);
-        if (decision != AutoInstallSignatureDecision.Allow)
-        {
-            Log.Warn(SignatureRefuseMessage(decision));
-            SafeDelete(tmp);
-            return;
-        }
 
-        // ---- 替换（LabAPI 从字节加载插件，文件不占用）----
-        try
+        // 安全校验 + 原子替换（复用共享实现：合法程序集 + 名称一致 + 正式令牌 + StrongName 真验签）
+        PluginDllInstallStatus status = UpdateCheckLogic.VerifyAndInstallPluginDll(
+            data,
+            selfPath!,
+            target,
+            AsmName,
+            curToken,
+            skipIfSameSha256: false,
+            Log.Warn);
+
+        if (status == PluginDllInstallStatus.Installed)
         {
-            if (File.Exists(target))
-                File.Copy(target, target + ".bak", overwrite: true);   // 旧版备份，便于回滚
-            File.Copy(tmp, target, overwrite: true);
-            SafeDelete(tmp);
+            string assetNote = string.Equals(pickedAsset, dllFile, StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : $"（资产 {pickedAsset}）";
             Log.Warn(
-                $"[SLDataAPI] 已自动更新到 v{remote}：{dllFile} 已替换，重启游戏服务器后生效。" +
+                $"[SLDataAPI] 已自动更新到 v{remote}{assetNote}：{dllFile} 已替换，重启游戏服务器后生效。" +
                 $"旧版备份为 {dllFile}.bak。");
         }
-        catch (Exception ex)
-        {
-            Log.Warn($"[SLDataAPI] 自动替换失败（文件可能被占用）: {ex.Message}。已保留 {dllFile}.tmp，可手动替换。");
-        }
-    }
-
-    private static string SignatureRefuseMessage(AutoInstallSignatureDecision decision) =>
-        decision switch
-        {
-            AutoInstallSignatureDecision.RefuseUnsignedCurrent =>
-                "[SLDataAPI] 签名校验未通过：当前未签名且入站不符合正式已签名要求，拒绝自动替换。",
-            AutoInstallSignatureDecision.RefuseTokenMismatch =>
-                "[SLDataAPI] 下载程序集公钥令牌与当前版本不一致（可能被篡改），拒绝自动替换。",
-            AutoInstallSignatureDecision.RefuseNotOfficialToken =>
-                "[SLDataAPI] 下载程序集公钥令牌不是正式发布令牌，拒绝自动替换。",
-            AutoInstallSignatureDecision.RefuseSignatureInvalid =>
-                "[SLDataAPI] 强名称验签失败（下载文件或当前插件文件签名无效），拒绝自动替换。",
-            AutoInstallSignatureDecision.RefuseVerifyUnavailable =>
-                "[SLDataAPI] 强名称验签 API 不可用，拒绝自动安装（fail-closed）。",
-            _ =>
-                "[SLDataAPI] 签名校验未通过，拒绝自动替换。",
-        };
-
-    private static void SafeDelete(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* ignore */ }
     }
 }

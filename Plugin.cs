@@ -3,8 +3,9 @@
 // Original project: https://github.com/DNTOF/SLDataAPI
 
 using System;
-using Newtonsoft.Json.Linq;
 using System.IO;
+using System.Runtime.CompilerServices;
+using Newtonsoft.Json.Linq;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Features.Wrappers;
@@ -37,7 +38,32 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     public override void Enable()
     {
+        // 【临时】SCP:SL 15.0 兼容壳：本方法仅引用 LabApi / BCL / 兼容辅助，不触碰 Assembly-CSharp / MEC / Mirror，
+        // 通过 NoInlining 将实际启动逻辑隔离到 EnableCore()，确保 Mono 按方法 JIT 时能在入口捕获加载异常并强制恢复。
+        try
+        {
+            EnableCore();
+        }
+        catch (Exception ex)
+        {
+            if (Sl15CompatRecovery.ShouldTriggerRecovery(ex))
+            {
+                Instance = null;
+                Log.Warn(
+                    $"[SLDataAPI] 检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+                    "当前版本不兼容 SCP:SL 15.0；正在后台强制检查并下载兼容版本（完成后需重启服务器生效）。");
+                Sl15CompatRecovery.TriggerInBackground(Version, FilePath, Log.Warn, Log.Info);
+                return;
+            }
+            throw;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void EnableCore()
+    {
         Instance = this;
+        Commands.SldataapiParentCommand.Register(Name);
 
         // 接口输出语言：必须在任何 HTTP / WS 服务启动前生效。
         // zh-CN（默认）保持所有既有中文字段逐字不变；非法值回退 zh-CN 并告警。
@@ -299,6 +325,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void ApplyConfigReload(Config before, Config after)
     {
         ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, RuntimeSettings.Startup);
@@ -340,6 +367,28 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     }
     public override void Disable()
     {
+        if (!_enabledOnce)
+        {
+            Instance = null;
+            return;
+        }
+
+        try
+        {
+            DisableCore();
+        }
+        catch (Exception ex) when (Sl15CompatRecovery.IsCompatFailure(ex))
+        {
+            Log.Warn($"[SLDataAPI] 停用阶段遇到运行时兼容性异常（已忽略）: {ex.GetType().Name}: {ex.Message}");
+            _enabledOnce = false;
+            Instance = null;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DisableCore()
+    {
+        Commands.SldataapiParentCommand.Unregister();
         LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers;
         LabApi.Events.Handlers.ServerEvents.RoundStarted    -= OnRoundStarted;
         LabApi.Events.Handlers.ServerEvents.RoundEnded      -= OnRoundEnded;

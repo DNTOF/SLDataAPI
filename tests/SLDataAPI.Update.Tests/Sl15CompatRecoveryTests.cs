@@ -251,7 +251,8 @@ public class Sl15CompatRecoveryTests
 
         // URI 解码（含 %20 空格、UTF-8 中文、# 片段与非法非 file URI）
         Assert.Equal(codeBaseDecoded, Sl15CompatRecovery.TryDecodeCodeBasePath(codeBaseUri));
-        Assert.Equal(hashCodeBaseDecoded, Sl15CompatRecovery.TryDecodeCodeBasePath(hashCodeBaseUri));
+        // 含 # 的路径由目录 + 文件名重新拼接，Windows 上分隔符为 \，统一成 / 再比较，保证本地 Windows 与 CI Linux 结果一致
+        Assert.Equal(hashCodeBaseDecoded, Sl15CompatRecovery.TryDecodeCodeBasePath(hashCodeBaseUri)?.Replace('\\', '/'));
         Assert.Null(Sl15CompatRecovery.TryDecodeCodeBasePath("https://example.com/SLDataAPI.dll"));
         Assert.Null(Sl15CompatRecovery.TryDecodeCodeBasePath(""));
         Assert.Null(Sl15CompatRecovery.TryDecodeCodeBasePath(null));

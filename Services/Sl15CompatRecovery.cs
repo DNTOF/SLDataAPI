@@ -543,7 +543,7 @@ public static class Sl15CompatRecovery
     public static string FormatIncompatible15StartWarning(Version? currentVersion)
     {
         string verText = currentVersion != null ? $"v{currentVersion}" : "未知版本";
-        return $"[SLDataAPI] 检测到当前服务器运行在 SCP:SL 15.0 运行时，本插件版本（{verText}）不兼容 SCP:SL 15.0；" +
+        return $"检测到当前服务器运行在 SCP:SL 15.0 运行时，本插件版本（{verText}）不兼容 SCP:SL 15.0；" +
                "正在后台强制检查 GitHub 发布以获取兼容版本...";
     }
 
@@ -614,7 +614,7 @@ public static class Sl15CompatRecovery
             return false;
 
         SafeLog(logWarn,
-            $"[SLDataAPI] 检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+            $"检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
             "当前版本不兼容 SCP:SL 15.0；正在后台强制检查并下载兼容版本（完成后需重启服务器生效）。");
         LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo);
         return true;
@@ -755,18 +755,18 @@ public static class Sl15CompatRecovery
         string latestLabel = string.IsNullOrWhiteSpace(summary.LatestTagSeen) ? "无" : summary.LatestTagSeen!;
         if (summary.ScannedCount == 0 && !string.IsNullOrWhiteSpace(summary.FetchError))
         {
-            return $"[SLDataAPI] 15.0 兼容恢复检查失败：无法获取 GitHub Releases（已扫描 0 个发布，原因：{summary.FetchError}）；" +
+            return $"15.0 兼容恢复检查失败：无法获取 GitHub Releases（已扫描 0 个发布，原因：{summary.FetchError}）；" +
                    "请检查网络连接或前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。";
         }
 
         if (is15)
         {
-            return $"[SLDataAPI] 15.0 兼容恢复检查完成：GitHub 上暂无 15.0 兼容构建 / 没有比当前版本（v{current}）更新的发布" +
+            return $"15.0 兼容恢复检查完成：GitHub 上暂无 15.0 兼容构建 / 没有比当前版本（v{current}）更新的发布" +
                    $"（已扫描 {summary.ScannedCount} 个发布，最新标签：{latestLabel}）。" +
                    "请等待 15.0 兼容构建发布或前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。";
         }
 
-        return $"[SLDataAPI] 15.0 兼容恢复检查完成：GitHub 上没有比当前版本（v{current}）更新的发布" +
+        return $"15.0 兼容恢复检查完成：GitHub 上没有比当前版本（v{current}）更新的发布" +
                $"（已扫描 {summary.ScannedCount} 个发布，最新标签：{latestLabel}）。" +
                "请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。";
     }
@@ -898,7 +898,7 @@ public static class Sl15CompatRecovery
         {
             if (current == null)
             {
-                warn("[SLDataAPI] 15.0 兼容恢复失败：当前版本号为空，请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。");
+                warn("15.0 兼容恢复失败：当前版本号为空，请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。");
                 return CompatUpdateOutcome.Failed;
             }
 
@@ -940,7 +940,7 @@ public static class Sl15CompatRecovery
             }
 
             string latestLabel = string.IsNullOrWhiteSpace(summary.LatestTagSeen) ? candidate.TagName : summary.LatestTagSeen!;
-            info($"[SLDataAPI] 15.0 兼容恢复：已扫描 {summary.ScannedCount} 个发布（最新标签：{latestLabel}），" +
+            info($"15.0 兼容恢复：已扫描 {summary.ScannedCount} 个发布（最新标签：{latestLabel}），" +
                  $"选中发布 {candidate.TagName}（资产 {candidate.AssetName}），准备强制下载...");
 
             Assembly selfAsm = typeof(Sl15CompatRecovery).Assembly;
@@ -957,7 +957,7 @@ public static class Sl15CompatRecovery
 
             if (string.IsNullOrWhiteSpace(resolvedSelfPath) || !File.Exists(resolvedSelfPath))
             {
-                warn($"[SLDataAPI] 15.0 兼容恢复失败：已选中兼容发布 {candidate.TagName}（资产 {candidate.AssetName}），" +
+                warn($"15.0 兼容恢复失败：已选中兼容发布 {candidate.TagName}（资产 {candidate.AssetName}），" +
                      "但找不到自身 DLL 路径（LabAPI FilePath / Assembly.Location / CodeBase 均不可用），" +
                      "请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。");
                 return CompatUpdateOutcome.Failed;
@@ -969,7 +969,7 @@ public static class Sl15CompatRecovery
                 return CompatUpdateOutcome.Failed;
 
             string incomingSha256Short = FormatShortSha256(UpdateCheckLogic.ComputeSha256(data));
-            info($"[SLDataAPI] 15.0 兼容恢复：资产 {candidate.AssetName}（{candidate.TagName}）下载完成" +
+            info($"15.0 兼容恢复：资产 {candidate.AssetName}（{candidate.TagName}）下载完成" +
                  $"（{data.Length} 字节，SHA-256：{incomingSha256Short}...），正在校验 SHA-256 与程序集签名并替换磁盘文件...");
 
             byte[]? curToken = useCustomPublicKeyToken
@@ -988,14 +988,14 @@ public static class Sl15CompatRecovery
             switch (status)
             {
                 case PluginDllInstallStatus.SkippedIdentical:
-                    warn($"[SLDataAPI] 15.0 兼容恢复：SHA-256 校验结果一致（{incomingSha256Short}...），" +
+                    warn($"15.0 兼容恢复：SHA-256 校验结果一致（{incomingSha256Short}...），" +
                          $"远程资产 {candidate.AssetName}（{candidate.TagName}）与当前磁盘文件完全一致，跳过覆盖。");
                     return CompatUpdateOutcome.SkippedIdentical;
 
                 case PluginDllInstallStatus.Installed:
                     string fileName = Path.GetFileName(resolvedSelfPath!);
                     warn(
-                        $"[SLDataAPI] 15.0 兼容恢复：SHA-256 校验通过（新文件 {incomingSha256Short}... 与当前文件不同）且程序集/强名称验签通过；" +
+                        $"15.0 兼容恢复：SHA-256 校验通过（新文件 {incomingSha256Short}... 与当前文件不同）且程序集/强名称验签通过；" +
                         $"已强制更新至 {candidate.TagName}（资产 {candidate.AssetName}），" +
                         $"{fileName} 已替换（旧版已备份为 {fileName}.bak），需重启服务器生效。");
                     return CompatUpdateOutcome.Updated;
@@ -1006,7 +1006,7 @@ public static class Sl15CompatRecovery
         }
         catch (Exception ex)
         {
-            warn($"[SLDataAPI] 15.0 兼容恢复失败（请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新）: {ex.Message}");
+            warn($"15.0 兼容恢复失败（请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新）: {ex.Message}");
             return CompatUpdateOutcome.Failed;
         }
     }

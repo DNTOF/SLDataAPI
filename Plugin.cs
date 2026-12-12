@@ -91,7 +91,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch
         {
-            try { Console.WriteLine(message); } catch { /* 兜底忽略 */ }
+            // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
+            try { Console.WriteLine("[SLDataAPI] " + message); } catch { /* 兜底忽略 */ }
         }
     }
 
@@ -103,7 +104,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch
         {
-            try { Console.WriteLine(message); } catch { /* 兜底忽略 */ }
+            // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
+            try { Console.WriteLine("[SLDataAPI] " + message); } catch { /* 兜底忽略 */ }
         }
     }
 
@@ -131,7 +133,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                         CompatLogInfo))
                 {
                     CompatLogWarn(
-                        $"[SLDataAPI] 启用阶段捕获运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+                        $"启用阶段捕获运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
                         "后台 15.0 兼容恢复已由早期入口触发，跳过本次插件启用。");
                 }
                 return;
@@ -150,7 +152,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // zh-CN（默认）保持所有既有中文字段逐字不变；非法值回退 zh-CN 并告警。
         if (!Localization.SetLanguage(Config.Language))
         {
-            Log.Warn($"[SLDataAPI] 配置 language 值非法: \"{Config.Language}\"（仅支持 zh-CN / en），本次按 zh-CN 处理。");
+            Log.Warn($"配置 language 值非法: \"{Config.Language}\"（仅支持 zh-CN / en），本次按 zh-CN 处理。");
         }
 
         // 控制台日志降噪（聚合摘要 / 告警限频）；必须先于任何 HTTP / WS 服务启动
@@ -174,14 +176,14 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             if (!string.IsNullOrWhiteSpace(holidayOverride))
             {
                 if (HolidayGate.SetTestOverride(holidayOverride))
-                    Log.Warn($"[SLDataAPI] 测试钩子 {HolidayGate.OverrideEnvVar}={HolidayGate.TestOverride}：节日门控按该节日模拟判定（只收紧不放宽），勿用于生产服。");
+                    Log.Warn($"测试钩子 {HolidayGate.OverrideEnvVar}={HolidayGate.TestOverride}：节日门控按该节日模拟判定（只收紧不放宽），勿用于生产服。");
                 else
-                    Log.Warn($"[SLDataAPI] 忽略无效的 {HolidayGate.OverrideEnvVar} 值（支持 None / Christmas / Halloween / AprilFools）。");
+                    Log.Warn($"忽略无效的 {HolidayGate.OverrideEnvVar} 值（支持 None / Christmas / Halloween / AprilFools）。");
             }
         }
         catch (Exception ex)
         {
-            Log.Debug($"[SLDataAPI] 读取 {HolidayGate.OverrideEnvVar} 失败（忽略）: {ex.Message}");
+            Log.Debug($"读取 {HolidayGate.OverrideEnvVar} 失败（忽略）: {ex.Message}");
         }
 
         // 命令输出捕获（patch ServerConsole.AddLog）
@@ -207,7 +209,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         {
             string why = ControlAuth.DescribeVerifyTokenRejection(Config.VerifyToken);
             Log.Error(
-                "[SLDataAPI] verify_token 未通过 fail-closed 校验（" + why + "）。" +
+                "verify_token 未通过 fail-closed 校验（" + why + "）。" +
                 "必须设置强随机值（长度≥8，同时含大写/小写/数字/特殊符号，且不得为出厂默认 your_secret_token）。" +
                 (Config.ControlEnabled
                     ? "数据口（/get_sl_data 等）将拒绝服务；HTTP 端口仅在控制面需要时绑定。"
@@ -216,7 +218,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         // 数据接口 token 的引号检测（控制 token 的检测在 ValidateControlConfig，更严格：直接禁用）
         if (ContainsQuoteChar(Config.VerifyToken))
-            Log.Warn("[SLDataAPI] VerifyToken 中检测到引号字符（可能是从聊天软件复制的弯引号 ‘ ’ “ ”）——" +
+            Log.Warn("VerifyToken 中检测到引号字符（可能是从聊天软件复制的弯引号 ‘ ’ “ ”）——" +
                      "引号会被当作 token 内容导致鉴权失败，请删除引号后重启服务器。");
 
         // 插件配置目录（configs/<port>/SLDataAPI/）：TLS 证书、举报、API Key、审计日志共用
@@ -270,7 +272,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             {
                 // X-03：端口绑定失败（被占用/权限）时明确报错并跳过 HTTP 相关初始化，
                 // 其余功能（语音/采集/更新）继续——避免插件"半死"状态且无日志
-                Log.Error($"[SLDataAPI] HTTP 服务启动失败（端口 {Config.HttpPort} 可能被占用）: {ex.Message} —— 数据/控制接口不可用，其余功能继续");
+                Log.Error($"HTTP 服务启动失败（端口 {Config.HttpPort} 可能被占用）: {ex.Message} —— 数据/控制接口不可用，其余功能继续");
                 server = null;
             }
         }
@@ -379,7 +381,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch (Exception ex)
         {
             // 横幅只是展示，任何异常都不得影响插件启用
-            Log.Warn($"[SLDataAPI] 启动横幅生成失败（忽略）: {ex.Message}");
+            Log.Warn($"启动横幅生成失败（忽略）: {ex.Message}");
         }
     }
 
@@ -406,7 +408,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch (Exception ex)
         {
-            Log.Error($"[SLDataAPI] 配置热重载处理异常（已兜底，部分改动可能需要重启）: {ex}");
+            Log.Error($"配置热重载处理异常（已兜底，部分改动可能需要重启）: {ex}");
         }
     }
 
@@ -416,12 +418,12 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, RuntimeSettings.Startup);
         if (!diff.HasChanges)
         {
-            Log.Info(Localization.T("[SLDataAPI] 配置已重新加载，无变化。", "[SLDataAPI] Config reloaded; no changes."));
+            Log.Info(Localization.T("配置已重新加载，无变化。", "Config reloaded; no changes."));
             return;
         }
 
         if (diff.Applied.Contains("language") && !Localization.SetLanguage(after.Language))
-            Log.Warn($"[SLDataAPI] 配置 language 值非法: \"{after.Language}\"（仅支持 zh-CN / en），已保持原语言。");
+            Log.Warn($"配置 language 值非法: \"{after.Language}\"（仅支持 zh-CN / en），已保持原语言。");
 
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.BetaAdaptedPluginActions;
 
@@ -437,16 +439,16 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (diff.Applied.Count > 0)
         {
             Log.Info(Localization.F(
-                "[SLDataAPI] 配置已热重载，立即生效 {0} 项: {1}",
-                "[SLDataAPI] Config reloaded; applied immediately ({0}): {1}",
+                "配置已热重载，立即生效 {0} 项: {1}",
+                "Config reloaded; applied immediately ({0}): {1}",
                 diff.Applied.Count, string.Join(", ", diff.Applied)));
         }
 
         if (diff.RestartRequired.Count > 0)
         {
             Log.Warn(Localization.F(
-                "[SLDataAPI] 以下 {0} 项需要重启服务器才能生效（当前仍按启动时的值运行）: {1}",
-                "[SLDataAPI] These {0} setting(s) need a server restart to take effect (still running with startup values): {1}",
+                "以下 {0} 项需要重启服务器才能生效（当前仍按启动时的值运行）: {1}",
+                "These {0} setting(s) need a server restart to take effect (still running with startup values): {1}",
                 diff.RestartRequired.Count, string.Join(", ", diff.RestartRequired)));
         }
     }
@@ -464,7 +466,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch (Exception ex) when (Sl15CompatRecovery.IsCompatFailure(ex))
         {
-            CompatLogWarn($"[SLDataAPI] 停用阶段遇到运行时兼容性异常（已忽略）: {ex.GetType().Name}: {ex.Message}");
+            CompatLogWarn($"停用阶段遇到运行时兼容性异常（已忽略）: {ex.GetType().Name}: {ex.Message}");
             _enabledOnce = false;
             Instance = null;
         }
@@ -559,7 +561,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch (Exception ex)
         {
             // 事件链保护：推送失败只丢事件，不得影响游戏回合流程
-            Log.Debug($"[SLDataAPI] Death 事件推送异常（忽略）: {ex.Message}");
+            Log.Debug($"Death 事件推送异常（忽略）: {ex.Message}");
         }
     }
 
@@ -577,7 +579,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch (Exception ex)
         {
-            Log.Debug($"[SLDataAPI] InteractedElevator 事件推送异常（忽略）: {ex.Message}");
+            Log.Debug($"InteractedElevator 事件推送异常（忽略）: {ex.Message}");
         }
     }
 
@@ -596,7 +598,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch (Exception ex)
         {
-            Log.Debug($"[SLDataAPI] InteractedDoor 事件推送异常（忽略）: {ex.Message}");
+            Log.Debug($"InteractedDoor 事件推送异常（忽略）: {ex.Message}");
         }
     }
 
@@ -616,7 +618,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (!string.IsNullOrEmpty(Config.ControlToken))
         {
             Log.Warn(
-                "[SLDataAPI] control_token 已在 v2.6.0（代号 PEAK）废弃，不再用于鉴权。" +
+                "control_token 已在 v2.6.0（代号 PEAK）废弃，不再用于鉴权。" +
                 "请改用 apikey.config + 命令 sldataapi apikey create；该字段将被忽略。");
         }
 
@@ -627,7 +629,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (transport != "http" && transport != "ws")
         {
             Log.Warn(
-                $"[SLDataAPI] ControlTransport 值非法: \"{Config.ControlTransport}\"" +
+                $"ControlTransport 值非法: \"{Config.ControlTransport}\"" +
                 "（仅支持 http / ws，二选一硬互斥），本次运行按 http 处理。");
             transport = "http";
         }
@@ -686,13 +688,13 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 }
 
                 Log.Error(
-                    "[SLDataAPI] 配置文件解析失败！LabAPI 已静默回退到全部默认值（当前正以默认配置运行，" +
+                    "配置文件解析失败！LabAPI 已静默回退到全部默认值（当前正以默认配置运行，" +
                     $"鉴权必然失败）。请修正配置文件后重启服务器。错误位置：{detail}");
             }
         }
         catch (Exception ex)
         {
-            Log.Debug($"[SLDataAPI] 配置自检异常（忽略）: {ex.Message}");
+            Log.Debug($"配置自检异常（忽略）: {ex.Message}");
         }
     }
 
@@ -726,7 +728,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             // ★ 事件链保护：LabAPI 事件分发无 try-catch（InvokeEvent 裸调用），
             //   任何异常都会传播回游戏回合开始流程，导致回合初始化中断、
             //   玩家状态错乱（0 血/未注册/RA 查不到）——这里兜底并记录
-            Log.Error($"[SLDataAPI] RoundStarted 处理器异常（已兜底）: {ex}");
+            Log.Error($"RoundStarted 处理器异常（已兜底）: {ex}");
         }
     }
 
@@ -758,7 +760,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             }
             catch (Exception ex)
             {
-                Log.Warn($"[SLDataAPI] 录音声明提示发送异常（忽略）: {ex.Message}");
+                Log.Warn($"录音声明提示发送异常（忽略）: {ex.Message}");
             }
         });
     }
@@ -781,7 +783,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch (Exception ex)
         {
             // 事件链保护：异常不得传播回游戏回合结束流程
-            Log.Error($"[SLDataAPI] RoundEnded 处理器异常（已兜底）: {ex}");
+            Log.Error($"RoundEnded 处理器异常（已兜底）: {ex}");
         }
     }
 }

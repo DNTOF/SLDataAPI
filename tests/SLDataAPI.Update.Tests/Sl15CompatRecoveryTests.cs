@@ -192,7 +192,7 @@ public class Sl15CompatRecoveryTests
         Assert.Equal(1, flag15);
         Assert.Equal(new[] { "warn", "start" }, events);
         Assert.Single(warns);
-        Assert.StartsWith("[SLDataAPI]", warns[0]);
+        Assert.DoesNotContain("[SLDataAPI]", warns[0]);
         Assert.Contains("15.0", warns[0]);
         Assert.Contains("GitHub", warns[0]);
 
@@ -717,7 +717,7 @@ public class Sl15CompatRecoveryTests
 
                 Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
                 Assert.NotEmpty(warns);
-                Assert.All(warns, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.All(warns, m => Assert.DoesNotContain("[SLDataAPI]", m));
                 Assert.Contains(warns, m => m.Contains("已扫描 0 个发布") && m.Contains("offline"));
             }
         }
@@ -762,7 +762,7 @@ public class Sl15CompatRecoveryTests
 
             Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
             Assert.Single(warns);
-            Assert.StartsWith("[SLDataAPI]", warns[0]);
+            Assert.DoesNotContain("[SLDataAPI]", warns[0]);
             Assert.Contains("GitHub 上暂无 15.0 兼容构建", warns[0]);
             Assert.Contains("没有比当前版本（v2.6.4）更新的发布", warns[0]);
             Assert.Contains("已扫描 3 个发布", warns[0]);
@@ -794,7 +794,7 @@ public class Sl15CompatRecoveryTests
 
             Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
             Assert.Single(warns);
-            Assert.StartsWith("[SLDataAPI]", warns[0]);
+            Assert.DoesNotContain("[SLDataAPI]", warns[0]);
             Assert.Contains("已扫描 2 个发布", warns[0]);
             Assert.Contains("最新标签：v2.6.4-preview_Profundis", warns[0]);
         }
@@ -808,7 +808,7 @@ public class Sl15CompatRecoveryTests
 
             Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
             Assert.Single(warns);
-            Assert.StartsWith("[SLDataAPI]", warns[0]);
+            Assert.DoesNotContain("[SLDataAPI]", warns[0]);
             Assert.Contains("已扫描 0 个发布", warns[0]);
             Assert.Contains("403", warns[0]);
         }
@@ -853,8 +853,8 @@ public class Sl15CompatRecoveryTests
 
                 Assert.Equal(CompatUpdateOutcome.SkippedIdentical, outcome);
                 Assert.True(calls >= 3);
-                Assert.All(infos, m => Assert.StartsWith("[SLDataAPI]", m));
-                Assert.All(warns, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.All(infos, m => Assert.DoesNotContain("[SLDataAPI]", m));
+                Assert.All(warns, m => Assert.DoesNotContain("[SLDataAPI]", m));
                 Assert.Contains(infos, m => m.Contains("已扫描 1 个发布") && m.Contains("v2.7.0") && m.Contains("SLDataAPI-15.dll"));
                 Assert.Contains(infos, m => m.Contains("下载完成") && m.Contains("SHA-256"));
                 Assert.Contains(warns, m => m.Contains("SHA-256") && m.Contains("跳过"));
@@ -881,8 +881,8 @@ public class Sl15CompatRecoveryTests
                     allowAssemblyFallback: false);
 
                 Assert.Equal(CompatUpdateOutcome.Failed, outcome);
-                Assert.All(infos, m => Assert.StartsWith("[SLDataAPI]", m));
-                Assert.All(warns, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.All(infos, m => Assert.DoesNotContain("[SLDataAPI]", m));
+                Assert.All(warns, m => Assert.DoesNotContain("[SLDataAPI]", m));
                 Assert.Contains(warns, m => m.Contains("找不到自身 DLL 路径") && m.Contains("v2.7.0"));
             }
         }

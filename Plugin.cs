@@ -201,14 +201,14 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 启动时一次性绑定的设置（control_transport 等）：热重载后仍按此快照运行，直到重启
         RuntimeSettings.Capture(Config);
 
-        // 回合移动回放（beta，独立于语音录音）：先于摘要打印与文件守卫注册完成目录解析
+        // 回合移动回放（独立于语音录音）：先于摘要打印与文件守卫注册完成目录解析
         ReplayRecorder.Configure(
-            Config.BetaRoundReplay,
-            Config.BetaReplayMaxRounds,
-            Config.BetaReplayMaxFrameBytes);
+            Config.RoundReplay,
+            Config.ReplayMaxRounds,
+            Config.ReplayMaxFrameBytes);
 
-        // [内测] beta 开关（默认全关）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
-        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.BetaAdaptedPluginActions;
+        // 适配插件写操作开关（默认开启）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
+        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.AdaptedPluginActions;
 
         bool dataPlaneOk = ControlAuth.IsAcceptableVerifyToken(Config.VerifyToken);
         if (!dataPlaneOk)
@@ -343,17 +343,17 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 VoicePort = Config.VoicePort,
                 RecordEnabled = Config.VoiceRecordEnabled,
                 RecordMaxRounds = Config.VoiceRecordMaxRounds,
-                ReplayEnabled = Config.BetaRoundReplay,
-                ReplayMaxRounds = ReplayFiles.ClampMaxRounds(Config.BetaReplayMaxRounds),
-                ReplayMaxFrameBytes = ReplayFiles.ClampMaxFrameBytes(Config.BetaReplayMaxFrameBytes),
+                ReplayEnabled = Config.RoundReplay,
+                ReplayMaxRounds = ReplayFiles.ClampMaxRounds(Config.ReplayMaxRounds),
+                ReplayMaxFrameBytes = ReplayFiles.ClampMaxFrameBytes(Config.ReplayMaxFrameBytes),
                 DangerEnabled = Config.DangerZoneEnabled,
                 DangerFiles = Config.DangerFilesEnabled,
                 DangerTerminal = Config.DangerTerminalEnabled,
                 DangerRecordings = Config.DangerRecordingsEnabled,
                 DangerPlugins = Config.DangerPluginsEnabled,
                 DangerReplays = Config.DangerReplaysEnabled,
-                BetaAdaptedActions = Config.BetaAdaptedPluginActions,
-                BetaFileRootWs = Config.BetaFileRootWs,
+                AdaptedActionsEnabled = Config.AdaptedPluginActions,
+                FileRootWsEnabled = Config.FileRootWs,
                 FileRootConfigured = !string.IsNullOrWhiteSpace(Config.FileRoot),
                 WebdavEnabled = Config.WebdavUploadEnabled,
                 ApiKeyCount = ApiKeyService.KeyCount,
@@ -554,7 +554,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (diff.Applied.Contains("language") && !Localization.SetLanguage(after.Language))
             Log.Warn($"配置 language 值非法: \"{after.Language}\"（仅支持 zh-CN / en），已保持原语言。");
 
-        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.BetaAdaptedPluginActions;
+        SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.AdaptedPluginActions;
 
         if (diff.Applied.Contains("hitbox_stats_enabled"))
             HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled);
@@ -632,7 +632,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ReportService.Dispose();
         server?.Stop();
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
-        ControlController.ClearFileUploads();  // [内测] 丢弃未完成的分块上传
+        ControlController.ClearFileUploads();  // 丢弃未完成的分块上传
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         WsTerminalService.ShutdownAll();
         TerminalService.Shutdown();
@@ -856,7 +856,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             MapLayoutService.CaptureLayout(); // 采集本回合随机布局（LCZ/HCZ 每回合不同）
             if (Config.VoiceEnabled)
                 VoiceRecorder.BeginRound(); // 语音录音取证：本局开始（需语音管线运行）
-            ReplayRecorder.BeginRound(); // 回合移动回放（beta，独立于语音）
+            ReplayRecorder.BeginRound(); // 回合移动回放（独立于语音）
             NotifyRecordingHint(); // 录音启用时向所有玩家声明本局将被录音（隐私告知）
             WsControlService.BroadcastEvent("round_started", new JObject
             {
@@ -913,7 +913,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             DataCollector.UpdateDataNow();
             if (Config.VoiceEnabled)
                 VoiceRecorder.EndRound(); // 语音录音取证：定稿本局录音
-            ReplayRecorder.EndRound(); // 回合移动回放（beta）：后台定稿本局回放
+            ReplayRecorder.EndRound(); // 回合移动回放：后台定稿本局回放
             WsControlService.BroadcastEvent("round_ended", new JObject
             {
                 ["leading_team"] = ev.LeadingTeam.ToString(),

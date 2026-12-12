@@ -12,7 +12,7 @@ using System.Text.RegularExpressions;
 namespace SLDataAPI.Replay;
 
 /// <summary>
-/// 回合移动回放（beta）文件名、ID 校验、配置钳制、目录边界与保留分组纯逻辑辅助
+/// 回合移动回放文件名、ID 校验、配置钳制、目录边界与保留分组纯逻辑辅助
 /// （仅依赖 BCL，无 Unity / LabAPI / Newtonsoft 依赖，可供单元测试直接链接）。
 ///
 /// 一局回放在 Replays 目录下可能产出以下同组文件（共享基础名 &lt;base&gt; = replay_round_&lt;n&gt;_&lt;yyyyMMdd_HHmmss&gt;）：

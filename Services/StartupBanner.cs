@@ -241,8 +241,8 @@ public sealed class BannerFacts
     public bool DangerPlugins { get; set; }
     public bool DangerReplays { get; set; }
 
-    public bool BetaAdaptedActions { get; set; }
-    public bool BetaFileRootWs { get; set; }
+    public bool AdaptedActionsEnabled { get; set; }
+    public bool FileRootWsEnabled { get; set; }
     public bool FileRootConfigured { get; set; }
 
     public bool WebdavEnabled { get; set; }
@@ -284,7 +284,7 @@ public static class StartupBannerContent
     public static List<BannerRow> Rows(BannerFacts f) =>
         f.DeveloperMode ? DetailedRows(f) : CompactRows(f);
 
-    /// <summary>默认模式：把相关事实压缩到尽量少的整宽行（端口/TLS、语音/录音/回放、危险区、内测）。</summary>
+    /// <summary>默认模式：把相关事实压缩到尽量少的整宽行（端口/TLS、语音/录音/回放、危险区、扩展功能）。</summary>
     public static List<BannerRow> CompactRows(BannerFacts f)
     {
         var rows = new List<BannerRow>();
@@ -317,7 +317,7 @@ public static class StartupBannerContent
             ? Localization.F("录音 开/{0}局", "Record on/{0}", f.RecordMaxRounds)
             : Localization.T("录音 关", "Record off");
         string replay = f.ReplayEnabled
-            ? Localization.F("回放 开(beta)/{0}局", "Replay on(beta)/{0}", f.ReplayMaxRounds)
+            ? Localization.F("回放 开/{0}局", "Replay on/{0}", f.ReplayMaxRounds)
             : Localization.T("回放 关", "Replay off");
         var mid = new List<string> { voice, rec, replay };
         if (f.WebdavEnabled) mid.Add("webdav " + OnOff(true));
@@ -326,9 +326,9 @@ public static class StartupBannerContent
 
         rows.Add(BannerRow.Packed(CompactDanger(f)));
 
-        string? beta = CompactBeta(f);
-        if (beta != null)
-            rows.Add(BannerRow.Packed(beta));
+        string? features = CompactFeatures(f);
+        if (features != null)
+            rows.Add(BannerRow.Packed(features));
 
         return rows;
     }
@@ -359,17 +359,31 @@ public static class StartupBannerContent
         return Localization.F("危险区 开 (root+TLS) {0}", "Danger on (root+TLS) {0}", subs);
     }
 
-    /// <summary>无内测功能时返回 null（默认模式不占一行）。</summary>
-    private static string? CompactBeta(BannerFacts f)
+    /// <summary>无扩展功能开启时返回 null（默认模式不占一行）。</summary>
+    private static string? CompactFeatures(BannerFacts f)
     {
-        var beta = new List<string>();
-        if (f.BetaAdaptedActions) beta.Add("adapted_actions");
-        if (f.BetaFileRootWs)
-            beta.Add(f.FileRootConfigured ? "file_root_ws" : Localization.T("file_root_ws(空)", "file_root_ws(empty)"));
-        if (f.ReplayEnabled) beta.Add("round_replay");
-        if (beta.Count == 0)
+        List<string> items = EnabledFeatureNames(f, detailed: false);
+        if (items.Count == 0)
             return null;
-        return Localization.F("内测 勿用于公网: {0}", "Beta (testing only): {0}", string.Join(", ", beta));
+        return Localization.F("扩展功能: {0}", "Features: {0}", string.Join(", ", items));
+    }
+
+    /// <summary>已开启的扩展功能名；file_root_ws 开启但 file_root 为空时附带中性提示。</summary>
+    private static List<string> EnabledFeatureNames(BannerFacts f, bool detailed)
+    {
+        var items = new List<string>();
+        if (f.AdaptedActionsEnabled) items.Add("adapted_actions");
+        if (f.FileRootWsEnabled)
+        {
+            if (f.FileRootConfigured)
+                items.Add("file_root_ws");
+            else if (detailed)
+                items.Add(Localization.T("file_root_ws(file_root 为空)", "file_root_ws (file_root empty)"));
+            else
+                items.Add(Localization.T("file_root_ws(空)", "file_root_ws(empty)"));
+        }
+        if (f.ReplayEnabled) items.Add("round_replay");
+        return items;
     }
 
     public static List<BannerRow> DetailedRows(BannerFacts f)
@@ -411,7 +425,7 @@ public static class StartupBannerContent
 
         rows.Add(new BannerRow(Localization.T("回放", "Replay"),
             f.ReplayEnabled
-                ? Localization.F("开(beta), 保留 {0} 局", "on (beta), keep {0} rounds", f.ReplayMaxRounds)
+                ? Localization.F("开, 保留 {0} 局", "on, keep {0} rounds", f.ReplayMaxRounds)
                 : OnOff(false)));
 
         // 危险区：总开关 + 子开关紧凑列出
@@ -434,16 +448,10 @@ public static class StartupBannerContent
             rows.Add(new BannerRow(Localization.T("危险区", "Danger"), OnOff(false)));
         }
 
-        // 内测功能一行
-        var beta = new List<string>();
-        if (f.BetaAdaptedActions) beta.Add("adapted_actions");
-        if (f.BetaFileRootWs)
-            beta.Add(f.FileRootConfigured
-                ? "file_root_ws"
-                : Localization.T("file_root_ws(file_root 为空)", "file_root_ws (file_root empty)"));
-        if (f.ReplayEnabled) beta.Add("round_replay");
-        rows.Add(new BannerRow(Localization.T("内测", "Beta"),
-            beta.Count == 0 ? Localization.T("无", "none") : string.Join(", ", beta)));
+        // 扩展功能一行
+        List<string> features = EnabledFeatureNames(f, detailed: true);
+        rows.Add(new BannerRow(Localization.T("扩展", "Features"),
+            features.Count == 0 ? Localization.T("无", "none") : string.Join(", ", features)));
 
         rows.Add(new BannerRow(Localization.T("其它", "Other"),
             Localization.F("webdav {0}, 语言 {1}", "webdav {0}, language {1}", OnOff(f.WebdavEnabled), f.Language)));

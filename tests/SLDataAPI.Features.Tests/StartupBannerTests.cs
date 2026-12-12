@@ -48,8 +48,8 @@ public class StartupBannerTests : IDisposable
         DangerRecordings = true,
         DangerPlugins = true,
         DangerReplays = true,
-        BetaAdaptedActions = true,
-        BetaFileRootWs = true,
+        AdaptedActionsEnabled = true,
+        FileRootWsEnabled = true,
         FileRootConfigured = false,
         WebdavEnabled = false,
         ConfigDir = LongDir,
@@ -187,7 +187,10 @@ public class StartupBannerTests : IDisposable
         Assert.Contains("files/terminal/recordings/plugins/replays", all);
         Assert.Contains("round_replay", all);
         Assert.Contains("API Key 2把", all);
-        Assert.Contains("勿用于公网", all);
+        Assert.Contains("扩展功能", all);
+        Assert.DoesNotContain("内测", all);
+        Assert.DoesNotContain("勿用于公网", all);
+        Assert.DoesNotContain("Beta", all, StringComparison.OrdinalIgnoreCase);
         Assert.True(lines.Count <= 8, "default banner should stay compact, got " + lines.Count);
     }
 
@@ -232,11 +235,11 @@ public class StartupBannerTests : IDisposable
     }
 
     [Fact]
-    public void Render_BetaNone_AndDisabledPieces()
+    public void Render_NoFeatures_AndDisabledPieces()
     {
         BannerFacts f = Facts(false);
-        f.BetaAdaptedActions = false;
-        f.BetaFileRootWs = false;
+        f.AdaptedActionsEnabled = false;
+        f.FileRootWsEnabled = false;
         f.ReplayEnabled = false;
         f.VoiceEnabled = false;
         f.RecordEnabled = false;
@@ -252,10 +255,39 @@ public class StartupBannerTests : IDisposable
     }
 
     [Fact]
-    public void Render_FileRootEmpty_IsExplained_WhenBetaFileRootWsOn()
+    public void Render_FileRootEmpty_IsExplained_WhenFileRootWsOn()
     {
         string all = string.Join("\n", StartupBannerContent.Render(Facts(false)));
         Assert.Contains("file_root_ws(空)", all);
+        Assert.DoesNotContain("内测", all);
+        Assert.DoesNotContain("勿用于公网", all);
+    }
+
+    [Theory]
+    [InlineData(false, false, "zh-CN")]
+    [InlineData(true, false, "zh-CN")]
+    [InlineData(false, true, "zh-CN")]
+    [InlineData(true, true, "zh-CN")]
+    [InlineData(false, false, "en")]
+    [InlineData(true, true, "en")]
+    public void Render_NeverMentionsBetaLabels_AllFeaturesOn(bool developerMode, bool fileRootConfigured, string lang)
+    {
+        BannerFacts f = Facts(developerMode);
+        f.AdaptedActionsEnabled = true;
+        f.FileRootWsEnabled = true;
+        f.ReplayEnabled = true;
+        f.FileRootConfigured = fileRootConfigured;
+        Localization.SetLanguage(lang);
+        string all;
+        try { all = string.Join("\n", StartupBannerContent.Render(f)); }
+        finally { Localization.SetLanguage("zh-CN"); }
+        Assert.DoesNotContain("内测", all);
+        Assert.DoesNotContain("勿用于公网", all);
+        Assert.DoesNotContain("beta", all, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("testing only", all, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("adapted_actions", all);
+        Assert.Contains("round_replay", all);
+        Assert.Contains("file_root_ws", all);
     }
 
     [Fact]
@@ -271,7 +303,9 @@ public class StartupBannerTests : IDisposable
         Assert.True(en.Count <= 9);
         string all = string.Join("\n", en);
         Assert.Contains("self-signed certificate", all);
-        Assert.Contains("testing only", all);
+        Assert.Contains("Features:", all);
+        Assert.DoesNotContain("testing only", all);
+        Assert.DoesNotContain("beta", all, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("自签", all);
         Assert.DoesNotContain("端口", all);
         Assert.DoesNotContain("危险区", all);

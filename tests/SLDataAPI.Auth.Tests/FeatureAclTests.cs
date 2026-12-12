@@ -8,8 +8,8 @@ using Xunit;
 
 namespace SLDataAPI.Auth.Tests;
 
-/// <summary>[内测] /control/adapted/ 与 /control/files/{stat,read_chunk,write_chunk} 的 ACL 与读写判定。</summary>
-public class BetaAclTests
+/// <summary>/control/adapted/ 与 /control/files/{stat,read_chunk,write_chunk} 的 ACL 与读写判定。</summary>
+public class FeatureAclTests
 {
     private const string Action = "/control/adapted/dntof.sample_adapted/bump";
 

@@ -414,7 +414,7 @@ public static class WsControlService
                 ["server"] = "SLDataAPI",
                 ["version"] = Plugin.Instance?.Version?.ToString() ?? "",
                 ["endpoints"] = "/control/*",
-                ["beta"] = BetaFeatures(),
+                ["features"] = EnabledFeatures(),
                 // TLS（contract v1）：tls = 本连接是否加密；cert_fingerprint = 当前证书 SHA-256（tls_mode: off 时为 null）
                 ["tls"] = _isTls,
                 ["cert_fingerprint"] = TlsCertificateService.Mode == TlsMode.Off || TlsCertificateService.Fingerprint == null
@@ -526,17 +526,17 @@ public static class WsControlService
         }
 
         /// <summary>
-        /// [内测] 已开启的内测能力（hello 里告知客户端，便于平台按需启用 UI）：
+        /// 已开启的扩展能力（hello 里告知客户端，便于平台按需启用 UI）：
         /// adapted_actions → /control/adapted/&lt;id&gt;/&lt;action&gt;；file_chunks → /control/files/{stat,read_chunk,write_chunk}。
         /// 均走 call 信封，鉴权 / ACL / 审计与其他 /control/* 一致。
         /// </summary>
-        private static JArray BetaFeatures()
+        private static JArray EnabledFeatures()
         {
             var arr = new JArray();
             var cfg = Plugin.Instance?.Config;
-            if (cfg?.BetaAdaptedPluginActions == true) arr.Add("adapted_actions");
-            if (cfg?.BetaFileRootWs == true) arr.Add("file_chunks");
-            if (cfg?.BetaRoundReplay == true) arr.Add("round_replay");
+            if (cfg?.AdaptedPluginActions == true) arr.Add("adapted_actions");
+            if (cfg?.FileRootWs == true) arr.Add("file_chunks");
+            if (cfg?.RoundReplay == true) arr.Add("round_replay");
             return arr;
         }
 

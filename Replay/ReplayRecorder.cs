@@ -26,14 +26,14 @@ using Round = LabApi.Features.Wrappers.Round;
 namespace SLDataAPI.Replay;
 
 /// <summary>
-/// 回合移动回放录制器（beta，独立于语音录音）：
+/// 回合移动回放录制器（独立于语音录音）：
 ///   - 回合开始捕获 <c>MapLayoutService.GetLayout()</c>、<c>ExportRooms()</c> 与 <c>ReadSeed()</c>，并建立房间网格查找表；
 ///   - 回合进行中经 MEC 协程每 200 ms 在主线程采集最小玩家结构体并入队有界队列（主线程零序列化与零磁盘 IO）；
-///   - 独立后台写盘线程执行帧构建（5000 ms 关键帧 + 增量帧）、UTF-8 无 BOM 编码与 <c>beta_replay_max_frame_bytes</c> 上限检查，
+///   - 独立后台写盘线程执行帧构建（5000 ms 关键帧 + 增量帧）、UTF-8 无 BOM 编码与 <c>replay_max_frame_bytes</c> 上限检查，
 ///     写入 <c>&lt;base&gt;.frames.jsonl.sldtmp</c>；
 ///   - 回合结束 / 重启 / 插件停用时在后台线程（停用时同步等待）生成 <c>map.json</c>，流式打包至
 ///     <c>&lt;base&gt;.sldreplay.zip.sldtmp</c> 后原子改名为 <c>&lt;base&gt;.sldreplay.zip</c>，删除散件并按
-///     <c>beta_replay_max_rounds</c> 清理旧局。
+///     <c>replay_max_rounds</c> 清理旧局。
 /// </summary>
 public static class ReplayRecorder
 {
@@ -148,7 +148,7 @@ public static class ReplayRecorder
             writer.Start();
 
             _tickHandle = Timing.RunCoroutine(TickLoop(session));
-            Log.Info($"[SLDataAPI] 本局回放录制开始（beta）: {baseName}（目录: {_dir}）");
+            Log.Info($"[SLDataAPI] 本局回放录制开始: {baseName}（目录: {_dir}）");
         }
         catch (Exception ex)
         {

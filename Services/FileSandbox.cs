@@ -12,7 +12,7 @@ namespace SLDataAPI.Services;
 /// HTTP POST /control/files/* 与 WS call 共用同一实现，保证两条传输的越界判定完全一致：
 ///   1. 拒绝含 ':' 的相对路径（NTFS 备用数据流 / 盘符注入）；
 ///   2. 规范化后必须仍在 FileRoot 内（防 ".." 穿越、绝对路径拼接出界）；
-///   3. 内测（beta）起：FileRoot 之下的路径分量不得是重解析点（符号链接 / 目录联接 junction），
+///   3. FileRoot 之下：FileRoot 之下的路径分量不得是重解析点（符号链接 / 目录联接 junction），
 ///      防止在根内放一个指向根外的链接绕过前缀判定。FileRoot 本身允许是链接（由服主配置）。
 /// </summary>
 public static class FileSandbox

@@ -99,7 +99,7 @@ public sealed class ReplayStreamResolution
 }
 
 /// <summary>
-/// 回合移动回放（beta）只读目录、帧窗口流式查询、地图读取与分块读取服务
+/// 回合移动回放只读目录、帧窗口流式查询、地图读取与分块读取服务
 /// （纯逻辑，仅依赖 BCL + Newtonsoft + System.IO.Compression，无 Unity / LabAPI 依赖，可供单元测试直接链接）。
 ///
 /// 安全与性能约束：
@@ -918,7 +918,6 @@ public sealed class ReplayCatalog
             ["frame_count"] = summary?.FrameCount.HasValue == true ? (JToken)new JValue(summary.FrameCount.Value) : JValue.CreateNull(),
             ["player_count"] = summary?.PlayerCount.HasValue == true ? (JToken)new JValue(summary.PlayerCount.Value) : JValue.CreateNull(),
             ["truncated"] = summary?.Truncated ?? false,
-            ["beta"] = true,
         };
     }
 

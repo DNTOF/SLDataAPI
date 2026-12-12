@@ -85,7 +85,7 @@ public class ConfigLiveTests
             DangerFilesEnabled = true,
             DangerMaxBodyBytes = 1024,
             TerminalMaxSessions = 4,
-            BetaAdaptedPluginActions = true,
+            AdaptedPluginActions = false,
             DeveloperMode = true,
             LogThrottleSeconds = 5,
             AuthBanThreshold = 20,
@@ -99,7 +99,7 @@ public class ConfigLiveTests
         Assert.Contains("danger_files_enabled", r.Applied);
         Assert.Contains("danger_max_body_bytes", r.Applied);
         Assert.Contains("terminal_max_sessions", r.Applied);
-        Assert.Contains("beta_adapted_plugin_actions", r.Applied);
+        Assert.Contains("adapted_plugin_actions", r.Applied);
         Assert.Contains("developer_mode", r.Applied);
         Assert.Contains("log_throttle_seconds", r.Applied);
         Assert.Contains("auth_ban_threshold", r.Applied);
@@ -119,14 +119,14 @@ public class ConfigLiveTests
             ControlTransport = "ws",
             VoicePort = before.VoicePort + 1,
             VoiceEnabled = !before.VoiceEnabled,
-            BetaRoundReplay = true,
+            RoundReplay = false,
             DangerAuditLog = "x.log",
         };
 
         ConfigReloadResult r = ConfigReloadDiff.Compare(before, after);
         Assert.Empty(r.Applied);
         Assert.Equal(
-            new[] { "beta_round_replay", "control_transport", "danger_audit_log", "http_port", "tls_mode", "voice_enabled", "voice_port" },
+            new[] { "control_transport", "danger_audit_log", "http_port", "round_replay", "tls_mode", "voice_enabled", "voice_port" },
             r.RestartRequired.ToArray());
     }
 

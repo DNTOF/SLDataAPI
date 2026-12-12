@@ -193,7 +193,6 @@ sldataapi apikey revoke <id>
 | [Configuration](https://github.com/DNTOF/SLDataAPI/wiki/Configuration) | 配置项与热重载 |
 | [Security-Model](https://github.com/DNTOF/SLDataAPI/wiki/Security-Model) | 鉴权、TLS、root Key |
 | [Holiday-Features](https://github.com/DNTOF/SLDataAPI/wiki/Holiday-Features) | 节日功能 |
-| [Beta-Features](https://github.com/DNTOF/SLDataAPI/wiki/Beta-Features) | 内测开关 |
 | [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A) | 常见问题 |
 | [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building) | 编译与部署 |
 | [Development-Guide](https://github.com/DNTOF/SLDataAPI/wiki/Development-Guide) | 开发、测试与 CI |

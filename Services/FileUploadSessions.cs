@@ -11,7 +11,7 @@ using System.Text;
 namespace SLDataAPI.Services;
 
 /// <summary>
-/// 内测（beta_file_root_ws）：/control/files/write_chunk 的分块上传会话（纯内存，无 Unity / LabAPI 依赖，可单测）。
+/// file_root_ws：/control/files/write_chunk 的分块上传会话（纯内存，无 Unity / LabAPI 依赖，可单测）。
 /// 设计目的：WS 控制通道单消息上限 256KB、HTTP 请求体上限 64KB，单次 files/write 无法覆盖 512KB 写入上限；
 /// 分块上传让两条传输都能可靠写满上限，并用 sha256 做端到端完整性校验。
 /// 约束：

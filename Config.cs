@@ -251,43 +251,43 @@ public class Config
     /// </summary>
     public bool ApikeyCopyToClipboard { get; set; } = false;
 
-    // ================== 内测（beta）开关（v2.6.1 推出，代号 Mores）：默认全部关闭，仅供内测 ==================
+    // ================== 扩展功能开关（默认开启；可在 config.yml 中关闭） ==================
 
     /// <summary>
-    /// [内测] 适配插件写操作：允许第三方插件经 PluginEndpointRegistry.TryRegisterActions 注册写/动作路由，
+    /// 适配插件写操作：允许第三方插件经 PluginEndpointRegistry.TryRegisterActions 注册写/动作路由，
     /// 通过控制面 POST /control/adapted/&lt;plugin_id&gt;/&lt;action&gt;（HTTP 或 WS call，随 control_transport）调用。
     /// 鉴权走 API Key；ACL 默认拒绝（/control/adapted/ 不随 admin/all_control_true 授予，需 endpoints_override 显式放开）；
-    /// 每次调用都写入 control_log 审计。关闭时端点一律 404，discovery 不列出 actions。默认 false。
+    /// 每次调用都写入 control_log 审计。关闭时端点一律 404，discovery 不列出 actions。默认 true。
     /// </summary>
-    public bool BetaAdaptedPluginActions { get; set; } = false;
+    public bool AdaptedPluginActions { get; set; } = true;
 
     /// <summary>
-    /// [内测] FileRoot 的 WS 适配：开启 /control/files/stat、/control/files/read_chunk、/control/files/write_chunk
+    /// FileRoot 的 WS 适配：开启 /control/files/stat、/control/files/read_chunk、/control/files/write_chunk
     /// （分块 + sha256 校验，突破 WS 单消息 256KB / HTTP 请求体 64KB 对 files/read|write 的限制）。
     /// 与 files/list|read|write 共用同一套鉴权、ACL（/control/files/ 默认拒绝）、路径沙箱与审计。
-    /// 仍需配置 file_root。关闭时上述新端点一律 404。默认 false。
+    /// 仍需配置 file_root。关闭时上述新端点一律 404。默认 true。
     /// </summary>
-    public bool BetaFileRootWs { get; set; } = false;
+    public bool FileRootWs { get; set; } = true;
 
     /// <summary>
-    /// [内测] 回合移动回放录制（独立于语音录音，默认关闭）。
+    /// 回合移动回放录制（独立于语音录音）。
     /// 开启后每局按 200 ms 采样玩家坐标/朝向/房间（5000 ms 关键帧 + 增量帧），回合结束在后台打包为
     /// <c>replay_round_&lt;局号&gt;_&lt;开始时间&gt;.sldreplay.zip</c> 存放于与 <c>VoiceRecords</c> 同级的 <c>Replays</c> 目录。
     /// 读取回放需额外开启 <c>danger_zone_enabled</c> + <c>danger_replays_enabled</c>（仅 root Key + 原生 TLS）。
     /// </summary>
-    public bool BetaRoundReplay { get; set; } = false;
+    public bool RoundReplay { get; set; } = true;
 
     /// <summary>
-    /// [内测] 回合移动回放最多保留局数，默认 5（≤0 取默认值，钳制范围 1..50）。
+    /// 回合移动回放最多保留局数，默认 5（≤0 取默认值，钳制范围 1..50）。
     /// 新一局定稿后按局基础名分组删除最旧的已定稿回放。
     /// </summary>
-    public int BetaReplayMaxRounds { get; set; } = 5;
+    public int ReplayMaxRounds { get; set; } = 5;
 
     /// <summary>
-    /// [内测] 单局回放未压缩 <c>frames.jsonl</c> 最大字节数，默认 33554432（32 MiB；≤0 取默认值，钳制范围 1 MiB..512 MiB）。
+    /// 单局回放未压缩 <c>frames.jsonl</c> 最大字节数，默认 33554432（32 MiB；≤0 取默认值，钳制范围 1 MiB..512 MiB）。
     /// 达到上限后停止继续写入帧，在 <c>map.json</c> 标记 <c>truncated: true</c> 并记录一次警告日志。
     /// </summary>
-    public long BetaReplayMaxFrameBytes { get; set; } = 33554432L;
+    public long ReplayMaxFrameBytes { get; set; } = 33554432L;
 
     // ================== 危险区（默认关闭；仅限 root API Key + SLDataAPI 原生 TLS） ==================
 

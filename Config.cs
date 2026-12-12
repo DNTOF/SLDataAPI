@@ -430,7 +430,7 @@ public class Config
 
     /// <summary>
     /// 是否启用枪械命中部位统计（默认 true）。
-    /// 开启后采集每局人类受击的原生粗分区（head / body / limb）及细分区提示（head / chest / stomach / left_arm / right_arm / left_leg / right_leg），
+    /// 开启后采集每局人类受击的原生粗分区（head / body / limb）及细分区提示（head / chest / stomach / left_upper_arm / left_forearm / right_upper_arm / right_forearm / left_thigh / left_calf / right_thigh / right_calf），
     /// 并经只读数据口 <c>GET /get_hitbox_stats</c> 与 <c>/get_sl_data.hitbox_summary</c> 输出；
     /// 关闭时 Harmony 前置与受击监听均为空操作，接口返回 <c>enabled: false</c> 与空汇总。支持热重载立即生效。
     /// </summary>

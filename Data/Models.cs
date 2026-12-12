@@ -72,6 +72,9 @@ public class ServerData
 
     /// <summary>当前输出语言：zh-CN / en。</summary>
     public string lang { get; set; } = "zh-CN";
+
+    /// <summary>本局枪械命中部位精简汇总（只读统计锁快照，不阻塞游戏主线程）。</summary>
+    public JObject? hitbox_summary { get; set; }
 }
 
 /// <summary>Discovery entry for one adapted plugin (get_sl_data + /plugins/adapted).</summary>

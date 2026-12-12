@@ -46,6 +46,7 @@ public class TerminalAccessTests : IDisposable
     [InlineData("/control/console/command")]
     [InlineData("/control/files/read")]
     [InlineData("/get_sl_data")]
+    [InlineData("/get_hitbox_stats")]
     [InlineData("")]
     public void IsTerminalEndpoint_RejectsLegacyAndOtherPaths(string path)
     {

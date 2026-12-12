@@ -444,6 +444,51 @@ public class HttpServer
                 return;
             }
 
+            // ---- 命中部位统计只读数据接口（与 /get_sl_data 同源鉴权，不阻塞主线程） ----
+            if (path == "/get_hitbox_stats")
+            {
+                if (method != "GET")
+                {
+                    SendJson(stream, 405, Err(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+                    return;
+                }
+
+                if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "命中统计接口"))
+                    return;
+
+                string playerIdRaw;
+                string userIdRaw;
+                string userIdAltRaw;
+                string recentRaw;
+                try
+                {
+                    playerIdRaw = ExtractQueryValue(query, "player_id");
+                    userIdRaw = ExtractQueryValue(query, "userid");
+                    userIdAltRaw = ExtractQueryValue(query, "user_id");
+                    recentRaw = ExtractQueryValue(query, "recent");
+                }
+                catch (UriFormatException)
+                {
+                    SendJson(stream, 400, Err(
+                        Localization.T("URL 查询参数格式非法", "Invalid URL query string encoding"),
+                        Localization.CodeInvalidArgument));
+                    return;
+                }
+
+                if (!HitboxStatsQuery.TryParse(playerIdRaw, userIdRaw, userIdAltRaw, recentRaw, out HitboxStatsQuery parsed, out string? parseErr))
+                {
+                    SendJson(stream, 400, Err(parseErr!, Localization.CodeInvalidArgument));
+                    return;
+                }
+
+                var snapshot = SLDataAPI.Capture.HitboxStatsBridge.BuildSnapshot(
+                    parsed.PlayerId,
+                    parsed.UserId,
+                    parsed.IncludeRecent);
+                SendJson(stream, 200, snapshot.ToString(Newtonsoft.Json.Formatting.None));
+                return;
+            }
+
 
             // ---- Adapted plugin discovery (verify_token, same as get_sl_data) ----
             if (path == "/plugins/adapted")

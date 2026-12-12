@@ -9,7 +9,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security;
 #if NETFRAMEWORK
-using System.Security.AccessControl;
 using System.Security.Principal;
 #endif
 
@@ -74,77 +73,6 @@ public sealed class PathHardenBatchSummary
         FilesHardened = filesHardened;
         FilesSkipped = filesSkipped;
         FilesFailed = filesFailed;
-    }
-}
-
-/// <summary>Windows NTFS ACL 规则目标主体类型（纯逻辑描述，跨平台可测）。</summary>
-public enum WindowsAclPrincipalKind
-{
-    CurrentUser = 0,
-    LocalSystem = 1,
-    BuiltinAdministrators = 2,
-}
-
-/// <summary>Windows NTFS ACL 继承标志（纯逻辑描述，跨平台可测）。</summary>
-[Flags]
-public enum WindowsAclInheritance
-{
-    None = 0,
-    ContainerInherit = 1,
-    ObjectInherit = 2,
-}
-
-/// <summary>单条计划写入的 Windows NTFS ACL 允许规则（纯逻辑，跨平台可测）。</summary>
-public sealed class WindowsAclRuleSpec
-{
-    public WindowsAclPrincipalKind Principal { get; }
-    public string Sid { get; }
-    public string Rights { get; }
-    public WindowsAclInheritance Inheritance { get; }
-    public string Propagation { get; }
-    public bool IsAllow { get; }
-
-    public WindowsAclRuleSpec(
-        WindowsAclPrincipalKind principal,
-        string sid,
-        string rights,
-        WindowsAclInheritance inheritance,
-        string propagation,
-        bool isAllow)
-    {
-        Principal = principal;
-        Sid = sid;
-        Rights = rights;
-        Inheritance = inheritance;
-        Propagation = propagation;
-        IsAllow = isAllow;
-    }
-}
-
-/// <summary>
-/// Windows NTFS ACL 收紧计划（纯逻辑，跨平台可测）：
-/// 禁用继承且不保留继承项、清空其它主体规则，仅授予当前进程用户、SYSTEM 与 BUILTIN\Administrators 完全控制。
-/// </summary>
-public sealed class WindowsAclPlan
-{
-    public bool IsDirectory { get; }
-    public bool DisableInheritance { get; }
-    public bool PreserveInheritedRules { get; }
-    public bool RemoveExistingRules { get; }
-    public IReadOnlyList<WindowsAclRuleSpec> Rules { get; }
-
-    public WindowsAclPlan(
-        bool isDirectory,
-        bool disableInheritance,
-        bool preserveInheritedRules,
-        bool removeExistingRules,
-        IReadOnlyList<WindowsAclRuleSpec> rules)
-    {
-        IsDirectory = isDirectory;
-        DisableInheritance = disableInheritance;
-        PreserveInheritedRules = preserveInheritedRules;
-        RemoveExistingRules = removeExistingRules;
-        Rules = rules;
     }
 }
 
@@ -292,12 +220,13 @@ public sealed class PathSafetyContext
 ///
 /// 安全策略：
 ///   - 专用目录（仅限 SLDataAPI 专用目录及其内部专属子目录）：
-///       * Windows NTFS：禁用继承（不保留继承项）、移除其它主体规则，仅授予当前进程用户、SYSTEM 与 BUILTIN\Administrators
-///         FullControl（InheritanceFlags.ContainerInherit | ObjectInherit，PropagationFlags.None）；
+///       * Windows NTFS：直接经 Win32 advapi32.dll（不依赖 System.Security.AccessControl、不派生子进程）
+///         写入受保护 DACL（<c>D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;&lt;userSid&gt;)</c>），
+///         禁用继承并移除其它主体规则，仅授予 SYSTEM、BUILTIN\Administrators 与当前进程用户完全控制；
 ///       * Linux/Unix：经 libc <c>chmod</c> 设为 <c>0700</c>（不派生 Shell）。
 ///   - 敏感文件（仅限匹配 SLDataAPI 敏感命名规则的文件，含原子替换前的 <c>.tmp</c>）：
-///       * Windows NTFS：禁用继承（不保留继承项）、移除其它主体规则，仅授予当前进程用户、SYSTEM 与 BUILTIN\Administrators
-///         FullControl（InheritanceFlags.None，PropagationFlags.None）；
+///       * Windows NTFS：直接经 Win32 advapi32.dll 写入受保护 DACL
+///         （<c>D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;&lt;userSid&gt;)</c>，无继承标志）；
 ///       * Linux/Unix：经 libc <c>chmod</c> 设为 <c>0600</c>。
 ///   - 严格路径安全守卫：绝不修改共享父目录、系统目录、游戏目录或任何非 SLDataAPI 专属文件；
 ///     绝不跟随符号链接 / NTFS 重解析点；所有异常均安全兜底并限频输出单条 WARN，绝不中断插件启动或文件 IO。
@@ -321,6 +250,9 @@ public static class PathPermissionHardener
 
     private static readonly TimeSpan DefaultWarnThrottleWindow = TimeSpan.FromMinutes(10);
     private const int MaxThrottleKeys = 512;
+    private const int MaxWindowsSidLength = 184;
+    private const int MinWindowsSidSegmentsAfterPrefix = 2;
+    private const int MaxWindowsSidSegmentsAfterPrefix = 16;
 
     private static readonly HashSet<string> ForbiddenLeafDirectoryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -392,6 +324,7 @@ public static class PathPermissionHardener
     private static readonly object ThrottleGate = new object();
     private static readonly Dictionary<string, DateTime> WarnThrottleTimestamps = new Dictionary<string, DateTime>(StringComparer.Ordinal);
     private static readonly Lazy<PathSafetyContext> DefaultContextLazy = new Lazy<PathSafetyContext>(PathSafetyContext.CreateDefault);
+    private static volatile string? _cachedWindowsUserSid;
 
     /// <summary>默认告警输出回调（由 Plugin.EnableCore 挂接至 LabAPI Logger.Warn；不得附加重复 [SLDataAPI] 前缀）。</summary>
     public static Action<string>? WarnLogger { get; set; }
@@ -434,65 +367,79 @@ public static class PathPermissionHardener
 #endif
     }
 
-    // ────────────── 纯逻辑：Windows ACL 规划（跨平台可单测） ──────────────
+    // ────────────── 纯逻辑：Windows SDDL 构造与 SID 校验（跨平台可单测） ──────────────
 
     /// <summary>
-    /// 构造 Windows NTFS ACL 收紧计划（纯逻辑，不依赖 Windows 运行时）：
-    /// 禁用继承且不保留继承规则、清空既有规则，仅授予当前进程用户、SYSTEM 与 BUILTIN\Administrators 完全控制。
-    /// 若 <paramref name="currentUserSid"/> 为空则返回 null（未知当前用户 SID 时绝不清空既有 ACL，避免自我锁死）。
+    /// 校验 Windows 字符串 SID 格式（防止非法字符或 SDDL 注入）：
+    /// 必须以 <c>S-1-</c> 开头，仅包含 ASCII 数字与连字符 <c>-</c>，
+    /// 具备 1 个标识符颁发机构与 1..15 个子颁发机构段，且长度不超过 184 字符。
     /// </summary>
-    public static WindowsAclPlan? BuildWindowsAclPlan(bool isDirectory, string? currentUserSid)
+    public static bool IsValidWindowsSid(string? sid)
     {
-        if (string.IsNullOrWhiteSpace(currentUserSid))
+        if (string.IsNullOrEmpty(sid))
+            return false;
+
+        string s = sid!;
+        if (s.Length < 7 || s.Length > MaxWindowsSidLength)
+            return false;
+
+        if (!s.StartsWith("S-1-", StringComparison.Ordinal))
+            return false;
+
+        int segmentCount = 0;
+        int currentSegmentLen = 0;
+        for (int i = 4; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c >= '0' && c <= '9')
+            {
+                currentSegmentLen++;
+            }
+            else if (c == '-')
+            {
+                if (currentSegmentLen == 0)
+                    return false;
+                segmentCount++;
+                if (segmentCount >= MaxWindowsSidSegmentsAfterPrefix)
+                    return false;
+                currentSegmentLen = 0;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (currentSegmentLen == 0)
+            return false;
+
+        segmentCount++;
+        return segmentCount >= MinWindowsSidSegmentsAfterPrefix &&
+               segmentCount <= MaxWindowsSidSegmentsAfterPrefix;
+    }
+
+    /// <summary>
+    /// 构造 Windows NTFS 受保护 DACL 的 SDDL 字符串（纯逻辑，不依赖 Windows 运行时）：
+    ///   - 目录：<c>D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;&lt;userSid&gt;)</c>；
+    ///   - 文件：<c>D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;&lt;userSid&gt;)</c>。
+    /// 若当前用户 SID 已是 <c>S-1-5-18</c>（SYSTEM）或 <c>S-1-5-32-544</c>（BUILTIN\Administrators），
+    /// 则跳过重复的 &lt;userSid&gt; ACE；若 <paramref name="currentUserSid"/> 为空或格式非法则返回 null（避免自我锁死或 SDDL 注入）。
+    /// </summary>
+    public static string? BuildWindowsDaclSddl(bool isDirectory, string? currentUserSid)
+    {
+        if (!IsValidWindowsSid(currentUserSid))
             return null;
 
-        string userSid = currentUserSid!.Trim();
-        WindowsAclInheritance inheritance = isDirectory
-            ? (WindowsAclInheritance.ContainerInherit | WindowsAclInheritance.ObjectInherit)
-            : WindowsAclInheritance.None;
+        string userSid = currentUserSid!;
+        string inheritFlags = isDirectory ? "OICI" : "";
+        bool coveredByBuiltins =
+            string.Equals(userSid, LocalSystemSid, StringComparison.Ordinal) ||
+            string.Equals(userSid, BuiltinAdministratorsSid, StringComparison.Ordinal);
 
-        var rules = new List<WindowsAclRuleSpec>(3);
-        var seenSids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (coveredByBuiltins)
+            return $"D:P(A;{inheritFlags};FA;;;SY)(A;{inheritFlags};FA;;;BA)";
 
-        if (seenSids.Add(userSid))
-        {
-            WindowsAclPrincipalKind kind =
-                string.Equals(userSid, LocalSystemSid, StringComparison.OrdinalIgnoreCase)
-                    ? WindowsAclPrincipalKind.LocalSystem
-                    : string.Equals(userSid, BuiltinAdministratorsSid, StringComparison.OrdinalIgnoreCase)
-                        ? WindowsAclPrincipalKind.BuiltinAdministrators
-                        : WindowsAclPrincipalKind.CurrentUser;
-            rules.Add(new WindowsAclRuleSpec(kind, userSid, "FullControl", inheritance, "None", isAllow: true));
-        }
-
-        if (seenSids.Add(LocalSystemSid))
-        {
-            rules.Add(new WindowsAclRuleSpec(
-                WindowsAclPrincipalKind.LocalSystem,
-                LocalSystemSid,
-                "FullControl",
-                inheritance,
-                "None",
-                isAllow: true));
-        }
-
-        if (seenSids.Add(BuiltinAdministratorsSid))
-        {
-            rules.Add(new WindowsAclRuleSpec(
-                WindowsAclPrincipalKind.BuiltinAdministrators,
-                BuiltinAdministratorsSid,
-                "FullControl",
-                inheritance,
-                "None",
-                isAllow: true));
-        }
-
-        return new WindowsAclPlan(
-            isDirectory: isDirectory,
-            disableInheritance: true,
-            preserveInheritedRules: false,
-            removeExistingRules: true,
-            rules: rules);
+        return $"D:P(A;{inheritFlags};FA;;;SY)(A;{inheritFlags};FA;;;BA)(A;{inheritFlags};FA;;;{userSid})";
     }
 
     // ────────────── 纯逻辑：路径与文件名安全守卫（跨平台可单测） ──────────────
@@ -1154,42 +1101,48 @@ public static class PathPermissionHardener
         bool isDirectory,
         Action<string>? warnLog)
     {
-#if NETFRAMEWORK
         string kind = isDirectory ? "dir" : "file";
         string label = isDirectory ? "目录" : "敏感文件";
         try
         {
-            using WindowsIdentity? identity = WindowsIdentity.GetCurrent();
-            SecurityIdentifier? currentUser = identity?.User;
-            if (currentUser == null)
+            string? currentUserSid = TryResolveCurrentWindowsUserSid(out int sidErr);
+            if (currentUserSid == null)
             {
-                EmitThrottledWarn(kind, normalizedPath, "NoCurrentIdentity", isPlatformWide: true,
-                    $"无法获取当前进程 Windows 用户标识，已跳过{label}权限收紧：{normalizedPath}", warnLog);
-                return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, "NoCurrentIdentity");
+                string errorTag = sidErr != 0 ? "win32=" + sidErr : "NoCurrentIdentity";
+                string msg = sidErr != 0
+                    ? $"无法获取当前进程 Windows 用户标识，已跳过{label}权限收紧：{normalizedPath}（Win32Error={sidErr}）"
+                    : $"无法获取当前进程 Windows 用户标识，已跳过{label}权限收紧：{normalizedPath}";
+                EmitThrottledWarn(kind, normalizedPath, errorTag, isPlatformWide: true, msg, warnLog);
+                return new PathHardenResult(
+                    PathHardenStatus.Failed,
+                    normalizedPath,
+                    "NoCurrentIdentity",
+                    sidErr != 0 ? sidErr : (int?)null);
             }
 
-            WindowsAclPlan? plan = BuildWindowsAclPlan(isDirectory, currentUser.Value);
-            if (plan == null)
-                return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, "InvalidAclPlan");
-
-            if (isDirectory)
+            string? sddl = BuildWindowsDaclSddl(isDirectory, currentUserSid);
+            if (sddl == null)
             {
-                DirectorySecurity security = Directory.GetAccessControl(fsPath, AccessControlSections.Access);
-                ApplyWindowsPlanToSecurity(security, plan, currentUser);
-                Directory.SetAccessControl(fsPath, security);
-            }
-            else
-            {
-                FileSecurity security = File.GetAccessControl(fsPath, AccessControlSections.Access);
-                ApplyWindowsPlanToSecurity(security, plan, currentUser);
-                File.SetAccessControl(fsPath, security);
+                EmitThrottledWarn(kind, normalizedPath, "InvalidSddl", isPlatformWide: true,
+                    $"构造 Windows 安全描述符失败，已跳过{label}权限收紧：{normalizedPath}", warnLog);
+                return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, "InvalidSddl");
             }
 
-            return new PathHardenResult(PathHardenStatus.Hardened, normalizedPath);
+            int win32Err = ApplyWindowsSddlDacl(fsPath, sddl);
+            if (win32Err == 0)
+                return new PathHardenResult(PathHardenStatus.Hardened, normalizedPath);
+
+            bool platformWide = IsPlatformWideWin32Error(win32Err);
+            EmitThrottledWarn(kind, normalizedPath, "win32=" + win32Err, platformWide,
+                $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（Win32Error={win32Err}）", warnLog);
+            return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, "WindowsAclFailed", win32Err);
         }
         catch (Exception ex) when (IsRecoverablePermissionException(ex))
         {
-            bool platformWide = ex is PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException;
+            bool platformWide = ex is PlatformNotSupportedException
+                or DllNotFoundException
+                or EntryPointNotFoundException
+                or NotImplementedException;
             EmitThrottledWarn(kind, normalizedPath, ex.GetType().Name, platformWide,
                 $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（{ex.GetType().Name}）", warnLog);
             return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, ex.GetType().Name);
@@ -1200,70 +1153,173 @@ public static class PathPermissionHardener
                 $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（{ex.GetType().Name}）", warnLog);
             return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, ex.GetType().Name);
         }
-#else
-        // 单元测试项目以 net8.0 运行在 Linux；若有人在 Windows 上以 net8.0 运行测试则跳过 NTFS ACL 原生调用
-        return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, nameof(PlatformNotSupportedException));
-#endif
     }
 
-#if NETFRAMEWORK
-    private static void ApplyWindowsPlanToSecurity(
-        FileSystemSecurity security,
-        WindowsAclPlan plan,
-        SecurityIdentifier currentUser)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string? TryResolveCurrentWindowsUserSid(out int win32Error)
     {
-        security.SetAccessRuleProtection(
-            isProtected: plan.DisableInheritance,
-            preserveInheritance: plan.PreserveInheritedRules);
+        win32Error = 0;
+        string? cached = _cachedWindowsUserSid;
+        if (cached != null)
+            return cached;
 
-        if (plan.RemoveExistingRules)
+        string? nativeSid = TryResolveCurrentWindowsUserSidNative(out win32Error);
+        if (IsValidWindowsSid(nativeSid))
         {
-            AuthorizationRuleCollection existing = security.GetAccessRules(
-                includeExplicit: true,
-                includeInherited: true,
-                typeof(SecurityIdentifier));
-            var purged = new HashSet<IdentityReference>();
-            foreach (AuthorizationRule rule in existing)
+            _cachedWindowsUserSid = nativeSid;
+            return nativeSid;
+        }
+
+        string? fallbackSid = TryResolveCurrentWindowsUserSidFallback();
+        if (IsValidWindowsSid(fallbackSid))
+        {
+            win32Error = 0;
+            _cachedWindowsUserSid = fallbackSid;
+            return fallbackSid;
+        }
+
+        return null;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string? TryResolveCurrentWindowsUserSidNative(out int win32Error)
+    {
+        win32Error = 0;
+        IntPtr hToken = IntPtr.Zero;
+        IntPtr tokenBuffer = IntPtr.Zero;
+        IntPtr pSidString = IntPtr.Zero;
+
+        try
+        {
+            if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out IntPtr openedToken) || openedToken == IntPtr.Zero)
             {
-                if (rule is FileSystemAccessRule fsRule)
+                win32Error = Marshal.GetLastWin32Error();
+                return null;
+            }
+            hToken = openedToken;
+
+            bool probeOk = GetTokenInformation(hToken, TokenInformationClassUser, IntPtr.Zero, 0, out uint requiredLength);
+            if (!probeOk)
+            {
+                int probeErr = Marshal.GetLastWin32Error();
+                if (probeErr != ErrorInsufficientBuffer || requiredLength < (uint)IntPtr.Size || requiredLength > 65536)
                 {
-                    if (fsRule.IdentityReference != null && purged.Add(fsRule.IdentityReference))
-                    {
-                        try { security.PurgeAccessRules(fsRule.IdentityReference); }
-                        catch { /* 无法整组清除时下方逐条移除 */ }
-                    }
-                    try { security.RemoveAccessRuleSpecific(fsRule); }
-                    catch { /* 个别内置项可能无法移除 */ }
+                    win32Error = probeErr;
+                    return null;
                 }
             }
-        }
-
-        for (int i = 0; i < plan.Rules.Count; i++)
-        {
-            WindowsAclRuleSpec spec = plan.Rules[i];
-            SecurityIdentifier sid = spec.Principal switch
+            else if (requiredLength < (uint)IntPtr.Size || requiredLength > 65536)
             {
-                WindowsAclPrincipalKind.LocalSystem => new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-                WindowsAclPrincipalKind.BuiltinAdministrators => new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-                _ => currentUser,
-            };
+                win32Error = ErrorInvalidData;
+                return null;
+            }
 
-            InheritanceFlags inheritance = InheritanceFlags.None;
-            if ((spec.Inheritance & WindowsAclInheritance.ContainerInherit) != 0)
-                inheritance |= InheritanceFlags.ContainerInherit;
-            if ((spec.Inheritance & WindowsAclInheritance.ObjectInherit) != 0)
-                inheritance |= InheritanceFlags.ObjectInherit;
+            tokenBuffer = Marshal.AllocHGlobal((int)requiredLength);
+            if (!GetTokenInformation(hToken, TokenInformationClassUser, tokenBuffer, requiredLength, out _))
+            {
+                win32Error = Marshal.GetLastWin32Error();
+                return null;
+            }
 
-            var rule = new FileSystemAccessRule(
-                sid,
-                FileSystemRights.FullControl,
-                inheritance,
-                PropagationFlags.None,
-                AccessControlType.Allow);
-            security.AddAccessRule(rule);
+            // TOKEN_USER 首字段为 SID_AND_ATTRIBUTES.Sid（PSID 指针，位于偏移 0）
+            IntPtr pSid = Marshal.ReadIntPtr(tokenBuffer);
+            if (pSid == IntPtr.Zero)
+            {
+                win32Error = ErrorInvalidData;
+                return null;
+            }
+
+            if (!ConvertSidToStringSidW(pSid, out IntPtr allocatedSidString) || allocatedSidString == IntPtr.Zero)
+            {
+                win32Error = Marshal.GetLastWin32Error();
+                return null;
+            }
+            pSidString = allocatedSidString;
+
+            string? sid = Marshal.PtrToStringUni(pSidString);
+            if (string.IsNullOrEmpty(sid))
+            {
+                win32Error = ErrorInvalidData;
+                return null;
+            }
+
+            return sid;
+        }
+        finally
+        {
+            if (pSidString != IntPtr.Zero)
+                LocalFree(pSidString);
+            if (tokenBuffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(tokenBuffer);
+            if (hToken != IntPtr.Zero)
+                CloseHandle(hToken);
         }
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string? TryResolveCurrentWindowsUserSidFallback()
+    {
+#if NETFRAMEWORK
+        try
+        {
+            using WindowsIdentity? identity = WindowsIdentity.GetCurrent();
+            return identity?.User?.Value;
+        }
+        catch
+        {
+            return null;
+        }
+#else
+        return null;
 #endif
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ApplyWindowsSddlDacl(string fullPath, string sddl)
+    {
+        IntPtr pSd = IntPtr.Zero;
+        try
+        {
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl,
+                    SddlRevision1,
+                    out IntPtr allocatedSd,
+                    IntPtr.Zero))
+            {
+                int err = Marshal.GetLastWin32Error();
+                return err != 0 ? err : ErrorInvalidSecurityDescr;
+            }
+
+            pSd = allocatedSd;
+            if (pSd == IntPtr.Zero)
+                return ErrorInvalidSecurityDescr;
+
+            if (!GetSecurityDescriptorDacl(pSd, out bool daclPresent, out IntPtr pDacl, out _))
+            {
+                int err = Marshal.GetLastWin32Error();
+                return err != 0 ? err : ErrorInvalidSecurityDescr;
+            }
+
+            if (!daclPresent || pDacl == IntPtr.Zero)
+                return ErrorInvalidSecurityDescr;
+
+            uint rc = SetNamedSecurityInfoW(
+                fullPath,
+                SeFileObject,
+                DaclSecurityInformation | ProtectedDaclSecurityInformation,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                pDacl,
+                IntPtr.Zero);
+
+            return unchecked((int)rc);
+        }
+        finally
+        {
+            if (pSd != IntPtr.Zero)
+                LocalFree(pSd);
+        }
+    }
 
     private static PathHardenResult ApplyUnixChmodSafe(
         string fsPath,
@@ -1304,21 +1360,22 @@ public static class PathPermissionHardener
 
     private static bool IsRecoverablePermissionException(Exception ex)
     {
-        if (ex is UnauthorizedAccessException
+        return ex is UnauthorizedAccessException
             or PlatformNotSupportedException
             or IOException
             or DllNotFoundException
             or EntryPointNotFoundException
             or SecurityException
-            or NotSupportedException)
-            return true;
-
-#if NETFRAMEWORK
-        if (ex is IdentityNotMappedException or PrivilegeNotHeldException)
-            return true;
-#endif
-        return false;
+            or NotSupportedException
+            or NotImplementedException;
     }
+
+    private static bool IsPlatformWideWin32Error(int win32Error) =>
+        // ERROR_INVALID_FUNCTION(1) / ERROR_WRITE_PROTECT(19) / ERROR_NOT_SUPPORTED(50) / ERROR_CALL_NOT_IMPLEMENTED(120)
+        win32Error == ErrorInvalidFunction ||
+        win32Error == ErrorWriteProtect ||
+        win32Error == ErrorNotSupported ||
+        win32Error == ErrorCallNotImplemented;
 
     private static bool IsPlatformWideUnixErrno(int errno) =>
         // EROFS(30) / ENOSYS(38) / ENOTSUP(45 on BSD/macOS) / EOPNOTSUPP(95 on Linux)
@@ -1370,6 +1427,81 @@ public static class PathPermissionHardener
         try { logger(message); }
         catch { /* 日志回调异常绝不向外传播 */ }
     }
+
+    // ────────────── Windows advapi32 / kernel32 P/Invoke（不依赖 System.Security.AccessControl，不派生子进程） ──────────────
+
+    private const uint TokenQuery = 0x0008u;
+    private const int TokenInformationClassUser = 1; // TokenUser
+    private const uint SddlRevision1 = 1u;
+    private const int SeFileObject = 1; // SE_FILE_OBJECT
+    private const uint DaclSecurityInformation = 0x00000004u;
+    private const uint ProtectedDaclSecurityInformation = 0x80000000u;
+
+    private const int ErrorInvalidFunction = 1;
+    private const int ErrorInvalidData = 13;
+    private const int ErrorWriteProtect = 19;
+    private const int ErrorNotSupported = 50;
+    private const int ErrorCallNotImplemented = 120;
+    private const int ErrorInsufficientBuffer = 122;
+    private const int ErrorInvalidSecurityDescr = 1338;
+
+    [DllImport("kernel32.dll", EntryPoint = "GetCurrentProcess", ExactSpelling = true)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", EntryPoint = "CloseHandle", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", EntryPoint = "LocalFree", ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("advapi32.dll", EntryPoint = "OpenProcessToken", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(
+        IntPtr processHandle,
+        uint desiredAccess,
+        out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", EntryPoint = "GetTokenInformation", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(
+        IntPtr tokenHandle,
+        int tokenInformationClass,
+        IntPtr tokenInformation,
+        uint tokenInformationLength,
+        out uint returnLength);
+
+    [DllImport("advapi32.dll", EntryPoint = "ConvertSidToStringSidW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertSidToStringSidW(
+        IntPtr sid,
+        out IntPtr stringSid);
+
+    [DllImport("advapi32.dll", EntryPoint = "ConvertStringSecurityDescriptorToSecurityDescriptorW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        [MarshalAs(UnmanagedType.LPWStr)] string stringSecurityDescriptor,
+        uint stringSDRevision,
+        out IntPtr securityDescriptor,
+        IntPtr securityDescriptorSize);
+
+    [DllImport("advapi32.dll", EntryPoint = "GetSecurityDescriptorDacl", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSecurityDescriptorDacl(
+        IntPtr pSecurityDescriptor,
+        [MarshalAs(UnmanagedType.Bool)] out bool lpbDaclPresent,
+        out IntPtr pDacl,
+        [MarshalAs(UnmanagedType.Bool)] out bool lpbDaclDefaulted);
+
+    [DllImport("advapi32.dll", EntryPoint = "SetNamedSecurityInfoW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint SetNamedSecurityInfoW(
+        [MarshalAs(UnmanagedType.LPWStr)] string pObjectName,
+        int objectType,
+        uint securityInfo,
+        IntPtr psidOwner,
+        IntPtr psidGroup,
+        IntPtr pDacl,
+        IntPtr pSacl);
 
     // ────────────── Unix libc P/Invoke（不派生 Shell） ──────────────
 

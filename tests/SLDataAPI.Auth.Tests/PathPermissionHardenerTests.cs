@@ -5,7 +5,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using SLDataAPI.Auth;
 using SLDataAPI.Services;
 using Xunit;
@@ -39,84 +38,115 @@ public sealed class PathPermissionHardenerTests : IDisposable
         }
     }
 
-    // ────────────── 1. Windows ACL 纯逻辑规则构建 ──────────────
+    // ────────────── 1. Windows SDDL 纯逻辑构造与 SID 校验 ──────────────
 
     [Fact]
-    public void BuildWindowsAclPlan_Directory_GrantsOnlyCurrentUserSystemAdminsWithInheritance()
+    public void BuildWindowsDaclSddl_Directory_ProducesProtectedOiciFaSddlWithUserSid()
     {
         const string userSid = "S-1-5-21-100000000-200000000-300000000-1001";
-        WindowsAclPlan? plan = PathPermissionHardener.BuildWindowsAclPlan(isDirectory: true, currentUserSid: userSid);
+        string? sddl = PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: true, currentUserSid: userSid);
 
-        Assert.NotNull(plan);
-        Assert.True(plan!.IsDirectory);
-        Assert.True(plan.DisableInheritance);
-        Assert.False(plan.PreserveInheritedRules);
-        Assert.True(plan.RemoveExistingRules);
-        Assert.Equal(3, plan.Rules.Count);
-
-        var sids = plan.Rules.Select(r => r.Sid).ToArray();
-        Assert.Contains(userSid, sids);
-        Assert.Contains(PathPermissionHardener.LocalSystemSid, sids);
-        Assert.Contains(PathPermissionHardener.BuiltinAdministratorsSid, sids);
+        Assert.Equal(
+            $"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{userSid})",
+            sddl);
+        Assert.StartsWith("D:P", sddl!, StringComparison.Ordinal);
+        Assert.Contains("(A;OICI;FA;;;SY)", sddl, StringComparison.Ordinal);
+        Assert.Contains("(A;OICI;FA;;;BA)", sddl, StringComparison.Ordinal);
+        Assert.Contains($"(A;OICI;FA;;;{userSid})", sddl, StringComparison.Ordinal);
 
         // 绝不包含 Everyone / Users / Authenticated Users
-        Assert.DoesNotContain("S-1-1-0", sids);
-        Assert.DoesNotContain("S-1-5-32-545", sids);
-        Assert.DoesNotContain("S-1-5-11", sids);
-
-        foreach (WindowsAclRuleSpec rule in plan.Rules)
-        {
-            Assert.Equal("FullControl", rule.Rights);
-            Assert.Equal(WindowsAclInheritance.ContainerInherit | WindowsAclInheritance.ObjectInherit, rule.Inheritance);
-            Assert.Equal("None", rule.Propagation);
-            Assert.True(rule.IsAllow);
-        }
+        Assert.DoesNotContain("WD", sddl, StringComparison.Ordinal);
+        Assert.DoesNotContain("BU", sddl, StringComparison.Ordinal);
+        Assert.DoesNotContain("AU", sddl, StringComparison.Ordinal);
+        Assert.DoesNotContain("S-1-1-0", sddl, StringComparison.Ordinal);
+        Assert.DoesNotContain("S-1-5-32-545", sddl, StringComparison.Ordinal);
+        Assert.DoesNotContain("S-1-5-11", sddl, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void BuildWindowsAclPlan_File_UsesNoInheritanceFlags()
+    public void BuildWindowsDaclSddl_File_ProducesProtectedNoInheritanceFaSddlWithUserSid()
     {
         const string userSid = "S-1-5-21-12345-67890-11111-1005";
-        WindowsAclPlan? plan = PathPermissionHardener.BuildWindowsAclPlan(isDirectory: false, currentUserSid: userSid);
+        string? sddl = PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: false, currentUserSid: userSid);
 
-        Assert.NotNull(plan);
-        Assert.False(plan!.IsDirectory);
-        Assert.True(plan.DisableInheritance);
-        Assert.False(plan.PreserveInheritedRules);
-        Assert.True(plan.RemoveExistingRules);
-        Assert.Equal(3, plan.Rules.Count);
-
-        foreach (WindowsAclRuleSpec rule in plan.Rules)
-        {
-            Assert.Equal("FullControl", rule.Rights);
-            Assert.Equal(WindowsAclInheritance.None, rule.Inheritance);
-            Assert.Equal("None", rule.Propagation);
-            Assert.True(rule.IsAllow);
-        }
+        Assert.Equal(
+            $"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{userSid})",
+            sddl);
+        Assert.StartsWith("D:P", sddl!, StringComparison.Ordinal);
+        Assert.DoesNotContain("OICI", sddl, StringComparison.Ordinal);
+        Assert.Contains("(A;;FA;;;SY)", sddl, StringComparison.Ordinal);
+        Assert.Contains("(A;;FA;;;BA)", sddl, StringComparison.Ordinal);
+        Assert.Contains($"(A;;FA;;;{userSid})", sddl, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData(PathPermissionHardener.LocalSystemSid)]
     [InlineData(PathPermissionHardener.BuiltinAdministratorsSid)]
-    public void BuildWindowsAclPlan_DeduplicatesWhenRunningAsWellKnownSid(string wellKnownSid)
+    public void BuildWindowsDaclSddl_DeduplicatesWhenRunningAsSystemOrAdministrators(string wellKnownSid)
     {
-        WindowsAclPlan? plan = PathPermissionHardener.BuildWindowsAclPlan(isDirectory: true, currentUserSid: wellKnownSid);
+        string? dirSddl = PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: true, currentUserSid: wellKnownSid);
+        string? fileSddl = PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: false, currentUserSid: wellKnownSid);
 
-        Assert.NotNull(plan);
-        Assert.Equal(2, plan!.Rules.Count);
-        Assert.Equal(2, plan.Rules.Select(r => r.Sid).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        Assert.Contains(plan.Rules, r => r.Sid == PathPermissionHardener.LocalSystemSid);
-        Assert.Contains(plan.Rules, r => r.Sid == PathPermissionHardener.BuiltinAdministratorsSid);
+        Assert.Equal("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", dirSddl);
+        Assert.Equal("D:P(A;;FA;;;SY)(A;;FA;;;BA)", fileSddl);
+        Assert.DoesNotContain(wellKnownSid, dirSddl!, StringComparison.Ordinal);
+        Assert.DoesNotContain(wellKnownSid, fileSddl!, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public void BuildWindowsAclPlan_EmptyUserSid_ReturnsNullToAvoidSelfLockout(string? sid)
+    [InlineData("S-1-")]
+    [InlineData("S-1-5")]
+    [InlineData("S-1-5-")]
+    [InlineData("S-1--5-18")]
+    [InlineData("S-1-5--18")]
+    [InlineData("S-2-5-21-1000-1001")]
+    [InlineData("s-1-5-21-1000-1001")]
+    [InlineData("SY")]
+    [InlineData("BA")]
+    [InlineData("WD")]
+    [InlineData("S-1-5-21-1)(A;;FA;;;WD")]
+    [InlineData("S-1-5-21-1)(A;OICI;FA;;;WD")]
+    [InlineData("S-1-5-21-1000-1001;WD")]
+    [InlineData("S-1-5-21-1000-1001 ")]
+    [InlineData(" S-1-5-21-1000-1001")]
+    [InlineData("S-1-5-21-1000\n1001")]
+    [InlineData("S-1-5-21-1000\0")]
+    [InlineData("S-1-5-21-１００１")]
+    [InlineData("S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16")]
+    public void BuildWindowsDaclSddl_InvalidOrInjectionSid_ReturnsNull(string? badSid)
     {
-        Assert.Null(PathPermissionHardener.BuildWindowsAclPlan(isDirectory: true, currentUserSid: sid));
-        Assert.Null(PathPermissionHardener.BuildWindowsAclPlan(isDirectory: false, currentUserSid: sid));
+        Assert.False(PathPermissionHardener.IsValidWindowsSid(badSid));
+        Assert.Null(PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: true, currentUserSid: badSid));
+        Assert.Null(PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: false, currentUserSid: badSid));
+    }
+
+    [Fact]
+    public void IsValidWindowsSid_HandlesLengthLimitAndLegitimateServiceOrEntraSids()
+    {
+        string overlongSid = "S-1-5-" + new string('1', 200);
+        Assert.False(PathPermissionHardener.IsValidWindowsSid(overlongSid));
+        Assert.Null(PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: true, currentUserSid: overlongSid));
+
+        string[] validSids =
+        {
+            "S-1-5-19",
+            "S-1-5-20",
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            "S-1-12-1-100-200-300-400",
+        };
+        foreach (string sid in validSids)
+        {
+            Assert.True(PathPermissionHardener.IsValidWindowsSid(sid));
+            Assert.Equal(
+                $"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})",
+                PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: true, currentUserSid: sid));
+            Assert.Equal(
+                $"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})",
+                PathPermissionHardener.BuildWindowsDaclSddl(isDirectory: false, currentUserSid: sid));
+        }
     }
 
     // ────────────── 2. 路径安全守卫（Windows & Unix 语义） ──────────────

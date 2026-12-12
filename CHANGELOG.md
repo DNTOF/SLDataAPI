@@ -32,7 +32,12 @@
   - **全局对讲机权限与 `ServerIsSending` 兼容**：`/control/player/voice` 在 `#if SCPSL15` 下改为直接写入 LabAPI 1.2 的 `Player.IsGlobalIntercomEnabled`，避免沿用反射写 `VoiceModuleBase.CurrentChannel` 触发 15.0 的 `ServerIsSending = true` 副作用；`/control/player/data` 仅在 `#if SCPSL15` 下附带 `is_global_intercom_enabled`（14.x 保持原行为与原字段不变）；
   - **15.0 新伤害处理器死因与本地化**：新增纯逻辑 `Services/ScpSl15DamageInfo.cs` 与中英文死因文案 `Localization.DamageCauseText`，支持 `Scp953DamageHandler`（`Slash` / `Pounce` / `Grappled`）与 `_Scripts.Multiplayer_Core.PlayerStats.TeslaDamageHandler`（`PlayerTriggering` / `Scp079` / `Scp2176` / `Custom`）及常规伤害处理器识别，并在 `ReflectionLookup` 补充 `TeslaDamageHandler` 命名空间双向别名；`Plugin.OnPlayerDeath` 仅在 `#if SCPSL15` 下向 `player_died` WS 事件追加 `damage_type`、`death_cause_code`、`death_cause_detail` 与本地化 `death_cause`（14.x 载荷保持不变）；
   - **15.0 物品标记与稀有度输出**：`ControlController.Features.cs` 的 `/control/player/inventory` 与 `/control/player/data` 物品项仅在 `#if SCPSL15` 下追加 `flags`（`ItemFlags` 拆分为字符串数组）与 `rarity`（`ItemRarity`），14.x 仍只输出 `{ type, serial }`。
-- **单元测试补充**：新增 `GameVersionInfoTests`、`ScpSl15CompatTests`、`HitboxFineEventQueueTests`、`LandlineCallProbeTests`、`WsEvent15PayloadsTests`、`Scp953StateProbeTests`、`ChaosCarStateProbeTests`、`ScpSl15FacilityTests` 与 `ScpSl15DamageInfoTests`，扩展 `ReflectionLookupTests` 与 `Sl15CompatRecoveryTests`（含宿主 × 构建 2×2 矩阵用例）。
+- **全仓库反射与 Harmony 补丁目标系统性核查与加固（`Services/ReflectionLookup.cs`、`Map/MapExportService.cs`、`Capture/CommandOutputCapture.cs`、`Capture/HitboxFineHintPatch.cs`、`Control/ControlController.Features.cs`）**：
+  - 修复 `ReflectionLookup.FindMember` 未沿基类链查找私有成员的缺陷（跳过索引器属性避免误抛异常），并同步修复 `MapExportService` 读取继承自 `AtlasZoneGenerator` 的私有 `_zoneHeight` 字段在 `EntranceZoneGenerator` / `LightContainmentZoneGenerator` 子类实例上失效的问题；
+  - 扩充 `ReflectionLookup.MovedTypeAliases` 双向迁移别名表（新增 `CentralServer`↔`Centrals.CentralServer`、`ItemIdentifier`、`ItemSerialGenerator` 与 `LastHumanTracker`）；
+  - 新增纯逻辑 `ReflectionLookup.FindConcreteMethod`，接入 `CommandOutputCapture` 与 `HitboxFineHintPatch` 的全部 Harmony 目标方法解析：精确签名优先、自动跳过抽象方法（如 `CommandSender.Print(string)`），并在 `ServerConsole.AddLog` / `HitboxIdentity.Damage` 精确签名缺失时仅允许唯一兼容可选尾参的重载回退；
+  - 为 `ControlController.Features.cs` 中隔离 `DummyUtils` 的辅助方法补齐 `NoInlining`，防止 Release 内联绕过前置类型探测。
+- **单元测试补充**：新增 `GameVersionInfoTests`、`ScpSl15CompatTests`、`HitboxFineEventQueueTests`、`LandlineCallProbeTests`、`WsEvent15PayloadsTests`、`Scp953StateProbeTests`、`ChaosCarStateProbeTests`、`ScpSl15FacilityTests` 与 `ScpSl15DamageInfoTests`，扩展 `ReflectionLookupTests`（含基类私有成员链查找、15.0 迁移别名与 Harmony 具体方法解析）与 `Sl15CompatRecoveryTests`（含宿主 × 构建 2×2 矩阵用例）。
 
 ## 2.6.4 Profundis
 

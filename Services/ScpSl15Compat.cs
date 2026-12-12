@@ -241,6 +241,49 @@ public static class ScpSl15Compat
     }
 
     /// <summary>
+    /// 计算语音包在服务端实际生效的广播频道：
+    ///   - 15.0 中 <c>PlayerEvents.SendingVoiceMessage</c> 早于 <c>ValidateReceive</c> 触发，
+    ///     当说话者（含人类、伪装 SCP-953、正在广播台播放拟声录音的 SCP-939 或开启全局广播的管理员）满足 <c>Intercom.CheckPerms</c> 时，
+    ///     实际播报频道会被游戏提升为 <c>VoiceChatChannel.Intercom (6)</c>；
+    ///   - 其余情况保持原始频道值不变。
+    /// </summary>
+    public static byte ResolveEffectiveVoiceChannel(byte rawChannel, bool intercomBroadcast)
+    {
+        const byte VoiceChatChannelNone = 0;
+        const byte VoiceChatChannelIntercom = 6;
+        if (intercomBroadcast && rawChannel != VoiceChatChannelNone)
+            return VoiceChatChannelIntercom;
+        return rawChannel;
+    }
+
+    /// <summary>
+    /// 将 C# <c>[Flags]</c> 枚举字符串（如 15.0 <c>ItemFlags</c> 的 <c>"Lethal, Firearm, Metal"</c>）拆分为去空白的标志名数组；
+    /// 空值、<c>"None"</c> 或 <c>"0"</c> 返回空数组。
+    /// </summary>
+    public static string[] SplitFlagsNames(string? flagsCsv)
+    {
+        if (string.IsNullOrWhiteSpace(flagsCsv))
+            return Array.Empty<string>();
+
+        string trimmed = flagsCsv!.Trim();
+        if (string.Equals(trimmed, "None", StringComparison.OrdinalIgnoreCase) || trimmed == "0")
+            return Array.Empty<string>();
+
+        string[] parts = trimmed.Split(',');
+        var list = new List<string>(parts.Length);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string item = parts[i].Trim();
+            if (item.Length == 0 ||
+                string.Equals(item, "None", StringComparison.OrdinalIgnoreCase) ||
+                item == "0")
+                continue;
+            list.Add(item);
+        }
+        return list.Count == 0 ? Array.Empty<string>() : list.ToArray();
+    }
+
+    /// <summary>
     /// 将反射读取到的数值（如 14.x <c>double</c> 或 15.0 <c>float</c>）安全转换为有限 <c>double</c>。
     /// </summary>
     public static bool TryConvertFiniteDouble(object? value, out double result)

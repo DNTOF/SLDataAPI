@@ -57,6 +57,9 @@ public static class VoiceService
     private static readonly List<VoiceClient> Clients = new();
     private static readonly Queue<PcmPacket> OutQueue = new();
     private static readonly Dictionary<uint, VoiceChat.Codec.OpusDecoder> Decoders = new();
+    // SCP-939 拟声录音（MimicryTransmitter）在客户端使用独立 OpusEncoder（encoderId=1），
+    // 与主麦克风（encoderId=0）必须分轨解码，避免同时开麦与播录音（含 15.0 Intercom 拟声广播）时互相污染解码器状态。
+    private static readonly Dictionary<uint, VoiceChat.Codec.OpusDecoder> MimicryDecoders = new();
     private static readonly Dictionary<uint, VoiceActivity> Activities = new();
     private static readonly Dictionary<uint, float> _lastPacketTime = new();
         // 每个说话者最近一个包的 FNV 哈希：LabAPI 的 SendingVoiceMessage 每个语音包
@@ -64,6 +67,7 @@ public static class VoiceService
         // 绝不能用 (帧号,频道,长度) 判重——本作语音是 10ms Opus 帧（480 样本，约 100 包/秒），
         // 同一帧内常有两个长度相同的不同包，误删会丢掉一半音频（听着"混乱"的元凶）。
         private static readonly Dictionary<uint, ulong> _dupSeen = new();
+        private static readonly Dictionary<uint, ulong> _mimicryDupSeen = new();
     private const int MaxQueuedPackets = 4096;
     private const int MaxSamplesPerPacket = 48000 * 120 / 1000;
 
@@ -114,9 +118,15 @@ public static class VoiceService
             try { d.Dispose(); } catch { /* 忽略 */ }
         }
         Decoders.Clear();
+        foreach (var d in MimicryDecoders.Values)
+        {
+            try { d.Dispose(); } catch { /* 忽略 */ }
+        }
+        MimicryDecoders.Clear();
         Activities.Clear();
         _lastPacketTime.Clear();
         _dupSeen.Clear();
+        _mimicryDupSeen.Clear();
     }
 
     // ────────────── 语音事件入口（主线程事件回调） ──────────────
@@ -147,15 +157,19 @@ public static class VoiceService
             return;
         }
 
-        // 同一包去重：按内容哈希判重，
+        bool isMimicryStream = msg.Channel == VoiceChatChannel.Mimicry;
+        var dupMap = isMimicryStream ? _mimicryDupSeen : _dupSeen;
+
+        // 同一包去重：按内容哈希判重（Mimicry 拟声与常规麦分开追踪），
         // 两个不同的真实语音包（即使同帧同频道同长度）绝不会被误删。
         ulong hash = FnvHash(msg.Data, msg.DataLength);
-        if (_dupSeen.TryGetValue(netId, out ulong prevHash) && prevHash == hash)
+        if (dupMap.TryGetValue(netId, out ulong prevHash) && prevHash == hash)
             return;
-        _dupSeen[netId] = hash;
+        dupMap[netId] = hash;
 
+        var decoderMap = isMimicryStream ? MimicryDecoders : Decoders;
         VoiceChat.Codec.OpusDecoder dec;
-        if (!Decoders.TryGetValue(netId, out dec!))
+        if (!decoderMap.TryGetValue(netId, out dec!))
         {
             try { dec = new VoiceChat.Codec.OpusDecoder(); }
             catch (Exception ex)
@@ -163,7 +177,7 @@ public static class VoiceService
                 Log.Error($"[SLDataAPI] 创建 Opus 解码器失败: {ex}");
                 return;
             }
-            Decoders[netId] = dec;
+            decoderMap[netId] = dec;
         }
 
         float[] buf = new float[MaxSamplesPerPacket];
@@ -174,10 +188,23 @@ public static class VoiceService
             // 解码器状态损坏时自愈：丢弃重建，下一包恢复
             RateLimitedWarn($"[SLDataAPI] Opus 解码异常(已重置解码器): {ex.Message}");
             try { dec.Dispose(); } catch { /* 忽略 */ }
-            Decoders.Remove(netId);
+            decoderMap.Remove(netId);
             return;
         }
         if (samples <= 0) return;
+
+        // 15.0 广播台生效频道修正：SendingVoiceMessage 触发早于 ValidateReceive，
+        // 当玩家（含 15.0 在广播台播放拟声录音的 SCP-939、伪装 SCP-953 或全局广播管理员）
+        // 满足 Intercom.CheckPerms 时，实际播报频道为 VoiceChatChannel.Intercom；14.x 保持原值。
+        byte effectiveChannel = (byte)msg.Channel;
+#if SCPSL15
+        try
+        {
+            bool intercomBroadcast = PlayerRoles.Voice.Intercom.CheckPerms(speaker, msg.Channel);
+            effectiveChannel = ScpSl15Compat.ResolveEffectiveVoiceChannel((byte)msg.Channel, intercomBroadcast);
+        }
+        catch { /* 忽略 */ }
+#endif
 
         float now = UnityEngine.Time.time;
 
@@ -195,7 +222,7 @@ public static class VoiceService
         int playerId = 0;
         try { playerId = player.PlayerId; } catch { /* 忽略 */ }
         VoiceRecorder.HandlePcm(netId, buf, samples,
-            player.Nickname ?? "?", player.UserId ?? "?", roleCn, (byte)msg.Channel,
+            player.Nickname ?? "?", player.UserId ?? "?", roleCn, effectiveChannel,
             playerId, player);
 
         bool? onLandline = LandlineCallProbe.TryIsOnLandline(speaker);
@@ -207,7 +234,7 @@ public static class VoiceService
             UserId = player.UserId ?? "?",
             Role = roleCn,
             RoleCode = roleCode,
-            Channel = (byte)msg.Channel,
+            Channel = effectiveChannel,
             OnLandline = onLandline,
             LastSeen = now
         };
@@ -219,7 +246,7 @@ public static class VoiceService
         {
             _lastStatsLog = now;
             // 诊断统计：降为 Debug 级（受 config.debug 开关控制），避免说话时每 10 秒刷一条 Info 占控制台
-            Log.Debug($"[SLDataAPI] 语音流活跃: 近10秒 {_pktCount} 包, 最近说话者={player.Nickname} channel={(byte)msg.Channel} samples={samples} clients={Clients.Count}");
+            Log.Debug($"[SLDataAPI] 语音流活跃: 近10秒 {_pktCount} 包, 最近说话者={player.Nickname} channel={effectiveChannel} samples={samples} clients={Clients.Count}");
             _pktCount = 0;
         }
 
@@ -239,7 +266,7 @@ public static class VoiceService
 
         var pkt = new PcmPacket
         {
-            Channel = (byte)msg.Channel,
+            Channel = effectiveChannel,
             PlayerId = (ushort)(player.PlayerId & 0xFFFF),
             Nickname = player.Nickname ?? "?",
             UserId = player.UserId ?? "?",
@@ -260,7 +287,7 @@ public static class VoiceService
     {
         try
         {
-            if (Decoders.Count == 0 && Activities.Count == 0 && _lastPacketTime.Count == 0)
+            if (Decoders.Count == 0 && MimicryDecoders.Count == 0 && Activities.Count == 0 && _lastPacketTime.Count == 0)
                 return;
             float now = UnityEngine.Time.time;
             List<uint>? stale = null;
@@ -278,10 +305,16 @@ public static class VoiceService
                         try { dec.Dispose(); } catch { /* 忽略 */ }
                         Decoders.Remove(netId);
                     }
+                    if (MimicryDecoders.TryGetValue(netId, out var mdec))
+                    {
+                        try { mdec.Dispose(); } catch { /* 忽略 */ }
+                        MimicryDecoders.Remove(netId);
+                    }
                     Activities.Remove(netId);
                     VoiceRecorder.OnSpeakerGone(netId);
                     _lastPacketTime.Remove(netId);
                     _dupSeen.Remove(netId);
+                    _mimicryDupSeen.Remove(netId);
                 }
             }
         }

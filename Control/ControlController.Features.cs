@@ -669,6 +669,9 @@ public static partial class ControlController
             ["voice_channel"] = SafeValue<object>(() => p.VoiceChannel.ToString()),
             ["is_dummy"] = SafeValue<object>(() => p.IsDummy),
         };
+#if SCPSL15
+        extras["is_global_intercom_enabled"] = SafeValue<object>(() => p.IsGlobalIntercomEnabled);
+#endif
 
         bool? onLandline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub);
         if (onLandline.HasValue)

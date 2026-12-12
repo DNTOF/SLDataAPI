@@ -290,4 +290,31 @@ public class ScpSl15CompatTests : IDisposable
         Assert.Equal("LCZ C Elevator 01", Localization.ElevatorText("LczC01"));
         Assert.Equal("Surface Miniwave Elevator 03", Localization.ElevatorText("SzMiniwaveSpawn03"));
     }
+
+    // ────────────── 15.0 语音广播生效频道与 ItemFlags 拆分 ──────────────
+
+    [Theory]
+    [InlineData(1, false, 1)] // Proximity，非广播台
+    [InlineData(1, true, 6)]  // Proximity，满足 Intercom.CheckPerms -> Intercom (6)
+    [InlineData(7, false, 7)] // SCP-939 Mimicry，非广播台
+    [InlineData(7, true, 6)]  // SCP-939 广播台拟声录音 -> Intercom (6)
+    [InlineData(0, true, 0)]  // None 保持 None
+    public void ResolveEffectiveVoiceChannel_PromotesActiveIntercomBroadcasts(
+        byte rawChannel, bool intercomBroadcast, byte expected)
+    {
+        Assert.Equal(expected, ScpSl15Compat.ResolveEffectiveVoiceChannel(rawChannel, intercomBroadcast));
+    }
+
+    [Theory]
+    [InlineData(null, new string[0])]
+    [InlineData("", new string[0])]
+    [InlineData("None", new string[0])]
+    [InlineData("0", new string[0])]
+    [InlineData("Metal", new[] { "Metal" })]
+    [InlineData("Lethal, Firearm, Metal", new[] { "Lethal", "Firearm", "Metal" })]
+    [InlineData("  Access , , Seasonal , None ", new[] { "Access", "Seasonal" })]
+    public void SplitFlagsNames_ParsesFlagsStringsCleanly(string? raw, string[] expected)
+    {
+        Assert.Equal(expected, ScpSl15Compat.SplitFlagsNames(raw));
+    }
 }

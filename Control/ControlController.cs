@@ -672,12 +672,24 @@ public static partial class ControlController
     }
 
     /// <summary>
-    /// 强制切换玩家语音通道（Intercom / Proximity）。
-    /// LabAPI 的 VoiceChannel 是只读的，VoiceModuleBase.CurrentChannel 的 setter
-    /// 也不是公开的，这里用反射写入（与旧 EXILED 的 VoiceChannel 赋值行为等价）。
+    /// 强制切换玩家对讲机广播权限（15.0 / LabAPI 1.2 直接走 <c>Player.IsGlobalIntercomEnabled</c>，
+    /// 避免反射写 <c>VoiceModuleBase.CurrentChannel</c> 触发 15.0 的 <c>ServerIsSending = true</c> 副作用；
+    /// 14.x 维持原有 <c>CurrentChannel</c> 反射路径不变）。
     /// </summary>
     private static void SetVoiceChannel(Player player, bool intercom)
     {
+#if SCPSL15
+        try
+        {
+            player.IsGlobalIntercomEnabled = intercom;
+            return;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(Localization.F("切换全局对讲机状态失败: {0}",
+                "Failed to toggle global intercom: {0}", ex.Message));
+        }
+#else
         var channel = intercom ? VoiceChatChannel.Intercom : VoiceChatChannel.Proximity;
         try
         {
@@ -701,6 +713,7 @@ public static partial class ControlController
             throw new InvalidOperationException(Localization.F("切换语音通道失败: {0}",
                 "Failed to switch voice channel: {0}", ex.Message));
         }
+#endif
     }
 
     // ------------------------------------------------------------------
@@ -775,6 +788,7 @@ public static partial class ControlController
             switch (req.action.ToLowerInvariant())
             {
                 case "restart":
+                    // 保持无参调用以兼容 14.x（3 参含 fastRestart）与 15.0 / LabAPI 1.2（2 参已移除 fastRestart）双目标编译
                     Round.Restart();
                     break;
                 case "end":

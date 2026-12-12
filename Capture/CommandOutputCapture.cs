@@ -52,7 +52,8 @@ public static class CommandOutputCapture
             // 注意：这些是 CommandSender 基类声明的虚方法，Harmony 规定虚方法
             // 必须在声明类型上 patch（在子类上 patch 会抛 ArgumentException）。
             // 在基类声明处 patch 能捕获所有子类（ServerConsoleSender / PlayerCommandSender 等）的响应。
-            Type? senderType = typeof(ServerConsole).Assembly.GetType("CommandSender");
+            Type? senderType = typeof(ServerConsole).Assembly.GetType("CommandSender")
+                ?? SLDataAPI.Services.ReflectionLookup.FindType("CommandSender");
             if (senderType != null)
             {
                 if (PatchIfFound(senderType, "Respond", new[] { typeof(string), typeof(bool) }, nameof(OnMessagePostfix)))

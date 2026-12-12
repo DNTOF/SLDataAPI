@@ -130,8 +130,11 @@ public static class Sl15CompatRecovery
     // 单进程仅触发一次（single-flight），跨构造函数 / LoadConfigs / Enable 共享，避免重复日志或刷 GitHub API
     private static int _triggered;
 
-    // 进程级 15.0 运行时探测缓存：0 = 未探测，1 = 否（14.x / 非 15.0），2 = 是（不兼容的 15.0 运行时）
+    // 进程级 15.0 宿主运行时探测缓存：0 = 未探测，1 = 否（14.x / 非 15.0），2 = 是（15.0 宿主运行时）
     private static int _runtime15Cache;
+
+    // 当前插件程序集自身是否面向 15.0 编译缓存：0 = 未探测，1 = 否（14.x 构建），2 = 是（15.0 原生构建）
+    private static int _buildFor15Cache;
 
     /// <summary>
     /// 判断异常是否属于程序集/类型/成员加载类兼容性失败。
@@ -194,14 +197,23 @@ public static class Sl15CompatRecovery
     }
 
     /// <summary>
-    /// 探测当前进程是否运行在不兼容的 SCP:SL 15.0 运行时上（纯反射 / AppDomain 程序集检测，
+    /// 探测当前进程是否运行在「不兼容的 SCP:SL 15.0 运行时」上：
+    /// 仅当宿主为 15.0 运行时且当前插件程序集本身并非面向 15.0 编译（未静态引用 Northwood.SCPSL / DigitalDust）时返回 true；
+    /// 15.0 原生构建运行在 15.0 服务器上返回 false（绝不误报或触发自覆盖）。
+    /// 可在 Plugin 构造函数阶段安全调用（此时 Enable 未执行、Config 与 Plugin.Instance 均为 null）。
+    /// </summary>
+    public static bool IsIncompatible15Runtime() =>
+        Is15Runtime() && !IsCurrentBuildTargeting15();
+
+    /// <summary>
+    /// 探测当前宿主服务器进程是否运行在 SCP:SL 15.0 运行时上（纯反射 / AppDomain 程序集检测，
     /// 零 Assembly-CSharp / MEC / Mirror / Northwood 静态引用，结果按进程缓存，绝不抛出）：
     /// 1) 已加载程序集短名称命中 Northwood.SCPSL 或 DigitalDust（忽略大小写）；
     /// 2) 已加载 Northwood.Versioning 且通过反射读到以 "15" 开头的游戏版本字符串；
     /// 3) 兜底跨游戏程序集反射读取 GameCore.Version.VersionString / Major。
-    /// 可在 Plugin 构造函数阶段安全调用（此时 Enable 未执行、Config 与 Plugin.Instance 均为 null）。
+    /// 无论当前插件是 14.x 构建还是 15.0 原生构建，均如实反映宿主运行时版本（供 UpdateChecker 优选 SLDataAPI-15.dll）。
     /// </summary>
-    public static bool IsIncompatible15Runtime()
+    public static bool Is15Runtime()
     {
         int cached = Volatile.Read(ref _runtime15Cache);
         if (cached != 0)
@@ -212,19 +224,50 @@ public static class Sl15CompatRecovery
         return detected;
     }
 
-    /// <summary>探测当前进程是否运行在 SCP:SL 15.0 运行时上（复用带缓存的 <see cref="IsIncompatible15Runtime"/>）。</summary>
-    public static bool Is15Runtime() => IsIncompatible15Runtime();
+    /// <summary>
+    /// 探测当前插件程序集自身是否是面向 SCP:SL 15.0 编译的原生构建（检查自身引用程序集清单，结果按进程缓存，绝不抛出）。
+    /// </summary>
+    public static bool IsCurrentBuildTargeting15()
+    {
+        int cached = Volatile.Read(ref _buildFor15Cache);
+        if (cached != 0)
+            return cached == 2;
+
+        bool targeting15 = false;
+        try
+        {
+            AssemblyName[] refs = typeof(Sl15CompatRecovery).Assembly.GetReferencedAssemblies();
+            targeting15 = IsBuildTargeting15(refs.Select(r => r?.Name));
+        }
+        catch
+        {
+            /* 读取引用失败按 14.x 构建处理，绝不抛出 */
+        }
+
+        Volatile.Write(ref _buildFor15Cache, targeting15 ? 2 : 1);
+        return targeting15;
+    }
+
+    /// <summary>纯逻辑：根据插件程序集的引用名称清单判定该构建是否原生面向 SCP:SL 15.0。</summary>
+    public static bool IsBuildTargeting15(IEnumerable<string?>? referencedAssemblyNames) =>
+        Has15RuntimeAssemblyName(referencedAssemblyNames);
 
     /// <summary>
-    /// 纯逻辑：基于注入的程序集短名称集合与可选的版本读取回调判定是否处于不兼容的 SCP:SL 15.0 运行时。
-    /// 命中 Northwood.SCPSL / DigitalDust 时直接短路返回 true，不调用反射回调；
+    /// 纯逻辑：基于注入的宿主程序集短名称集合、可选的版本读取回调以及当前插件引用程序集清单，
+    /// 判定是否处于「不兼容的 SCP:SL 15.0 运行时」。
+    /// 若当前插件构建已静态引用 Northwood.SCPSL / DigitalDust（即 15.0 原生构建），直接返回 false；
+    /// 否则宿主命中 Northwood.SCPSL / DigitalDust 时直接短路返回 true，不调用反射回调；
     /// 命中 Northwood.Versioning 时仅当其可读版本以 "15" 开头才返回 true。
     /// </summary>
     public static bool EvaluateIsIncompatible15Runtime(
         IEnumerable<string?>? assemblyNames,
         Func<string?>? readVersioningVersion = null,
-        Func<string?>? readFallbackVersion = null)
+        Func<string?>? readFallbackVersion = null,
+        IEnumerable<string?>? pluginReferencedAssemblies = null)
     {
+        if (IsBuildTargeting15(pluginReferencedAssemblies))
+            return false;
+
         bool hasVersioning = false;
         if (assemblyNames != null)
         {
@@ -421,18 +464,27 @@ public static class Sl15CompatRecovery
     }
 
     /// <summary>
-    /// 是否应触发 15.0 兼容恢复：属于兼容性加载异常，且（处于 15.0 运行时 或 异常提及 Assembly-CSharp / MEC）。
+    /// 是否应触发 15.0 兼容恢复（14.x 构建路径）：属于兼容性加载异常，且（处于 15.0 运行时 或 异常提及 Assembly-CSharp / MEC）。
     /// </summary>
-    public static bool ShouldTriggerRecovery(Exception? ex, bool is15Runtime)
+    public static bool ShouldTriggerRecovery(Exception? ex, bool is15Runtime) =>
+        ShouldTriggerRecovery(ex, is15Runtime, isCurrentBuildFor15: false);
+
+    /// <summary>
+    /// 纯逻辑：是否应触发 15.0 兼容恢复。
+    /// 当前插件已是 15.0 原生构建且运行在 15.0 宿主上时返回 false（避免把 15.0 下的常规缺成员异常误判为“旧版不兼容 15.0”）。
+    /// </summary>
+    public static bool ShouldTriggerRecovery(Exception? ex, bool is15Runtime, bool isCurrentBuildFor15)
     {
+        if (isCurrentBuildFor15)
+            return false;
         if (!IsCompatFailure(ex))
             return false;
         return is15Runtime || MentionsLegacyGameAssembly(ex);
     }
 
-    /// <summary>运行时便捷重载：自动探测是否处于 15.0 运行时。</summary>
+    /// <summary>运行时便捷重载：自动探测宿主 15.0 运行时与当前构建目标。</summary>
     public static bool ShouldTriggerRecovery(Exception? ex) =>
-        ShouldTriggerRecovery(ex, Is15Runtime());
+        ShouldTriggerRecovery(ex, Is15Runtime(), IsCurrentBuildTargeting15());
 
     /// <summary>
     /// 纯逻辑：从已解析的 latest 与 releases 列表中选出兼容恢复下载目标。

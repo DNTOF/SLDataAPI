@@ -324,6 +324,43 @@ public class Sl15CompatRecoveryTests
         // 非兼容异常即使在 15.0 且消息含 Assembly-CSharp 也不触发
         var nonCompat = new InvalidOperationException("Assembly-CSharp unexpected state");
         Assert.False(Sl15CompatRecovery.ShouldTriggerRecovery(nonCompat, is15Runtime: true));
+
+        // 15.0 原生构建运行在 15.0 上：绝不误触发“旧版不兼容 15.0”恢复
+        Assert.False(Sl15CompatRecovery.ShouldTriggerRecovery(genericMissing, is15Runtime: true, isCurrentBuildFor15: true));
+        Assert.False(Sl15CompatRecovery.ShouldTriggerRecovery(missingAc, is15Runtime: true, isCurrentBuildFor15: true));
+        Assert.True(Sl15CompatRecovery.ShouldTriggerRecovery(genericMissing, is15Runtime: true, isCurrentBuildFor15: false));
+    }
+
+    [Fact]
+    public void EvaluateIsIncompatible15Runtime_Native15BuildOn15Host_ReturnsFalse()
+    {
+        // 1) 15.0 原生构建（引用 Northwood.SCPSL 或 DigitalDust）在 15.0 宿主上应视为兼容（返回 false，不误触发下载）
+        Assert.True(Sl15CompatRecovery.IsBuildTargeting15(new[] { "mscorlib", "Northwood.SCPSL", "LabApi" }));
+        Assert.True(Sl15CompatRecovery.IsBuildTargeting15(new[] { "mscorlib", "digitaldust" }));
+        Assert.False(Sl15CompatRecovery.IsBuildTargeting15(new[] { "mscorlib", "Assembly-CSharp", "Assembly-CSharp-firstpass", "LabApi" }));
+        Assert.False(Sl15CompatRecovery.IsBuildTargeting15(null));
+
+        int callbackCount = 0;
+        Assert.False(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            assemblyNames: new[] { "mscorlib", "Northwood.SCPSL", "Northwood.Versioning", "DigitalDust", "LabApi" },
+            readVersioningVersion: () => { callbackCount++; return "15.0.0-public-beta-early-750ba439"; },
+            readFallbackVersion: () => { callbackCount++; return "15.0.0"; },
+            pluginReferencedAssemblies: new[] { "mscorlib", "Northwood.SCPSL", "Northwood.Versioning", "DigitalDust", "LabApi" }));
+        Assert.Equal(0, callbackCount);
+
+        // 2) 14.x 构建（仅引用 Assembly-CSharp）落在 15.0 宿主上仍判定为不兼容（true）
+        Assert.True(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            assemblyNames: new[] { "mscorlib", "Northwood.SCPSL", "Northwood.Versioning", "LabApi" },
+            pluginReferencedAssemblies: new[] { "mscorlib", "Assembly-CSharp", "Assembly-CSharp-firstpass", "LabApi" }));
+
+        // 3) 真实 15.0 版本字符串 15.0.0-public-beta-early-750ba439 通过 Northwood.Versioning 探测命中
+        Assert.True(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            assemblyNames: new[] { "mscorlib", "Northwood.Versioning" },
+            readVersioningVersion: () => "15.0.0-public-beta-early-750ba439",
+            pluginReferencedAssemblies: new[] { "Assembly-CSharp" }));
+
+        // 4) 当前测试程序集未引用 15.0 游戏程序集
+        Assert.False(Sl15CompatRecovery.IsCurrentBuildTargeting15());
     }
 
     // ──────────────────── 15.0 vs 14.x 发布与资产选择 ────────────────────

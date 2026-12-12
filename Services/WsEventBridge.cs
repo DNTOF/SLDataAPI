@@ -214,6 +214,34 @@ public static class WsEventBridge
 
     private static void OnGeneratorActivated(GeneratorActivatedEventArgs ev) => Emit("generator_activated", () =>
     {
+#if SCPSL15
+        var summary = default(GeneratorSummaryCounts);
+        try
+        {
+            var items = LabApi.Features.Wrappers.Generator.List
+                .Where(g => g != null)
+                .Select(g => (ScpSl15FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name).IsEmergency, g.Engaged))
+                .ToList();
+            summary = ScpSl15FacilityLogic.SummarizeGenerators(items);
+        }
+        catch { /* 统计失败不影响推送 */ }
+
+        var room = ScpSl15FacilityProbe.ResolveGeneratorRoom(ev.Generator);
+        var (typeName, isEmergency) = ScpSl15FacilityLogic.ClassifyGeneratorType(ev.Generator?.Base?.GetType().Name);
+        return new JObject
+        {
+            ["room"] = room?.Name.ToString() ?? "",
+            ["zone"] = room?.Zone.ToString() ?? "",
+            ["type"] = typeName,
+            ["is_emergency"] = isEmergency,
+            ["engaged"] = summary.Engaged,
+            ["total"] = summary.Total,
+            ["scp079_engaged"] = summary.Scp079Engaged,
+            ["scp079_total"] = summary.Scp079Total,
+            ["emergency_engaged"] = summary.EmergencyEngaged,
+            ["emergency_total"] = summary.EmergencyTotal,
+        };
+#else
         int engaged = 0, total = 0;
         try
         {
@@ -228,6 +256,7 @@ public static class WsEventBridge
             ["engaged"] = engaged,
             ["total"] = total,
         };
+#endif
     });
 
     private static void OnScpTermination(CassieQueuedScpTerminationEventArgs ev) => Emit("scp_terminated", () =>

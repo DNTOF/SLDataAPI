@@ -62,6 +62,7 @@ public static class ReplayRecorder
     {
         public object? LayoutObj;
         public List<object>? RoomsObj;
+        public List<object>? GeneratorsObj;
         public int Seed;
     }
 
@@ -77,6 +78,7 @@ public static class ReplayRecorder
         public ReplayFrameBuilder? Builder;
         public JToken? LayoutToken;
         public JToken? RoomsToken;
+        public JToken? GeneratorsToken;
         public int Seed;
         public long WrittenFrameCount;
         public bool Truncated;
@@ -233,6 +235,10 @@ public static class ReplayRecorder
             object? layout = MapLayoutService.GetLayout();
             List<object>? rooms = null;
             try { rooms = MapLayoutService.ExportRooms(); } catch { }
+            List<object>? generators = null;
+#if SCPSL15
+            try { generators = ScpSl15FacilityProbe.CollectGeneratorsForExport(); } catch { }
+#endif
             int seed = MapLayoutService.ReadSeed();
 
             if (layout != null || (rooms != null && rooms.Count > 0))
@@ -242,6 +248,7 @@ public static class ReplayRecorder
                 {
                     LayoutObj = layout,
                     RoomsObj = rooms,
+                    GeneratorsObj = generators,
                     Seed = seed,
                 });
             }
@@ -433,6 +440,8 @@ public static class ReplayRecorder
                     catch { session.Outcome.LayoutToken = null; }
                     try { session.Outcome.RoomsToken = meta.RoomsObj != null ? JToken.FromObject(meta.RoomsObj) : new JArray(); }
                     catch { session.Outcome.RoomsToken = new JArray(); }
+                    try { session.Outcome.GeneratorsToken = meta.GeneratorsObj != null ? JToken.FromObject(meta.GeneratorsObj) : null; }
+                    catch { session.Outcome.GeneratorsToken = null; }
 
                     if (builder == null)
                     {
@@ -521,7 +530,8 @@ public static class ReplayRecorder
                 droppedTicks: droppedTicks,
                 truncated: outcome.Truncated,
                 layout: outcome.LayoutToken,
-                rooms: outcome.RoomsToken);
+                rooms: outcome.RoomsToken,
+                generators: outcome.GeneratorsToken);
 
             byte[] mapBytes = Utf8NoBom.GetBytes(mapObj.ToString(Formatting.None));
 

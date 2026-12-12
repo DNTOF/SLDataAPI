@@ -1,0 +1,479 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Reflection;
+using Newtonsoft.Json;
+
+namespace SLDataAPI.Services;
+
+/// <summary>房间 2D 布局矩形（世界坐标 XZ 平面）。</summary>
+public readonly struct RoomLayoutRect
+{
+    public double Left { get; }
+    public double Top { get; }
+    public double Width { get; }
+    public double Depth { get; }
+
+    public double Right => Left + Width;
+    public double Bottom => Top + Depth;
+
+    public RoomLayoutRect(double left, double top, double width, double depth)
+    {
+        Left = left;
+        Top = top;
+        Width = width;
+        Depth = depth;
+    }
+}
+
+/// <summary>SCP:SL 15.0 应急发电机（<c>EmergencyGenerator</c>）扩展状态。</summary>
+public sealed class EmergencyGeneratorExtra
+{
+    public bool warhead_countdown { get; set; }
+    public bool forced_countdown { get; set; }
+    public bool was_activated { get; set; }
+    public double post_warhead_time { get; set; }
+    public double post_warhead_activation_seconds { get; set; }
+}
+
+/// <summary>发电机分类汇总计数（区分常规 SCP-079 发电机与 15.0 地表应急发电机）。</summary>
+public readonly struct GeneratorSummaryCounts
+{
+    public int Total { get; }
+    public int Engaged { get; }
+    public int Scp079Total { get; }
+    public int Scp079Engaged { get; }
+    public int EmergencyTotal { get; }
+    public int EmergencyEngaged { get; }
+
+    public GeneratorSummaryCounts(
+        int total,
+        int engaged,
+        int scp079Total,
+        int scp079Engaged,
+        int emergencyTotal,
+        int emergencyEngaged)
+    {
+        Total = total;
+        Engaged = engaged;
+        Scp079Total = scp079Total;
+        Scp079Engaged = scp079Engaged;
+        EmergencyTotal = emergencyTotal;
+        EmergencyEngaged = emergencyEngaged;
+    }
+}
+
+/// <summary>门候选条目（纯逻辑匹配输入，无 Unity / LabAPI 依赖）。</summary>
+public readonly struct DoorCandidate
+{
+    public int Index { get; }
+    public string DoorName { get; }
+    public string NameTag { get; }
+    public string ObjectName { get; }
+    public string WrapperType { get; }
+    public string RoomName { get; }
+    public bool IsDummy { get; }
+
+    public DoorCandidate(
+        int index,
+        string? doorName,
+        string? nameTag,
+        string? objectName,
+        string? wrapperType,
+        string? roomName,
+        bool isDummy)
+    {
+        Index = index;
+        DoorName = doorName ?? "";
+        NameTag = nameTag ?? "";
+        ObjectName = objectName ?? "";
+        WrapperType = wrapperType ?? "";
+        RoomName = roomName ?? "";
+        IsDummy = isDummy;
+    }
+}
+
+/// <summary>15.0 设施门分类统计与未映射 NameTag 汇总。</summary>
+public sealed class ScpSl15DoorSummary
+{
+    public int total { get; set; }
+    public Dictionary<string, int> by_type { get; set; } = new();
+    public List<string> named_unmapped_tags { get; set; } = new();
+}
+
+/// <summary>15.0 <c>MultipleDoorController</c> 联动门组摘要（如车库联动双门等）。</summary>
+public sealed class ScpSl15LinkedDoorGroup
+{
+    public string name { get; set; } = "";
+    public int door_count { get; set; }
+    public List<string> doors { get; set; } = new();
+    public List<string> rooms { get; set; } = new();
+}
+
+/// <summary>15.0 场景危险设施位置条目（<c>BarbedWireHazard</c> / <c>MetalGateHazard</c>）。</summary>
+public sealed class ScpSl15HazardEntry
+{
+    public string name { get; set; } = "";
+    public string room { get; set; } = "";
+    public string zone { get; set; } = "";
+    public double x { get; set; }
+    public double y { get; set; }
+    public double z { get; set; }
+}
+
+/// <summary>SCP:SL 15.0 新增设施只读快照（用于 <c>/control/map/status</c> 与 <c>/control/map/export</c> 的 <c>facilities_15</c>）。</summary>
+public sealed class ScpSl15FacilitiesSnapshot
+{
+    public ScpSl15DoorSummary doors { get; set; } = new();
+    public int linked_door_group_count { get; set; }
+    public List<ScpSl15LinkedDoorGroup> linked_door_groups { get; set; } = new();
+    public int barbed_wire_count { get; set; }
+    public List<ScpSl15HazardEntry> barbed_wire_hazards { get; set; } = new();
+    public int metal_gate_count { get; set; }
+    public List<ScpSl15HazardEntry> metal_gate_hazards { get; set; } = new();
+    public int emergency_door_release_count { get; set; }
+    public int environmental_hazard_count { get; set; }
+}
+
+/// <summary>
+/// SCP:SL 15.0 地表房间、应急发电机与新设施（铁丝网/金属门禁/联动门/新门包装类）纯逻辑辅助。
+/// 无 Unity / LabAPI 依赖，可供单元测试直接链接。
+/// </summary>
+public static class ScpSl15FacilityLogic
+{
+    private const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+
+    private sealed class EmergencyGenAccessors
+    {
+        public readonly FieldInfo? WarheadCountdown;
+        public readonly FieldInfo? ForcedCountdown;
+        public readonly FieldInfo? WasActivated;
+        public readonly FieldInfo? PostWarheadTime;
+        public readonly FieldInfo? PostWarheadActivationSeconds;
+
+        public EmergencyGenAccessors(Type t)
+        {
+            WarheadCountdown = FindField(t, "_warheadCountdown");
+            ForcedCountdown = FindField(t, "_forcedCountdown");
+            WasActivated = FindField(t, "_wasActivated");
+            PostWarheadTime = FindField(t, "_postWarheadTime");
+            PostWarheadActivationSeconds = FindField(t, "_postWarheadActivationTimeSeconds");
+        }
+    }
+
+    private static readonly ConcurrentDictionary<Type, EmergencyGenAccessors> EmergencyGenCache = new();
+
+    /// <summary>
+    /// 计算房间在 2D 地图布局中的世界坐标矩形：
+    ///   - 网格对齐房间（含全部 14.x 房间与 15.0 LCZ/HCZ/EZ 房间）：保持既有按 <paramref name="gridScale"/> 对齐网格线的算法，保证 14.x 零漂移；
+    ///   - 15.0 标记 <c>NotAlignedWithGrid == true</c> 的非网格房间（如地表 <c>SzGateA</c>/<c>SzGateB</c>/<c>SzCassie</c>/<c>SzGarage</c>/<c>SzExterior</c>）：
+    ///     直接使用真实 <c>WorldspaceBounds</c> 边界矩形，避免被 15 m 网格吸附导致位置偏移或重叠。
+    /// </summary>
+    public static RoomLayoutRect ComputeRoomLayoutRect(
+        double cx,
+        double cz,
+        double sizeX,
+        double sizeZ,
+        bool hasBounds,
+        double gridScale,
+        bool notAlignedWithGrid)
+    {
+        double safeCx = SanitizeFinite(cx, 0.0);
+        double safeCz = SanitizeFinite(cz, 0.0);
+        double safeScale = SanitizeFinite(gridScale, 1.0);
+        if (safeScale < 0.01) safeScale = 1.0;
+
+        if (notAlignedWithGrid)
+        {
+            double w = hasBounds && IsFinitePositive(sizeX) ? sizeX : 4.0;
+            double d = hasBounds && IsFinitePositive(sizeZ) ? sizeZ : 4.0;
+            return new RoomLayoutRect(safeCx - w / 2.0, safeCz - d / 2.0, w, d);
+        }
+
+        int gw = hasBounds && IsFinitePositive(sizeX) ? Math.Max(1, (int)Math.Round(sizeX / safeScale)) : 1;
+        int gd = hasBounds && IsFinitePositive(sizeZ) ? Math.Max(1, (int)Math.Round(sizeZ / safeScale)) : 1;
+
+        double width = gw * safeScale;
+        double depth = gd * safeScale;
+        double left = Math.Round((safeCx - width / 2.0) / safeScale) * safeScale;
+        double top = Math.Round((safeCz - depth / 2.0) / safeScale) * safeScale;
+
+        return new RoomLayoutRect(left, top, width, depth);
+    }
+
+    /// <summary>按发电机底层类型名识别是否为 15.0 地表应急发电机。</summary>
+    public static (string TypeName, bool IsEmergency) ClassifyGeneratorType(string? rawTypeName)
+    {
+        string name = string.IsNullOrWhiteSpace(rawTypeName) ? "Generator" : rawTypeName!.Trim();
+        bool isEmergency = string.Equals(name, "EmergencyGenerator", StringComparison.OrdinalIgnoreCase);
+        return (name, isEmergency);
+    }
+
+    /// <summary>按发电机类型统计总数与已激活数（保持总计向后兼容的同时区分 SCP-079 与应急发电机）。</summary>
+    public static GeneratorSummaryCounts SummarizeGenerators(IEnumerable<(bool IsEmergency, bool Engaged)>? items)
+    {
+        int total = 0, engaged = 0;
+        int scp079Total = 0, scp079Engaged = 0;
+        int emergencyTotal = 0, emergencyEngaged = 0;
+
+        if (items != null)
+        {
+            foreach (var item in items)
+            {
+                total++;
+                if (item.Engaged) engaged++;
+                if (item.IsEmergency)
+                {
+                    emergencyTotal++;
+                    if (item.Engaged) emergencyEngaged++;
+                }
+                else
+                {
+                    scp079Total++;
+                    if (item.Engaged) scp079Engaged++;
+                }
+            }
+        }
+
+        return new GeneratorSummaryCounts(total, engaged, scp079Total, scp079Engaged, emergencyTotal, emergencyEngaged);
+    }
+
+    /// <summary>
+    /// 通过进程级缓存反射读取 <c>EmergencyGenerator</c> 的核爆后倒计时与强制启动状态；
+    /// 非应急发电机或 14.x 返回 <c>null</c>。
+    /// </summary>
+    public static EmergencyGeneratorExtra? TryReadEmergencyGeneratorExtra(object? generatorBase)
+    {
+        if (generatorBase == null)
+            return null;
+
+        Type t = generatorBase.GetType();
+        if (!string.Equals(t.Name, "EmergencyGenerator", StringComparison.Ordinal))
+            return null;
+
+        try
+        {
+            EmergencyGenAccessors acc = EmergencyGenCache.GetOrAdd(t, type => new EmergencyGenAccessors(type));
+            return new EmergencyGeneratorExtra
+            {
+                warhead_countdown = ReadBool(acc.WarheadCountdown, generatorBase),
+                forced_countdown = ReadBool(acc.ForcedCountdown, generatorBase),
+                was_activated = ReadBool(acc.WasActivated, generatorBase),
+                post_warhead_time = RoundNonNegative(ReadDouble(acc.PostWarheadTime, generatorBase, 0.0), 1),
+                post_warhead_activation_seconds = RoundNonNegative(ReadDouble(acc.PostWarheadActivationSeconds, generatorBase, 0.0), 1),
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>将 LabAPI <c>Door</c> 包装类名归类为稳定短标识（供 15.0 设施统计使用）。</summary>
+    public static string ClassifyDoorCategory(string? wrapperTypeName)
+    {
+        if (string.IsNullOrWhiteSpace(wrapperTypeName))
+            return "other";
+
+        return wrapperTypeName!.Trim() switch
+        {
+            "BreakableDoor" => "breakable",
+            "BulkheadDoor" => "bulkhead",
+            "Gate" => "gate",
+            "Timed173Gate" => "gate",
+            "CheckpointDoor" => "checkpoint",
+            "CargoElevatorDoor" => "cargo_elevator",
+            "ElevatorDoor" => "elevator",
+            "NonInteractableDoor" => "non_interactable",
+            "DummyDoor" => "dummy",
+            _ => "other",
+        };
+    }
+
+    /// <summary>
+    /// 判断在批量门操作（<c>scope=all</c> / <c>scope=all_not_list</c>）中是否应跳过该门：
+    /// 15.0 新增的 <c>DummyDoor</c> 为占位假门（无实际碰撞/交互），以及显式标记 <c>IgnoreRemoteAdmin</c> 的不可交互门不应被批量篡改。
+    /// </summary>
+    public static bool ShouldSkipInBulkDoorScope(string? wrapperTypeName, bool ignoreRemoteAdmin)
+    {
+        if (string.Equals(wrapperTypeName, "DummyDoor", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (ignoreRemoteAdmin &&
+            string.Equals(wrapperTypeName, "NonInteractableDoor", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 按优先级从候选门列表匹配目标门（返回 <see cref="DoorCandidate.Index"/>，未命中返回 -1）：
+    ///   1. <c>DoorName</c> 精确匹配（非 None）；
+    ///   2. <c>NameTag</c> 精确匹配；
+    ///   3. <c>NameTag</c> 子串包含匹配；
+    ///   4. <c>ObjectName</c> 精确匹配（优先非 DummyDoor）；
+    ///   5. <c>ObjectName</c> 子串包含匹配（优先非 DummyDoor）；
+    ///   6. 按房间名候选（如 15.0 的 <c>SzGarage</c> / <c>Garage</c> / <c>SzCassie</c> / <c>LczCheckpointC</c>）匹配对应房间的门（优先 Gate/BulkheadDoor 与有 NameTag 的门，排除 DummyDoor）。
+    /// </summary>
+    public static int SelectDoorCandidateIndex(
+        string? query,
+        IReadOnlyList<DoorCandidate>? candidates,
+        IReadOnlyList<string>? roomNameCandidates = null)
+    {
+        if (string.IsNullOrWhiteSpace(query) || candidates == null || candidates.Count == 0)
+            return -1;
+
+        string tag = query!.Trim();
+
+        // 1. DoorName 精确匹配（非 None）
+        if (!string.Equals(tag, "None", StringComparison.OrdinalIgnoreCase))
+        {
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (!string.Equals(candidates[i].DoorName, "None", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(candidates[i].DoorName, tag, StringComparison.OrdinalIgnoreCase))
+                    return candidates[i].Index;
+            }
+        }
+
+        // 2. NameTag 精确匹配
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (candidates[i].NameTag.Length > 0 &&
+                string.Equals(candidates[i].NameTag, tag, StringComparison.OrdinalIgnoreCase))
+                return candidates[i].Index;
+        }
+
+        // 3. NameTag 子串匹配
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (candidates[i].NameTag.Length > 0 &&
+                candidates[i].NameTag.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0)
+                return candidates[i].Index;
+        }
+
+        // 4. ObjectName 精确匹配（优先非 Dummy）
+        int dummyExact = -1;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (candidates[i].ObjectName.Length > 0 &&
+                string.Equals(candidates[i].ObjectName, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!candidates[i].IsDummy)
+                    return candidates[i].Index;
+                if (dummyExact < 0)
+                    dummyExact = candidates[i].Index;
+            }
+        }
+        if (dummyExact >= 0)
+            return dummyExact;
+
+        // 5. ObjectName 子串匹配（优先非 Dummy）
+        int dummySub = -1;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (candidates[i].ObjectName.Length > 0 &&
+                candidates[i].ObjectName.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (!candidates[i].IsDummy)
+                    return candidates[i].Index;
+                if (dummySub < 0)
+                    dummySub = candidates[i].Index;
+            }
+        }
+        if (dummySub >= 0)
+            return dummySub;
+
+        // 6. 房间名回退匹配（用于 15.0 无枚举门名的地表车库门 / 检查点 C 等，跳过 DummyDoor）
+        if (roomNameCandidates != null && roomNameCandidates.Count > 0)
+        {
+            int bestIndex = -1;
+            int bestScore = -1;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                DoorCandidate c = candidates[i];
+                if (c.IsDummy || c.RoomName.Length == 0)
+                    continue;
+
+                bool roomMatched = false;
+                for (int r = 0; r < roomNameCandidates.Count; r++)
+                {
+                    if (string.Equals(c.RoomName, roomNameCandidates[r], StringComparison.OrdinalIgnoreCase))
+                    {
+                        roomMatched = true;
+                        break;
+                    }
+                }
+                if (!roomMatched)
+                    continue;
+
+                int score = ScoreRoomMatchedDoor(c);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestIndex = c.Index;
+                }
+            }
+            if (bestIndex >= 0)
+                return bestIndex;
+        }
+
+        return -1;
+    }
+
+    private static int ScoreRoomMatchedDoor(DoorCandidate c)
+    {
+        int score = 0;
+        string cat = ClassifyDoorCategory(c.WrapperType);
+        if (cat == "bulkhead" || cat == "gate") score += 4;
+        else if (cat == "checkpoint") score += 3;
+        else if (cat == "breakable") score += 2;
+        else if (cat == "other") score += 1;
+
+        if (c.NameTag.Length > 0) score += 2;
+        return score;
+    }
+
+    private static FieldInfo? FindField(Type type, string name)
+    {
+        Type? cur = type;
+        while (cur != null && cur != typeof(object))
+        {
+            FieldInfo? f = cur.GetField(name, AnyInstance | BindingFlags.DeclaredOnly);
+            if (f != null) return f;
+            cur = cur.BaseType;
+        }
+        return null;
+    }
+
+    private static bool ReadBool(FieldInfo? f, object target)
+    {
+        try { return f?.GetValue(target) is bool b && b; }
+        catch { return false; }
+    }
+
+    private static double ReadDouble(FieldInfo? f, object target, double fallback)
+    {
+        try
+        {
+            object? raw = f?.GetValue(target);
+            return ScpSl15Compat.TryConvertFiniteDouble(raw, out double v) ? v : fallback;
+        }
+        catch { return fallback; }
+    }
+
+    private static bool IsFinitePositive(double v) => !double.IsNaN(v) && !double.IsInfinity(v) && v > 0.01;
+
+    private static double SanitizeFinite(double v, double fallback) =>
+        double.IsNaN(v) || double.IsInfinity(v) ? fallback : v;
+
+    private static double RoundNonNegative(double val, int digits)
+    {
+        if (double.IsNaN(val) || double.IsInfinity(val) || val < 0.0)
+            return 0.0;
+        double r = Math.Round(val, digits, MidpointRounding.AwayFromZero);
+        return r == 0.0 ? 0.0 : r;
+    }
+}

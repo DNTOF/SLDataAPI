@@ -2613,14 +2613,45 @@ public static partial class ControlController
                         : req.scope.Trim().ToLowerInvariant();
 
                     List<Door> targets;
+#if SCPSL15
+                    int skipped = 0;
+#endif
                     if (scope == "all")
                     {
+#if SCPSL15
+                        var allDoors = Door.List.Where(d => d != null && !d.IsDestroyed).ToList();
+                        targets = new List<Door>(allDoors.Count);
+                        foreach (var d in allDoors)
+                        {
+                            if (ScpSl15FacilityProbe.ShouldSkipInBulkDoorScope(d))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            targets.Add(d);
+                        }
+#else
                         targets = Door.List.ToList();
+#endif
                     }
                     else if (scope == "all_not_list")
                     {
                         // 除 DoorType 枚举能匹配到的门之外的所有门（机关门/随机门等未列出的门）
+#if SCPSL15
+                        var unmapped = Door.List.Where(d => d != null && !d.IsDestroyed && d.DoorName == DoorName.None).ToList();
+                        targets = new List<Door>(unmapped.Count);
+                        foreach (var d in unmapped)
+                        {
+                            if (ScpSl15FacilityProbe.ShouldSkipInBulkDoorScope(d))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            targets.Add(d);
+                        }
+#else
                         targets = Door.List.Where(d => d.DoorName == DoorName.None).ToList();
+#endif
                     }
                     else
                     {
@@ -2671,6 +2702,9 @@ public static partial class ControlController
                             opened,
                             closed,
                             failed,
+#if SCPSL15
+                            skipped,
+#endif
                         }));
                 }
 
@@ -2881,7 +2915,7 @@ public static partial class ControlController
 
     /// <summary>
     /// 解析门标识：优先 LabAPI 的 DoorName 枚举（旧 EXILED DoorType 名称大多一致），
-    /// 再按 NameTag 精确 / 包含匹配兜底。
+    /// 再按 NameTag 精确 / 包含匹配；仍未命中时按游戏对象名与 15.0 新增房间名（如 SzGarage / Garage / LczCheckpointC）兜底。
     /// </summary>
     private static Door? FindDoor(string? input)
     {
@@ -2890,17 +2924,53 @@ public static partial class ControlController
 
         string tag = input!.Trim();
 
-        if (Enum.TryParse<DoorName>(tag, true, out var doorName))
+        if (Enum.TryParse<DoorName>(tag, true, out var doorName) && doorName != DoorName.None)
         {
             var byEnum = Door.Get(doorName);
             if (byEnum != null) return byEnum;
         }
 
-        return Door.Get(tag)
+        Door? direct = Door.Get(tag)
                ?? Door.List.FirstOrDefault(d => string.Equals(d.NameTag, tag, StringComparison.OrdinalIgnoreCase))
                ?? Door.List.FirstOrDefault(d =>
                    !string.IsNullOrEmpty(d.NameTag) &&
                    d.NameTag!.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0);
+        if (direct != null)
+            return direct;
+
+        var doors = Door.List.Where(d => d != null && !d.IsDestroyed).ToList();
+        if (doors.Count == 0)
+            return null;
+
+        var candidates = new List<DoorCandidate>(doors.Count);
+        for (int i = 0; i < doors.Count; i++)
+        {
+            var d = doors[i];
+            string wrapperType = d.GetType().Name;
+            string objName = "";
+            try { objName = d.GameObject != null ? d.GameObject.name : ""; } catch { }
+            string roomName = "";
+            try
+            {
+                var firstRoom = d.Rooms.FirstOrDefault(r => r != null);
+                if (firstRoom != null)
+                    roomName = firstRoom.Name.ToString();
+            }
+            catch { }
+
+            candidates.Add(new DoorCandidate(
+                index: i,
+                doorName: d.DoorName.ToString(),
+                nameTag: d.NameTag,
+                objectName: objName,
+                wrapperType: wrapperType,
+                roomName: roomName,
+                isDummy: string.Equals(wrapperType, "DummyDoor", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var roomCandidates = ScpSl15Compat.ResolveRoomNameCandidates(tag);
+        int matchedIndex = ScpSl15FacilityLogic.SelectDoorCandidateIndex(tag, candidates, roomCandidates);
+        return matchedIndex >= 0 && matchedIndex < doors.Count ? doors[matchedIndex] : null;
     }
 
     // ------------------------------------------------------------------

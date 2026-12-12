@@ -292,12 +292,53 @@ public static partial class ControlController
                 }),
                 ["generators"] = SafeValue<object>(() =>
                 {
+#if SCPSL15
+                    var rawItems = new List<(bool IsEmergency, bool Engaged)>();
+                    var list = new List<object>();
+                    foreach (var g in Generator.List)
+                    {
+                        if (g == null) continue;
+                        var room = ScpSl15FacilityProbe.ResolveGeneratorRoom(g);
+                        var (typeName, isEmergency) = ScpSl15FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name);
+                        bool engaged = g.Engaged;
+                        rawItems.Add((isEmergency, engaged));
+                        Vector3 pos = g.Position;
+                        EmergencyGeneratorExtra? emergency = isEmergency
+                            ? ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(g.Base)
+                            : null;
+
+                        var item = new Dictionary<string, object?>
+                        {
+                            ["room"] = room?.Name.ToString() ?? "",
+                            ["zone"] = room?.Zone.ToString() ?? "",
+                            ["type"] = typeName,
+                            ["is_emergency"] = isEmergency,
+                            ["position"] = new { x = Math.Round(pos.x, 1), y = Math.Round(pos.y, 1), z = Math.Round(pos.z, 1) },
+                            ["engaged"] = engaged,
+                            ["activating"] = g.Activating,
+                            ["remaining_time"] = (int)g.RemainingTime,
+                            ["is_open"] = g.IsOpen,
+                            ["is_unlocked"] = g.IsUnlocked,
+                        };
+                        if (emergency != null)
+                            item["emergency"] = emergency;
+                        list.Add(item);
+                    }
+                    var summary = ScpSl15FacilityLogic.SummarizeGenerators(rawItems);
+                    return new
+                    {
+                        total = summary.Total,
+                        engaged = summary.Engaged,
+                        scp079_total = summary.Scp079Total,
+                        scp079_engaged = summary.Scp079Engaged,
+                        emergency_total = summary.EmergencyTotal,
+                        emergency_engaged = summary.EmergencyEngaged,
+                        list,
+                    };
+#else
                     var list = Generator.List.Where(g => g != null).Select(g => new
                     {
                         room = g.Room?.Name.ToString() ?? "",
-#if SCPSL15
-                        type = g.Base?.GetType().Name ?? "",
-#endif
                         engaged = g.Engaged,
                         activating = g.Activating,
                         remaining_time = (int)g.RemainingTime,
@@ -305,6 +346,7 @@ public static partial class ControlController
                         is_unlocked = g.IsUnlocked,
                     }).ToList();
                     return new { total = list.Count, engaged = list.Count(x => x.engaged), list };
+#endif
                 }),
                 ["warhead"] = SafeValue<object>(() => new
                 {
@@ -319,6 +361,9 @@ public static partial class ControlController
                 ["scp914"] = SafeValue<object>(ReadScp914Status),
                 ["holiday"] = SafeValue(HolidayRuntime.Snapshot),
             };
+#if SCPSL15
+            data["facilities_15"] = SafeValue<object>(ScpSl15FacilityProbe.CollectSnapshot);
+#endif
             return (200, Json(true, "ok", data));
         }, out var err);
         return err != null ? (400, Json(false, err.Message)) : (status, json);

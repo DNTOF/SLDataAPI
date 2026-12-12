@@ -656,7 +656,8 @@ public sealed class ReplayFrameBuilder
         long droppedTicks,
         bool truncated,
         JToken? layout,
-        JToken? rooms)
+        JToken? rooms,
+        JToken? generators = null)
     {
         long safeDuration = Math.Max(0L, Math.Max(durationMs, _maxTMs));
         IReadOnlyList<ReplaySeenPlayer> seenPlayers = GetSeenPlayers();
@@ -673,7 +674,7 @@ public sealed class ReplayFrameBuilder
             });
         }
 
-        return new JObject
+        var mapObj = new JObject
         {
             ["version"] = FormatVersion,
             ["coord_space"] = CoordSpace,
@@ -692,6 +693,11 @@ public sealed class ReplayFrameBuilder
             ["layout"] = layout != null ? layout.DeepClone() : JValue.CreateNull(),
             ["rooms"] = rooms != null ? rooms.DeepClone() : new JArray(),
         };
+
+        if (generators != null)
+            mapObj["generators"] = generators.DeepClone();
+
+        return mapObj;
     }
 
     private void RecordSeenPlayer(int pid, string userId, string nickname)

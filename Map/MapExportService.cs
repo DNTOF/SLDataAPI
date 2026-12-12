@@ -7,6 +7,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using SLDataAPI.Services;
 using UnityEngine;
 
 namespace SLDataAPI.Map;
@@ -213,7 +214,15 @@ public static class MapExportService
                         object? h = gt.GetField("_zoneHeight",
                             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(g);
                         if (h is float hf)
+                        {
                             zoneHeights[z] = Math.Round(hf, 1);
+                        }
+                        else if (gt.GetField("_spawnPosition",
+                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(g) is Pose sp)
+                        {
+                            // SingleRoomZoneGenerator（如地表/口袋维度）以 _spawnPosition (Pose) 替代 _zoneHeight
+                            zoneHeights[z] = Math.Round(sp.position.y, 1);
+                        }
 
                         // EZ 的硬偏移（场景序列化）
                         if (z == "Entrance")
@@ -243,6 +252,15 @@ public static class MapExportService
 
         // ================= 5. 当前回合实际布局（验证用） =================
         result["actual_layout"] = MapLayoutService.ExportRooms();
+
+#if SCPSL15
+        // ================= 6. SCP:SL 15.0 发电机（含地表应急发电机）与新增设施快照 =================
+        try { result["generators"] = ScpSl15FacilityProbe.CollectGeneratorsForExport(); }
+        catch (Exception ex) { result["generators_error"] = ex.Message; }
+
+        try { result["facilities_15"] = ScpSl15FacilityProbe.CollectSnapshot(); }
+        catch (Exception ex) { result["facilities_15_error"] = ex.Message; }
+#endif
 
         return result;
     }

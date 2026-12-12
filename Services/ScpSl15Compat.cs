@@ -92,8 +92,37 @@ public static class ScpSl15Compat
             "MouseLock",
         };
 
+    private static readonly Dictionary<string, string[]> RoomNameFallbacks =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Outside"] = new[] { "SzExterior" },
+            ["SzExterior"] = new[] { "Outside" },
+            ["SurfaceExterior"] = new[] { "SzExterior", "Outside" },
+            ["Surface"] = new[] { "SzExterior", "Outside" },
+            ["SurfaceGateA"] = new[] { "SzGateA" },
+            ["SurfaceGateB"] = new[] { "SzGateB" },
+            ["SurfaceCassie"] = new[] { "SzCassie" },
+            ["Cassie"] = new[] { "SzCassie" },
+            ["SurfaceGarage"] = new[] { "SzGarage" },
+            ["Garage"] = new[] { "SzGarage" },
+            ["CheckpointC"] = new[] { "LczCheckpointC", "HczCheckpointC" },
+            ["Greenhouse2"] = new[] { "LczGreenhouse2" },
+            ["VT01"] = new[] { "LczGreenhouse2" },
+        };
+
+    private static readonly HashSet<string> New15SurfaceRooms =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "SzExterior",
+            "SzGateA",
+            "SzGateB",
+            "SzCassie",
+            "SzGarage",
+        };
+
     /// <summary>
-    /// 展开房间枚举名候选列表（原名优先），自动双向兼容 14.x <c>Outside</c> 与 15.0 <c>SzExterior</c>。
+    /// 展开房间枚举名候选列表（原名优先），自动兼容 14.x <c>Outside</c> ↔ 15.0 <c>SzExterior</c>
+    /// 以及 15.0 地表/新增房间常用别名（如 <c>SurfaceGateA</c>→<c>SzGateA</c>、<c>Garage</c>→<c>SzGarage</c>）。
     /// </summary>
     public static IReadOnlyList<string> ResolveRoomNameCandidates(string? input)
     {
@@ -101,12 +130,24 @@ public static class ScpSl15Compat
             return Array.Empty<string>();
 
         string trimmed = input!.Trim();
-        if (string.Equals(trimmed, "Outside", StringComparison.OrdinalIgnoreCase))
-            return new[] { trimmed, "SzExterior" };
-        if (string.Equals(trimmed, "SzExterior", StringComparison.OrdinalIgnoreCase))
-            return new[] { trimmed, "Outside" };
+        if (RoomNameFallbacks.TryGetValue(trimmed, out string[]? fallbacks))
+        {
+            var result = new string[1 + fallbacks.Length];
+            result[0] = trimmed;
+            Array.Copy(fallbacks, 0, result, 1, fallbacks.Length);
+            return result;
+        }
 
         return new[] { trimmed };
+    }
+
+    /// <summary>判断房间枚举名是否属于 SCP:SL 15.0 重构后的地表房间集合。</summary>
+    public static bool Is15SurfaceRoomName(string? roomName)
+    {
+        if (string.IsNullOrWhiteSpace(roomName))
+            return false;
+
+        return New15SurfaceRooms.Contains(roomName!.Trim());
     }
 
     /// <summary>

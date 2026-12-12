@@ -1,0 +1,362 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using LabApi.Features.Enums;
+using UnityEngine;
+using Door = LabApi.Features.Wrappers.Door;
+using Generator = LabApi.Features.Wrappers.Generator;
+using Hazard = LabApi.Features.Wrappers.Hazard;
+using Room = LabApi.Features.Wrappers.Room;
+
+namespace SLDataAPI.Services;
+
+/// <summary>
+/// SCP:SL 15.0 新增设施（<c>BarbedWireHazard</c> / <c>MetalGateHazard</c> / <c>MultipleDoorController</c> /
+/// <c>EmergencyDoorRelease</c> / 新门包装类 / <c>EmergencyGenerator</c>）的运行时采集桥接。
+///
+/// 性能与线程安全策略：
+///   - 必须在 Unity 主线程调用；
+///   - 场景静态设施（铁丝网、金属门禁、联动门组、应急开门按钮）每回合首次采集后缓存，
+///     在回合切换（<see cref="InvalidateRoundCache"/>）时清空，避免高频轮询 <c>/control/map/status</c> 重复扫描场景对象；
+///   - 实时动态集合（<c>Door.List</c>、<c>Hazard.List</c>、<c>Generator.List</c>）直接 O(N) 读取且逐项异常隔离。
+/// </summary>
+public static class ScpSl15FacilityProbe
+{
+    private static readonly object StaticCacheLock = new();
+    private static bool _staticSceneScanned;
+    private static List<ScpSl15LinkedDoorGroup> _cachedLinkedGroups = new();
+    private static List<ScpSl15HazardEntry> _cachedBarbedWires = new();
+    private static List<ScpSl15HazardEntry> _cachedMetalGates = new();
+    private static int _cachedEmergencyDoorReleases;
+
+    // 进程级缓存 15.0 场景组件类型与反射字段，14.x 下首次查不到即缓存为 null
+    private static readonly Lazy<Type?> BarbedWireType = new(() => ReflectionLookup.FindType("Hazards.BarbedWireHazard"));
+    private static readonly Lazy<Type?> MetalGateType = new(() => ReflectionLookup.FindType("Hazards.MetalGateHazard"));
+    private static readonly Lazy<Type?> MultipleDoorType = new(() => ReflectionLookup.FindType("Interactables.Interobjects.MultipleDoorController"));
+    private static readonly Lazy<Type?> EmergencyDoorReleaseType = new(() => ReflectionLookup.FindType("Interactables.Interobjects.EmergencyDoorRelease"));
+    private static readonly Lazy<FieldInfo?> MultipleDoorDoorsField = new(() =>
+        MultipleDoorType.Value?.GetField("_doors", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance));
+
+    /// <summary>清空本回合静态场景设施缓存（回合开始 / 等待玩家 / 布局重置时调用）。</summary>
+    public static void InvalidateRoundCache()
+    {
+        lock (StaticCacheLock)
+        {
+            _staticSceneScanned = false;
+            _cachedLinkedGroups = new List<ScpSl15LinkedDoorGroup>();
+            _cachedBarbedWires = new List<ScpSl15HazardEntry>();
+            _cachedMetalGates = new List<ScpSl15HazardEntry>();
+            _cachedEmergencyDoorReleases = 0;
+        }
+    }
+
+    /// <summary>解析发电机所在房间（优先 <c>Generator.Room</c>，缺失时按世界坐标兜底查询，兼容地表应急发电机）。</summary>
+    public static Room? ResolveGeneratorRoom(Generator? g)
+    {
+        if (g == null)
+            return null;
+
+        try
+        {
+            if (g.Room != null)
+                return g.Room;
+        }
+        catch { /* 忽略 */ }
+
+        try
+        {
+            if (Room.TryGetRoomAtPosition(g.Position, out Room? atPos) && atPos != null)
+                return atPos;
+        }
+        catch { /* 忽略 */ }
+
+        return null;
+    }
+
+    /// <summary>判断门是否应被批量门操作（<c>scope=all</c> / <c>scope=all_not_list</c>）跳过。</summary>
+    public static bool ShouldSkipInBulkDoorScope(Door? door)
+    {
+        if (door == null)
+            return true;
+
+        try
+        {
+            string wrapperName = door.GetType().Name;
+            bool ignoreRa = false;
+            if (door.Base != null)
+            {
+                MemberInfo? m = ReflectionLookup.FindMember(door.Base.GetType(), "IgnoreRemoteAdmin");
+                if (ReflectionLookup.TryGetValue(m, door.Base, out object? raw) && raw is bool b)
+                    ignoreRa = b;
+            }
+            return ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope(wrapperName, ignoreRa);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>收集 15.0 发电机完整明细（供 <c>/control/map/export</c> 与回放 <c>map.json</c> 使用）。</summary>
+    public static List<object> CollectGeneratorsForExport()
+    {
+        var result = new List<object>();
+        try
+        {
+            foreach (var g in Generator.List)
+            {
+                if (g == null) continue;
+                try
+                {
+                    var room = ResolveGeneratorRoom(g);
+                    var (typeName, isEmergency) = ScpSl15FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name);
+                    Vector3 pos = g.Position;
+                    EmergencyGeneratorExtra? emergency = isEmergency
+                        ? ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(g.Base)
+                        : null;
+
+                    var entry = new Dictionary<string, object?>
+                    {
+                        ["type"] = typeName,
+                        ["is_emergency"] = isEmergency,
+                        ["room"] = room?.Name.ToString() ?? "",
+                        ["zone"] = room?.Zone.ToString() ?? "",
+                        ["x"] = Math.Round(pos.x, 1),
+                        ["y"] = Math.Round(pos.y, 1),
+                        ["z"] = Math.Round(pos.z, 1),
+                        ["engaged"] = g.Engaged,
+                        ["activating"] = g.Activating,
+                        ["remaining_time"] = (int)g.RemainingTime,
+                        ["is_open"] = g.IsOpen,
+                        ["is_unlocked"] = g.IsUnlocked,
+                    };
+                    if (emergency != null)
+                        entry["emergency"] = emergency;
+
+                    result.Add(entry);
+                }
+                catch { /* 单台发电机异常跳过 */ }
+            }
+        }
+        catch { /* 忽略 */ }
+
+        return result;
+    }
+
+    /// <summary>收集 15.0 新增设施只读快照（主线程调用）。</summary>
+    public static ScpSl15FacilitiesSnapshot CollectSnapshot()
+    {
+        EnsureStaticSceneScanned();
+
+        List<ScpSl15LinkedDoorGroup> linkedGroups;
+        List<ScpSl15HazardEntry> barbedWires;
+        List<ScpSl15HazardEntry> metalGates;
+        int emergencyReleases;
+
+        lock (StaticCacheLock)
+        {
+            linkedGroups = _cachedLinkedGroups;
+            barbedWires = _cachedBarbedWires;
+            metalGates = _cachedMetalGates;
+            emergencyReleases = _cachedEmergencyDoorReleases;
+        }
+
+        var doorSummary = CollectDoorSummary();
+        int envHazards = 0;
+        try { envHazards = Hazard.List.Count(h => h != null && !h.IsDestroyed); }
+        catch { envHazards = 0; }
+
+        return new ScpSl15FacilitiesSnapshot
+        {
+            doors = doorSummary,
+            linked_door_group_count = linkedGroups.Count,
+            linked_door_groups = linkedGroups,
+            barbed_wire_count = barbedWires.Count,
+            barbed_wire_hazards = barbedWires,
+            metal_gate_count = metalGates.Count,
+            metal_gate_hazards = metalGates,
+            emergency_door_release_count = emergencyReleases,
+            environmental_hazard_count = envHazards,
+        };
+    }
+
+    private static ScpSl15DoorSummary CollectDoorSummary()
+    {
+        var byType = new Dictionary<string, int>(StringComparer.Ordinal);
+        var unmappedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int total = 0;
+
+        try
+        {
+            foreach (var d in Door.List)
+            {
+                if (d == null || d.IsDestroyed) continue;
+                total++;
+
+                string cat = ScpSl15FacilityLogic.ClassifyDoorCategory(d.GetType().Name);
+                byType[cat] = byType.TryGetValue(cat, out int cur) ? cur + 1 : 1;
+
+                if (d.DoorName == DoorName.None && !string.IsNullOrWhiteSpace(d.NameTag))
+                    unmappedTags.Add(d.NameTag.Trim());
+            }
+        }
+        catch { /* 忽略 */ }
+
+        return new ScpSl15DoorSummary
+        {
+            total = total,
+            by_type = byType,
+            named_unmapped_tags = unmappedTags.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+        };
+    }
+
+    private static void EnsureStaticSceneScanned()
+    {
+        lock (StaticCacheLock)
+        {
+            if (_staticSceneScanned)
+                return;
+        }
+
+        var linkedGroups = ScanMultipleDoorControllers();
+        var barbedWires = ScanComponentHazards(BarbedWireType.Value);
+        var metalGates = ScanComponentHazards(MetalGateType.Value);
+        int emergencyReleases = CountSceneComponents(EmergencyDoorReleaseType.Value);
+
+        lock (StaticCacheLock)
+        {
+            _cachedLinkedGroups = linkedGroups;
+            _cachedBarbedWires = barbedWires;
+            _cachedMetalGates = metalGates;
+            _cachedEmergencyDoorReleases = emergencyReleases;
+            _staticSceneScanned = true;
+        }
+    }
+
+    private static List<ScpSl15LinkedDoorGroup> ScanMultipleDoorControllers()
+    {
+        var list = new List<ScpSl15LinkedDoorGroup>();
+        Type? ctrlType = MultipleDoorType.Value;
+        FieldInfo? doorsField = MultipleDoorDoorsField.Value;
+        if (ctrlType == null || doorsField == null)
+            return list;
+
+        try
+        {
+#pragma warning disable CS0618
+            UnityEngine.Object[] found = UnityEngine.Object.FindObjectsOfType(ctrlType);
+#pragma warning restore CS0618
+            foreach (UnityEngine.Object obj in found)
+            {
+                if (obj == null) continue;
+                try
+                {
+                    if (doorsField.GetValue(obj) is not Array arr || arr.Length == 0)
+                        continue;
+
+                    var doorNames = new List<string>();
+                    var roomNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (object? item in arr)
+                    {
+                        if (item is not global::Interactables.Interobjects.DoorUtils.DoorVariant dv || dv == null)
+                            continue;
+
+                        Door? wrapped = Door.Get(dv);
+                        string label = !string.IsNullOrWhiteSpace(wrapped?.NameTag)
+                            ? wrapped!.NameTag.Trim()
+                            : (wrapped != null && wrapped.DoorName != DoorName.None
+                                ? wrapped.DoorName.ToString()
+                                : dv.gameObject.name);
+                        doorNames.Add(label);
+
+                        if (wrapped != null)
+                        {
+                            foreach (var r in wrapped.Rooms)
+                            {
+                                if (r != null)
+                                    roomNames.Add(r.Name.ToString());
+                            }
+                        }
+                    }
+
+                    if (doorNames.Count == 0)
+                        continue;
+
+                    list.Add(new ScpSl15LinkedDoorGroup
+                    {
+                        name = obj.name ?? "",
+                        door_count = doorNames.Count,
+                        doors = doorNames,
+                        rooms = roomNames.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+                    });
+                }
+                catch { /* 单个控制器异常跳过 */ }
+            }
+        }
+        catch { /* 忽略 */ }
+
+        return list;
+    }
+
+    private static List<ScpSl15HazardEntry> ScanComponentHazards(Type? compType)
+    {
+        var list = new List<ScpSl15HazardEntry>();
+        if (compType == null)
+            return list;
+
+        try
+        {
+#pragma warning disable CS0618
+            UnityEngine.Object[] found = UnityEngine.Object.FindObjectsOfType(compType);
+#pragma warning restore CS0618
+            foreach (UnityEngine.Object obj in found)
+            {
+                if (obj is not Component comp || comp == null)
+                    continue;
+                try
+                {
+                    Vector3 pos = comp.transform.position;
+                    Room? room = null;
+                    try { Room.TryGetRoomAtPosition(pos, out room); } catch { }
+
+                    list.Add(new ScpSl15HazardEntry
+                    {
+                        name = comp.gameObject != null ? comp.gameObject.name : "",
+                        room = room?.Name.ToString() ?? "",
+                        zone = room?.Zone.ToString() ?? "",
+                        x = Math.Round(pos.x, 1),
+                        y = Math.Round(pos.y, 1),
+                        z = Math.Round(pos.z, 1),
+                    });
+                }
+                catch { /* 单个危险区异常跳过 */ }
+            }
+        }
+        catch { /* 忽略 */ }
+
+        return list;
+    }
+
+    private static int CountSceneComponents(Type? compType)
+    {
+        if (compType == null)
+            return 0;
+
+        try
+        {
+#pragma warning disable CS0618
+            return UnityEngine.Object.FindObjectsOfType(compType).Length;
+#pragma warning restore CS0618
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+}

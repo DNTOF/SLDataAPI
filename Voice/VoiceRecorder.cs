@@ -85,6 +85,12 @@ public static class VoiceRecorder
     /// </summary>
     public static Action<string>? OnZipFinalized;
 
+    /// <summary>
+    /// 本局录音定稿及旧局保留清理全部完成后触发（后台定稿线程，传入录音目录路径）。
+    /// 用于录音目录总大小告警扫描等旁路；异常由 FinalizeRound 吞掉，不影响定稿。
+    /// </summary>
+    public static Action<string>? OnRoundFinalized;
+
     // 讲话段与音轨元信息（全部主线程独占访问）
     private static readonly Dictionary<uint, (double StartTime, long StartSample)> OpenBursts = new();
     private static readonly Dictionary<uint, double> LastPacket = new();
@@ -408,6 +414,11 @@ public static class VoiceRecorder
 
             CleanupOldRounds(roundDir, maxRounds);
             Log.Info($"[SLDataAPI] 本局录音已打包: {RecordingFiles.ZipFileName(baseName)}（{existingTrackFiles.Count} 条玩家音轨）");
+            try { OnRoundFinalized?.Invoke(roundDir); }
+            catch (Exception finalizedEx)
+            {
+                Log.Warn($"录音定稿收尾回调失败（忽略）: {finalizedEx.Message}");
+            }
         }
         catch (Exception ex)
         {

@@ -53,7 +53,11 @@ public static class FileSandbox
         if (rejectReparsePoints)
             EnsureNoReparsePoints(rootTrim, full);
 
-        // 审计文件守卫：受保护审计文件（控制/终端/危险区，含自定义路径与模式变体）对所有非 root 文件操作一律 403 forbidden
+        // Windows 8.3 短目录名防护（如 SLDATA~1/config.yml）：仅检查相对路径各段，不误伤宿主 FileRoot 本身
+        if (AuditFileGuard.HasWindowsShortNameSegment(rel))
+            throw new ProtectedAuditFileException(Localization.ProtectedAuditFileForbidden);
+
+        // 审计与插件自身文件守卫：受保护文件/目录对所有非 root 文件操作一律 403 forbidden
         AuditFileGuard.EnsureAllowedForNonRoot(full);
 
         return full;

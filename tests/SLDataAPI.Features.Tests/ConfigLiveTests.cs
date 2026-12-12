@@ -88,6 +88,8 @@ public class ConfigLiveTests
             BetaAdaptedPluginActions = true,
             DeveloperMode = true,
             LogThrottleSeconds = 5,
+            AuthBanThreshold = 20,
+            VoiceRecordWarnTotalBytes = 1024L * 1024L * 512L,
         };
 
         ConfigReloadResult r = ConfigReloadDiff.Compare(before, after);
@@ -100,6 +102,10 @@ public class ConfigLiveTests
         Assert.Contains("beta_adapted_plugin_actions", r.Applied);
         Assert.Contains("developer_mode", r.Applied);
         Assert.Contains("log_throttle_seconds", r.Applied);
+        Assert.Contains("auth_ban_threshold", r.Applied);
+        Assert.Contains("voice_record_warn_total_bytes", r.Applied);
+        Assert.Equal(40, before.AuthBanThreshold);
+        Assert.Equal(2147483648L, before.VoiceRecordWarnTotalBytes);
     }
 
     [Fact]

@@ -1347,11 +1347,15 @@ public static partial class ControlController
         try
         {
             LogUsageStatusReport report = LogUsageService.ScanNow(broadcastIfChanged: true);
+            JObject data = report.ToDataJObject();
+            var recStatus = RecordingUsageService.GetLatestOrScan();
+            if (recStatus != null)
+                data["recordings"] = recStatus.ToWsEventPayload();
             string json = JsonConvert.SerializeObject(new ControlResponse
             {
                 success = true,
                 message = "ok",
-                data = report.ToDataJObject(),
+                data = data,
                 code = LogUsagePolicy.CodeLogsSizeWarning,
             });
             return (200, json);

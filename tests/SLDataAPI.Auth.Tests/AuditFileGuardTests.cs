@@ -48,6 +48,19 @@ public sealed class AuditFileGuardTests : IDisposable
     [InlineData("danger-upload-index.json", true)]
     [InlineData("danger-upload-index.json.tmp", true)]
     [InlineData("danger-upload-index.json.bak", true)]
+    [InlineData("apikey.config", true)]
+    [InlineData("apikey.config.tmp", true)]
+    [InlineData("apikey.config.bak", true)]
+    [InlineData("apikey_once_root.txt", true)]
+    [InlineData("apikey_once_bot_20261212.txt", true)]
+    [InlineData("apikey_once_bot.txt.tmp", true)]
+    [InlineData("ip-bans.json", true)]
+    [InlineData("ip-bans.json.tmp", true)]
+    [InlineData("ip-bans.json.bak", true)]
+    [InlineData("sld_tls.pfx", true)]
+    [InlineData("sld_tls.pwd", true)]
+    [InlineData("sld_tls.pfx.tmp", true)]
+    [InlineData("sld_tls.pwd.tmp", true)]
     [InlineData("config.yml", false)]
     [InlineData("server.log", false)]
     [InlineData("reports.json", false)]
@@ -66,11 +79,18 @@ public sealed class AuditFileGuardTests : IDisposable
         Assert.True(AuditFileGuard.MatchesAuditFileName("Terminal-Audit.Log.BAK", caseInsensitive: true));
         Assert.True(AuditFileGuard.MatchesAuditFileName("DANGER-AUDIT.LOG.TMP", caseInsensitive: true));
         Assert.True(AuditFileGuard.MatchesAuditFileName("DANGER-UPLOAD-INDEX.JSON", caseInsensitive: true));
+        Assert.True(AuditFileGuard.MatchesAuditFileName("APIKEY.CONFIG", caseInsensitive: true));
+        Assert.True(AuditFileGuard.MatchesAuditFileName("APIKEY_ONCE_ROOT.TXT", caseInsensitive: true));
+        Assert.True(AuditFileGuard.MatchesAuditFileName("IP-BANS.JSON.TMP", caseInsensitive: true));
+        Assert.True(AuditFileGuard.MatchesAuditFileName("SLD_TLS.PFX", caseInsensitive: true));
 
         Assert.False(AuditFileGuard.MatchesAuditFileName("CONTROL_LOG.JSON", caseInsensitive: false));
         Assert.False(AuditFileGuard.MatchesAuditFileName("Terminal-Audit.Log", caseInsensitive: false));
         Assert.False(AuditFileGuard.MatchesAuditFileName("DANGER-AUDIT.LOG", caseInsensitive: false));
         Assert.False(AuditFileGuard.MatchesAuditFileName("DANGER-UPLOAD-INDEX.JSON", caseInsensitive: false));
+        Assert.False(AuditFileGuard.MatchesAuditFileName("APIKEY.CONFIG", caseInsensitive: false));
+        Assert.False(AuditFileGuard.MatchesAuditFileName("APIKEY_ONCE_ROOT.TXT", caseInsensitive: false));
+        Assert.False(AuditFileGuard.MatchesAuditFileName("IP-BANS.JSON", caseInsensitive: false));
     }
 
     [Fact]
@@ -214,5 +234,122 @@ public sealed class AuditFileGuardTests : IDisposable
 
         // Sibling prefix directory is NOT blocked
         Assert.Equal(Path.GetFullPath(siblingFile), FileSandbox.Resolve(root, "VoiceRecords2/notes.txt"));
+    }
+
+    [Fact]
+    public void SelfFileProtection_BlocksApikeyIpBansSelfDllCustomTlsAndProtectedDataDir()
+    {
+        string root = Path.Combine(_tempDir, "sandbox_self");
+        string pluginsDir = Path.Combine(root, "plugins");
+        string customTlsDir = Path.Combine(root, "external_tls");
+        string dataDir = Path.Combine(root, "SLDataAPI");
+        string siblingDataDir = Path.Combine(root, "SLDataAPI2");
+
+        Directory.CreateDirectory(pluginsDir);
+        Directory.CreateDirectory(customTlsDir);
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(siblingDataDir);
+
+        string selfDll = Path.Combine(pluginsDir, "SLDataAPI.dll");
+        string otherDll = Path.Combine(pluginsDir, "OtherPlugin.yml");
+        string customCert = Path.Combine(customTlsDir, "server.crt");
+        string customKey = Path.Combine(customTlsDir, "server.key");
+        string customTlsNote = Path.Combine(customTlsDir, "readme.txt");
+        string insideDataConfig = Path.Combine(dataDir, "config.yml");
+        string insideDataReports = Path.Combine(dataDir, "reports.json");
+        string siblingConfig = Path.Combine(siblingDataDir, "config.yml");
+        string looseApikey = Path.Combine(root, "apikey.config");
+        string looseOnce = Path.Combine(root, "apikey_once_root.txt");
+        string looseIpBans = Path.Combine(root, "ip-bans.json");
+        string looseIpBansTmp = Path.Combine(root, "ip-bans.json.tmp");
+
+        foreach (string f in new[]
+        {
+            selfDll, otherDll, customCert, customKey, customTlsNote,
+            insideDataConfig, insideDataReports, siblingConfig,
+            looseApikey, looseOnce, looseIpBans, looseIpBansTmp,
+        })
+            File.WriteAllText(f, "data");
+
+        AuditFileGuard.ReplaceRegistrations(
+            paths: new[] { selfDll, customCert, customKey, looseIpBans },
+            directories: new[] { dataDir });
+
+        // 所有受保护文件与目录均被 FileSandbox 拒绝（抛出 ProtectedAuditFileException -> 403 forbidden）
+        string[] blockedRelPaths =
+        {
+            "apikey.config",
+            "apikey.config.tmp",
+            "apikey_once_root.txt",
+            "apikey_once_admin.txt.tmp",
+            "ip-bans.json",
+            "ip-bans.json.tmp",
+            "plugins/SLDataAPI.dll",
+            "plugins/SLDataAPI.dll.tmp",
+            "plugins/SLDataAPI.dll.bak",
+            "external_tls/server.crt",
+            "external_tls/server.crt.tmp",
+            "external_tls/server.key",
+            "external_tls/server.key.bak",
+            "SLDataAPI",
+            "SLDataAPI/config.yml",
+            "SLDataAPI/reports.json",
+        };
+
+        foreach (string rel in blockedRelPaths)
+            Assert.Throws<ProtectedAuditFileException>(() => FileSandbox.Resolve(root, rel));
+
+        // 列表过滤同样隐藏所有受保护文件与目录
+        string[] allEntries =
+        {
+            selfDll, otherDll, customCert, customKey, customTlsNote,
+            dataDir, insideDataConfig, siblingDataDir, siblingConfig,
+            looseApikey, looseOnce, looseIpBans, looseIpBansTmp,
+        };
+        string[] visible = AuditFileGuard.FilterAllowedPaths(allEntries).ToArray();
+        Assert.Equal(4, visible.Length);
+        Assert.Contains(otherDll, visible);
+        Assert.Contains(customTlsNote, visible);
+        Assert.Contains(siblingDataDir, visible);
+        Assert.Contains(siblingConfig, visible);
+
+        // 非受保护同前缀目录与普通文件正常放行
+        Assert.Equal(Path.GetFullPath(otherDll), FileSandbox.Resolve(root, "plugins/OtherPlugin.yml"));
+        Assert.Equal(Path.GetFullPath(customTlsNote), FileSandbox.Resolve(root, "external_tls/readme.txt"));
+        Assert.Equal(Path.GetFullPath(siblingConfig), FileSandbox.Resolve(root, "SLDataAPI2/config.yml"));
+    }
+
+    [Fact]
+    public void ReplaceRegistrations_AtomicallySwapsOldPathsAndDeduplicates()
+    {
+        string first = Path.Combine(_tempDir, "first.key");
+        string second = Path.Combine(_tempDir, "second.key");
+        string dirA = Path.Combine(_tempDir, "dirA");
+        string dirB = Path.Combine(_tempDir, "dirB");
+
+        AuditFileGuard.ReplaceRegistrations(new[] { first, first }, new[] { dirA, dirA });
+        Assert.Single(AuditFileGuard.GetRegisteredPaths());
+        Assert.Single(AuditFileGuard.GetRegisteredDirectories());
+        Assert.True(AuditFileGuard.IsProtected(first));
+        Assert.True(AuditFileGuard.IsProtected(Path.Combine(dirA, "a.yml")));
+
+        AuditFileGuard.ReplaceRegistrations(new[] { second }, new[] { dirB });
+        Assert.False(AuditFileGuard.IsProtected(first));
+        Assert.False(AuditFileGuard.IsProtected(Path.Combine(dirA, "a.yml")));
+        Assert.True(AuditFileGuard.IsProtected(second));
+        Assert.True(AuditFileGuard.IsProtected(Path.Combine(dirB, "b.yml")));
+    }
+
+    [Theory]
+    [InlineData("SLDATA~1/config.yml", true, true)]
+    [InlineData("sub\\APIKEY~1.CON", true, true)]
+    [InlineData("IP-BAN~1.JSO", true, true)]
+    [InlineData("SLDATA~1/config.yml", false, false)]
+    [InlineData("SLDataAPI2/config.yml", true, false)]
+    [InlineData("normal/file.txt", true, false)]
+    public void HasWindowsShortNameSegment_BlocksDirectoryAndFileShortNamesUnderWindowsSemantics(
+        string relPath, bool windowsSemantics, bool expected)
+    {
+        Assert.Equal(expected, AuditFileGuard.HasWindowsShortNameSegment(relPath, caseInsensitive: windowsSemantics));
     }
 }

@@ -248,17 +248,12 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             Config.VoiceRecordMaxRounds,
             Config.VoiceRecordDir);
 
-        // 注册全部审计文件路径及受保护目录（录音目录 + 危险区插件暂存目录）至文件守卫（尊重自定义路径；不主动创建目录）
-        AuditFileGuard.ClearRegisteredPaths();
-        AuditFileGuard.RegisterProtectedPaths(new[]
-        {
-            ControlLogService.FilePath,
-            TerminalService.CurrentSettings.AuditLogPath,
-            DangerAuditService.FilePath,
-        });
-        AuditFileGuard.RegisterProtectedDirectory(VoiceRecorder.EffectiveDir);
-        AuditFileGuard.RegisterProtectedDirectory(ReplayRecorder.EffectiveDir);
-        AuditFileGuard.RegisterProtectedDirectory(PluginInspector.ResolveStagingDir(reportConfigDir));
+        // API Key 与 IP 暴力破解封禁存储：先于文件守卫注册与 HTTP/语音监听启动，保证首包即生效且目录路径已就绪
+        ApiKeyService.Init(reportConfigDir);
+        IpBanService.Init(reportConfigDir);
+
+        // 原子注册全部受保护路径与目录至 AuditFileGuard（审计日志、插件 DLL、TLS 证书/私钥、ip-bans.json、配置/数据目录、录音/回放/暂存目录）
+        RegisterAuditFileGuardPaths(Config);
 
         // 弱/默认 verify_token：不绑定 HTTP，除非控制面已启用（同端口还要伺候 /control）。
         if (dataPlaneOk || Config.ControlEnabled)
@@ -288,18 +283,19 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             VoiceService.Start(Config.VoicePort);
         }
 
-        // 语音录音 WebDAV 旁路上传（v2.6.0 PEAK）：仅上传定稿 zip
+        // 语音录音 WebDAV 旁路上传（v2.6.0 PEAK）：仅上传定稿 zip；定稿收尾后异步检查录音目录总大小告警
         WebDavUploadService.Init(Config);
         VoiceRecorder.OnZipFinalized = WebDavUploadService.Enqueue;
+        VoiceRecorder.OnRoundFinalized = _ => RecordingUsageService.ScheduleScan();
 
         // 举报功能（v2.5.4 推出，代号 GIS,GNSS,RS!）：SSS 面板举报 + 平台端点，默认关闭
         ReportService.Init(Config.ReportEnabled, Config.ReportMaxRecords, Config.ReportRateLimit, Config.ReportRateWindowMinutes, reportConfigDir);
 
-        // API Key（v2.6.0 推出，代号 PEAK）：控制面 / 语音 / 控制 WS 鉴权；与 verify_token 双轨
-        ApiKeyService.Init(reportConfigDir);
-
         // 日志空间使用周期监控（每 60s 扫描五分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
         LogUsageService.Init(Config, reportConfigDir);
+
+        // 录音目录总大小告警（启动、每局定稿与配置热重载时后台扫描，跃迁时打日志并推送 recordings.size_warning）
+        RecordingUsageService.Init(Config);
 
         // 插件启用时立即采集一次真实数据，并启动定时循环
         DataCollector.InitData(Config.PushIntervalSeconds);
@@ -413,11 +409,74 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RegisterAuditFileGuardPaths(Config? cfg)
+    {
+        string? selfAssemblyLocation = null;
+        try { selfAssemblyLocation = typeof(Plugin).Assembly.Location; } catch { /* 字节加载可能为空 */ }
+
+        string? defaultDataDir = null;
+        try
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (!string.IsNullOrWhiteSpace(appData))
+                defaultDataDir = Path.Combine(appData, "SCP Secret Laboratory", "SLDataAPI");
+        }
+        catch { /* ignore */ }
+
+        var protectedPaths = new[]
+        {
+            ControlLogService.FilePath,
+            TerminalService.CurrentSettings.AuditLogPath,
+            DangerAuditService.FilePath,
+            GetSelfFilePathSafe(),
+            selfAssemblyLocation,
+            TlsCertificateService.PfxPath,
+            TlsCertificateService.PasswordPath,
+            TryReadOptionalConfigPath(cfg, "TlsCertPath"),
+            TryReadOptionalConfigPath(cfg, "TlsKeyPath"),
+            IpBanService.FilePath,
+        };
+
+        var protectedDirs = new[]
+        {
+            VoiceRecorder.EffectiveDir,
+            ReplayRecorder.EffectiveDir,
+            PluginInspector.ResolveStagingDir(_configDir),
+            ApiKeyService.ConfigDirectory,
+            _configDir,
+            defaultDataDir,
+        };
+
+        AuditFileGuard.ReplaceRegistrations(protectedPaths, protectedDirs);
+    }
+
+    private static string? TryReadOptionalConfigPath(Config? cfg, string propertyName)
+    {
+        if (cfg == null)
+            return null;
+        try
+        {
+            var prop = typeof(Config).GetProperty(propertyName);
+            if (prop != null && prop.PropertyType == typeof(string))
+            {
+                string? val = prop.GetValue(cfg) as string;
+                return string.IsNullOrWhiteSpace(val) ? null : val!.Trim();
+            }
+        }
+        catch { /* ignore */ }
+        return null;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void ApplyConfigReload(Config before, Config after)
     {
+        // 即使配置键无差异，热重载时也异步重扫录音目录总大小并刷新文件守卫注册
+        RecordingUsageService.ScheduleScan();
+
         ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, RuntimeSettings.Startup);
         if (!diff.HasChanges)
         {
+            RegisterAuditFileGuardPaths(after);
             Log.Info(Localization.T("配置已重新加载，无变化。", "Config reloaded; no changes."));
             return;
         }
@@ -429,6 +488,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
         TerminalService.Init(after, _configDir, announce: !terminalWasOn);
+        RegisterAuditFileGuardPaths(after);
 
         if (diff.Applied.Contains("danger_zone_enabled") || diff.Applied.Contains("danger_files_enabled") ||
             diff.Applied.Contains("danger_plugins_enabled") || diff.Applied.Contains("danger_upload_part_max_age_hours"))
@@ -491,6 +551,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         VoiceService.Stop();
         VoiceRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿并等待打包完成（回调入队 WebDAV）
         VoiceRecorder.OnZipFinalized = null;
+        VoiceRecorder.OnRoundFinalized = null;
         ReplayRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿回放并等待打包完成
         WebDavUploadService.Shutdown();
         ReportService.Dispose();
@@ -502,6 +563,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         TerminalService.Shutdown();
         DangerUploadCleanupService.Stop();
         LogUsageService.Stop();
+        RecordingUsageService.Stop();
         Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
         DangerAuditService.Shutdown();

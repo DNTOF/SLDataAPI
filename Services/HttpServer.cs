@@ -233,6 +233,21 @@ public class HttpServer
                             query = rawTarget.Substring(qIdx + 1);
                         }
 
+                        // ---- IP 暴力破解封禁拦截（入口处早于鉴权与请求体读取，直接 403 ip_banned，限频记日志）----
+                        if (SLDataAPI.Auth.IpBanService.IsBanned(remoteIp))
+                        {
+                            string displayIp = SLDataAPI.Auth.IpBanPolicy.TryNormalizeIp(remoteIp, out string normIp)
+                                ? normIp
+                                : remoteIp;
+                            LogNoiseService.Warn(displayIp, "ip_banned", $"已拦截被封禁 IP 的请求: {displayIp} ({method} {path})");
+                            SendJson(
+                                stream,
+                                403,
+                                Err(Localization.IpBanned, Localization.CodeIpBanned, new { code = Localization.CodeIpBanned }),
+                                omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
+                            return;
+                        }
+
                         // ---- tls_mode: required：明文 HTTP 与明文 WS 升级一律 426（data.code = tls_required）----
                         if (TlsPolicy.IsPlaintextRejected(tlsMode, isTls))
                         {
@@ -622,6 +637,7 @@ public class HttpServer
 
         if (!ControlAuth.TryAuthenticate(remoteIp, reqToken, _config.VerifyToken ?? "", out string err, highPrivilege: false))
         {
+            SLDataAPI.Auth.IpBanService.RecordAuthRejection(remoteIp);
             LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI] {logTag} 鉴权失败 from {remoteIp}: {err} {ControlAuth.DescribeMismatch(reqToken, _config.VerifyToken)}");
             SendJson(stream, 403, Err(err, Localization.ErrorCodeFor(403, err)));
             return false;

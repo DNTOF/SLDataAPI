@@ -88,6 +88,14 @@ public class Config
     public string ControlTransport { get; set; } = "http";
 
     /// <summary>
+    /// 5 分钟滑动窗口内同一非环回 IP 的鉴权拒绝自动封禁阈值（含普通鉴权失败与 <c>auth_locked</c> 锁定期间的继续请求）。
+    /// 默认 40；0 或负数 = 关闭自动封禁；上限钳制 100000。触发后立即永久封禁并落盘 <c>ip-bans.json</c>
+    /// （环回地址 127.0.0.0/8、::1、::ffff:127.x.x.x、localhost 永不封禁），仅可通过本地控制台
+    /// <c>sldataapi ipban unban/clear</c> 解封。热重载立即生效。
+    /// </summary>
+    public int AuthBanThreshold { get; set; } = 40;
+
+    /// <summary>
     /// 是否检查 GitHub Releases 上的新版本（启动 + 周期共用同一通道）。
     /// 默认开启，与既有启动检查一致；关闭则启动与 72h 静默复查都不跑。
     /// </summary>
@@ -157,6 +165,13 @@ public class Config
     /// %AppData%/SCP Secret Laboratory/SLDataAPI/VoiceRecords。
     /// </summary>
     public string VoiceRecordDir { get; set; } = "";
+
+    /// <summary>
+    /// 录音目录（VoiceRecords，递归统计全部文件）总字节数告警阈值，默认 2147483648（2 GiB）；0 或负数 = 关闭告警。
+    /// 达到或超过阈值时仅在状态跃迁时输出一次 WARN 日志并向已鉴权 /ws/control 客户端推送 <c>recordings.size_warning</c> 事件，
+    /// 回落至阈值以下时输出一条 INFO 并推送恢复事件。热重载立即生效。
+    /// </summary>
+    public long VoiceRecordWarnTotalBytes { get; set; } = 2147483648L;
 
     // ================== 语音 zip WebDAV 自动上传（v2.6.0 PEAK，默认关闭；仅 https://） ==================
 

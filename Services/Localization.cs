@@ -313,6 +313,7 @@ public static class Localization
     public const string CodeTooManyRequests = "too_many_requests";
     public const string CodeOperationFailed = "operation_failed";
     public const string CodeAuthLocked = "auth_locked";
+    public const string CodeIpBanned = "ip_banned";
     public const string CodeTokenNotConfigured = "token_not_configured";
     public const string CodeDangerZoneDisabled = "danger_zone_disabled";
     public const string CodeDangerZoneTlsRequired = "danger_zone_tls_required";
@@ -365,6 +366,7 @@ public static class Localization
     {
         string m = ResolveChineseMessage(message ?? "");
 
+        if (Contains(m, "已被封禁", "has been banned", "ip_banned")) return CodeIpBanned;
         if (Contains(m, "锁定", "locked")) return CodeAuthLocked;
         if (Contains(m, "超时", "timed out", "timeout")) return CodeTimeout;
         if (Contains(m, "符号链接", "symbolic link", "junction")) return CodeSymlinkForbidden;
@@ -507,4 +509,8 @@ public static class Localization
 
     public static string Forbidden => T("API Key 有效但未授权该端点",
         "API key is valid but not authorized for this endpoint");
+
+    public static string IpBanned => T(
+        "该来源 IP 因多次鉴权失败已被封禁，请联系服主在本地控制台解封",
+        "This IP address has been banned due to repeated authentication failures; ask the server owner to unban it from the local console");
 }

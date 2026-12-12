@@ -44,6 +44,7 @@
     <Compile Include="..\..\Services\FactoryResetPlan.cs" Link="FactoryResetPlan.cs" />
     <Compile Include="..\..\Services\LogUsagePolicy.cs" Link="LogUsagePolicy.cs" />
     <Compile Include="..\..\Voice\RecordingFiles.cs" Link="RecordingFiles.cs" />
+    <Compile Include="..\..\Voice\RecordingUsagePolicy.cs" Link="RecordingUsagePolicy.cs" />
     <Compile Include="..\..\Voice\SpeakerTimelineBuilder.cs" Link="SpeakerTimelineBuilder.cs" />
     <Compile Include="..\..\Voice\RecordingMixer.cs" Link="RecordingMixer.cs" />
     <Compile Include="..\..\Voice\RecordingCatalog.cs" Link="RecordingCatalog.cs" />

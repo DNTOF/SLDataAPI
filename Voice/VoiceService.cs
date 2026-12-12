@@ -709,6 +709,18 @@ public static class VoiceService
             string method = parts[0];
             string path = parts[1];
 
+            string clientIp = "";
+            try { clientIp = ((IPEndPoint)_socket.RemoteEndPoint).Address.ToString(); } catch { /* 忽略 */ }
+
+            if (IpBanService.IsBanned(clientIp))
+            {
+                string displayIp = IpBanPolicy.TryNormalizeIp(clientIp, out string normIp) ? normIp : clientIp;
+                LogNoiseService.Warn(displayIp, "ip_banned", $"已拦截被封禁 IP 的语音请求: {displayIp}");
+                SendHttp("403 Forbidden", "application/json", VoiceErrorJson(Localization.IpBanned, Localization.CodeIpBanned));
+                _state = -1;
+                return;
+            }
+
             // tls_mode: required：明文语音连接（WS 升级与 /status）一律 426（data.code = tls_required）
             if (TlsPolicy.IsPlaintextRejected(_tlsMode, IsTls))
             {
@@ -719,8 +731,6 @@ public static class VoiceService
 
             // v2.6.0 推出，代号 PEAK：语音口 API Key（Authorization: Bearer / X-SLDataAPI-Key）；不再接受 X-Control-Token / ?key=
             string? key = ApiKeyService.ExtractKeyFromRawHeader(header);
-            string clientIp = "";
-            try { clientIp = ((IPEndPoint)_socket.RemoteEndPoint).Address.ToString(); } catch { /* 忽略 */ }
 
             if (!ApiKeyService.TryAuthenticate(clientIp, key, out var principal, out string authErr, out string authCode) || principal == null)
             {

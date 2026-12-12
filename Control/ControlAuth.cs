@@ -5,6 +5,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using SLDataAPI.Services;
 
@@ -309,4 +311,56 @@ public static class ControlAuth
     /// <summary>鉴权成功后清除控制面失败计数。</summary>
     public static void ResetControlFailures(string ip) =>
         ResetFailures(ip ?? "unknown", ControlFailures);
+
+    /// <summary>清除指定 IP（含 IPv4 映射 IPv6 变体）在数据口与控制面的全部失败计数与临时锁定状态（供控制台解封使用）。</summary>
+    public static void ClearAllFailuresForIp(string? ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip))
+            return;
+
+        string trimmed = ip!.Trim();
+        ReadFailures.TryRemove(trimmed, out _);
+        ControlFailures.TryRemove(trimmed, out _);
+
+        string candidate = trimmed;
+        if (candidate.StartsWith("[", StringComparison.Ordinal))
+        {
+            int close = candidate.IndexOf(']');
+            if (close > 1)
+                candidate = candidate.Substring(1, close - 1).Trim();
+        }
+        int pct = candidate.IndexOf('%');
+        if (pct >= 0)
+            candidate = candidate.Substring(0, pct).Trim();
+
+        if (!IPAddress.TryParse(candidate, out IPAddress? addr))
+            return;
+
+        string rawParsed = addr.ToString();
+        ReadFailures.TryRemove(rawParsed, out _);
+        ControlFailures.TryRemove(rawParsed, out _);
+
+        if (addr.IsIPv4MappedToIPv6)
+        {
+            string v4 = addr.MapToIPv4().ToString();
+            ReadFailures.TryRemove(v4, out _);
+            ControlFailures.TryRemove(v4, out _);
+        }
+        else if (addr.AddressFamily == AddressFamily.InterNetwork)
+        {
+            string mapped = "::ffff:" + rawParsed;
+            ReadFailures.TryRemove(mapped, out _);
+            ControlFailures.TryRemove(mapped, out _);
+            string mappedLower = addr.MapToIPv6().ToString();
+            ReadFailures.TryRemove(mappedLower, out _);
+            ControlFailures.TryRemove(mappedLower, out _);
+        }
+    }
+
+    /// <summary>清空数据口与控制面的全部失败计数与临时锁定状态。</summary>
+    public static void ClearAllFailures()
+    {
+        ReadFailures.Clear();
+        ControlFailures.Clear();
+    }
 }

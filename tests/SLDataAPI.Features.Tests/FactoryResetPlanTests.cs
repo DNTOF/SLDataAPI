@@ -38,6 +38,8 @@ public class FactoryResetPlanTests : IDisposable
         // 待清理文件
         string configYml = Path.Combine(cfgDir, "config.yml");
         string apikeyCfg = Path.Combine(cfgDir, "apikey.config");
+        string ipBansJson = Path.Combine(cfgDir, "ip-bans.json");
+        string ipBansTmp = Path.Combine(cfgDir, "ip-bans.json.tmp");
         string tlsPfx = Path.Combine(cfgDir, "sld_tls.pfx");
         string tlsPwd = Path.Combine(cfgDir, "sld_tls.pwd");
         string reportsJson = Path.Combine(cfgDir, "reports.json");
@@ -56,7 +58,7 @@ public class FactoryResetPlanTests : IDisposable
 
         foreach (string f in new[]
         {
-            configYml, apikeyCfg, tlsPfx, tlsPwd, reportsJson, updateState, onceFile, cacheFile, dataState,
+            configYml, apikeyCfg, ipBansJson, ipBansTmp, tlsPfx, tlsPwd, reportsJson, updateState, onceFile, cacheFile, dataState,
             controlAudit, defaultTermAudit, customTermAudit, defaultDangerAudit, rotatedDangerAudit, customDangerAudit
         })
             File.WriteAllText(f, "content-" + Path.GetFileName(f));
@@ -69,6 +71,8 @@ public class FactoryResetPlanTests : IDisposable
         // 校验规划结果
         Assert.Contains(Path.GetFullPath(configYml), plan.DeleteFiles);
         Assert.Contains(Path.GetFullPath(apikeyCfg), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(ipBansJson), plan.DeleteFiles);
+        Assert.Contains(Path.GetFullPath(ipBansTmp), plan.DeleteFiles);
         Assert.Contains(Path.GetFullPath(tlsPfx), plan.DeleteFiles);
         Assert.Contains(Path.GetFullPath(tlsPwd), plan.DeleteFiles);
         Assert.Contains(Path.GetFullPath(reportsJson), plan.DeleteFiles);
@@ -77,6 +81,7 @@ public class FactoryResetPlanTests : IDisposable
         Assert.Contains(Path.GetFullPath(cacheFile), plan.DeleteFiles);
         Assert.Contains(Path.GetFullPath(dataState), plan.DeleteFiles);
 
+        Assert.DoesNotContain(Path.GetFullPath(ipBansJson), plan.KeepFiles);
         Assert.DoesNotContain(Path.GetFullPath(controlAudit), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(defaultTermAudit), plan.DeleteFiles);
         Assert.DoesNotContain(Path.GetFullPath(customTermAudit), plan.DeleteFiles);
@@ -94,11 +99,13 @@ public class FactoryResetPlanTests : IDisposable
         // 执行清理
         Assert.True(FactoryResetPlan.ExecutePlan(plan, out var deleted, out var failed));
         Assert.Empty(failed);
-        Assert.Equal(9, deleted.Count);
+        Assert.Equal(11, deleted.Count);
 
-        // 所有配置与状态已清空
+        // 所有配置与状态已清空（含 ip-bans.json）
         Assert.False(File.Exists(configYml));
         Assert.False(File.Exists(apikeyCfg));
+        Assert.False(File.Exists(ipBansJson));
+        Assert.False(File.Exists(ipBansTmp));
         Assert.False(File.Exists(tlsPfx));
         Assert.False(File.Exists(tlsPwd));
         Assert.False(File.Exists(reportsJson));
@@ -130,6 +137,8 @@ public class FactoryResetPlanTests : IDisposable
     [InlineData("danger-audit-2026.jsonl", true)]
     [InlineData("config.yml", false)]
     [InlineData("apikey.config", false)]
+    [InlineData("ip-bans.json", false)]
+    [InlineData("ip-bans.json.tmp", false)]
     [InlineData("danger-upload-index.json", false)]
     public void IsKnownAuditFileName_RecognizesDangerAuditPatterns(string fileName, bool expected)
     {
@@ -162,53 +171,159 @@ public class FactoryResetPlanTests : IDisposable
     }
 
     [Fact]
-    public void ConfirmationGate_RejectsMissingWrongKeywordWrongCodeExpiredAndReplay()
+    public void ConfirmationGate_ShortFlow_Validates4DigitCode_InvalidatesOnWrongCode_ExpiresAndBlocksReplay()
     {
         DateTime clock = new DateTime(2026, 12, 5, 10, 0, 0, DateTimeKind.Utc);
+        int seq = 0;
+        string[] codes = { "4821", "7390", "5104" };
         var gate = new FactoryResetConfirmationGate(
             utcNow: () => clock,
-            codeGenerator: () => "AB34CD");
+            codeGenerator: () => codes[seq++ % codes.Length]);
 
         // 未签发前拒绝
-        Assert.False(gate.TryConsume("AB34CD", "ERASE", out string c0, out _));
+        Assert.False(gate.TryConsume("4821", out string c0, out _));
         Assert.Equal("factory_reset_not_pending", c0);
 
-        // 签发 6 位确认码，有效期 120s
-        var ch = gate.IssueChallenge();
-        Assert.Equal("AB34CD", ch.Code);
-        Assert.Equal(6, ch.Code.Length);
-        Assert.Equal(clock.AddSeconds(120), ch.ExpiresUtc);
+        // 签发 4 位数字确认码，有效期 120s
+        var ch1 = gate.IssueChallenge();
+        Assert.Equal("4821", ch1.Code);
+        Assert.Equal(4, ch1.Code.Length);
+        Assert.Equal(clock.AddSeconds(120), ch1.ExpiresUtc);
+        Assert.True(gate.HasPending);
 
-        // 关键字大小写不对 -> 拒绝
-        Assert.False(gate.TryConsume("AB34CD", "erase", out string c1, out _));
-        Assert.Equal("factory_reset_invalid_confirm", c1);
+        // 确认码错误 -> 拒绝并立即作废（须重新生成，防止 4 位码暴力猜测）
+        Assert.False(gate.TryConsume("9999", out string cWrong, out _));
+        Assert.Equal("factory_reset_invalid_code", cWrong);
+        Assert.False(gate.HasPending);
+        Assert.False(gate.TryConsume("4821", out string cAfterWrong, out _));
+        Assert.Equal("factory_reset_not_pending", cAfterWrong);
 
-        // 确认码错误 -> 拒绝
-        Assert.False(gate.TryConsume("ZZZZZZ", "ERASE", out string c2, out _));
-        Assert.Equal("factory_reset_invalid_code", c2);
-
-        // 恰好 120 秒仍有效并成功消费一次
+        // 重新签发新码，恰好 120 秒时仍有效并成功消费（简短流程无需 confirm / ERASE）
+        var ch2 = gate.IssueChallenge();
+        Assert.Equal("7390", ch2.Code);
         clock = clock.AddSeconds(120);
-        Assert.True(gate.TryConsume("AB34CD", "ERASE", out string cOk, out string errOk), errOk);
+        Assert.True(gate.TryConsume("7390", out string cOk, out string errOk), errOk);
         Assert.Empty(cOk);
 
         // 一次性：同一确认码禁止重放
-        Assert.False(gate.TryConsume("AB34CD", "ERASE", out string cReplay, out _));
+        Assert.False(gate.TryConsume("7390", out string cReplay, out _));
         Assert.Equal("factory_reset_not_pending", cReplay);
 
-        // 重新签发并超过 120 秒 -> 过期拒绝
-        gate.IssueChallenge();
+        // 超过 120 秒 -> 过期拒绝
+        var ch3 = gate.IssueChallenge();
+        Assert.Equal("5104", ch3.Code);
         clock = clock.AddSeconds(121);
-        Assert.False(gate.TryConsume("AB34CD", "ERASE", out string cExp, out _));
+        Assert.False(gate.TryConsume("5104", out string cExp, out _));
         Assert.Equal("factory_reset_expired", cExp);
     }
 
     [Fact]
-    public void GeneratedConfirmationCode_IsSixRandomAlphanumericChars()
+    public void ConfirmationGate_LegacyConfirmEraseForm_RemainsBackwardCompatible()
     {
-        string code = FactoryResetPlan.GenerateCode();
-        Assert.Equal(6, code.Length);
-        Assert.All(code, ch => Assert.True(char.IsLetterOrDigit(ch)));
+        DateTime clock = new DateTime(2026, 12, 5, 11, 0, 0, DateTimeKind.Utc);
+        var gate = new FactoryResetConfirmationGate(
+            utcNow: () => clock,
+            codeGenerator: () => "6248");
+
+        var ch = gate.IssueChallenge();
+        Assert.Equal("6248", ch.Code);
+
+        // 关键字大小写不对 -> 拒绝
+        Assert.False(gate.TryConsume("6248", "erase", out string cBadKw, out _));
+        Assert.Equal("factory_reset_invalid_confirm", cBadKw);
+
+        // 旧版 confirm <code> ERASE 正常消费
+        Assert.True(gate.TryConsume("6248", "ERASE", out string cOk, out string errOk), errOk);
+        Assert.Empty(cOk);
+
+        // 重放拒绝
+        Assert.False(gate.TryConsume("6248", "ERASE", out string cReplay, out _));
+        Assert.Equal("factory_reset_not_pending", cReplay);
+    }
+
+    [Fact]
+    public void ParseCommandArgs_SupportsShortResetAndLegacyConfirmEraseForms()
+    {
+        // sldataapi reset / sldataapi factory-reset -> Begin
+        var begin = FactoryResetPlan.ParseCommandArgs(Array.Empty<string>());
+        Assert.Equal(FactoryResetCommandAction.Begin, begin.Action);
+
+        // sldataapi reset 4821 / sldataapi factory-reset 4821 -> ConfirmShort
+        var shortConfirm = FactoryResetPlan.ParseCommandArgs(new[] { "4821" });
+        Assert.Equal(FactoryResetCommandAction.ConfirmShort, shortConfirm.Action);
+        Assert.Equal("4821", shortConfirm.Code);
+
+        // sldataapi factory-reset confirm 4821 ERASE / sldataapi reset confirm 4821 ERASE -> ConfirmLegacy
+        var legacyConfirm = FactoryResetPlan.ParseCommandArgs(new[] { "confirm", "4821", "ERASE" });
+        Assert.Equal(FactoryResetCommandAction.ConfirmLegacy, legacyConfirm.Action);
+        Assert.Equal("4821", legacyConfirm.Code);
+        Assert.Equal("ERASE", legacyConfirm.Keyword);
+
+        // 残缺或多余参数 -> UsageError
+        Assert.Equal(FactoryResetCommandAction.UsageError, FactoryResetPlan.ParseCommandArgs(new[] { "confirm" }).Action);
+        Assert.Equal(FactoryResetCommandAction.UsageError, FactoryResetPlan.ParseCommandArgs(new[] { "confirm", "4821" }).Action);
+        Assert.Equal(FactoryResetCommandAction.UsageError, FactoryResetPlan.ParseCommandArgs(new[] { "4821", "extra" }).Action);
+    }
+
+    [Fact]
+    public void GeneratedConfirmationCode_IsFourRandomNumericDigits()
+    {
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < 64; i++)
+        {
+            string code = FactoryResetPlan.GenerateCode();
+            Assert.Equal(4, code.Length);
+            Assert.All(code, ch => Assert.True(ch >= '0' && ch <= '9'));
+            int numeric = int.Parse(code);
+            Assert.InRange(numeric, 1000, 9999);
+            seen.Add(code);
+        }
+        Assert.True(seen.Count > 10, "随机 4 位数字确认码应具有明显随机分布");
+    }
+
+    [Fact]
+    public void ScanAndExecute_ExtraDeleteFiles_DeletesIpBansJson_PreservesAuditsRecordingsReplaysAndPlugins()
+    {
+        string cfgDir = Path.Combine(_tempRoot, "cfg_extra");
+        string altDir = Path.Combine(_tempRoot, "alt_bans");
+        string voiceDir = Path.Combine(_tempRoot, "SLDataAPI", "VoiceRecords");
+        string replayDir = Path.Combine(_tempRoot, "SLDataAPI", "Replays");
+        string pluginsDir = Path.Combine(_tempRoot, "LabAPI", "plugins", "7777");
+        Directory.CreateDirectory(cfgDir);
+        Directory.CreateDirectory(altDir);
+        Directory.CreateDirectory(voiceDir);
+        Directory.CreateDirectory(replayDir);
+        Directory.CreateDirectory(pluginsDir);
+
+        string ipBans = Path.Combine(altDir, "ip-bans.json");
+        string controlAudit = Path.Combine(cfgDir, "control_log.json");
+        string termAudit = Path.Combine(cfgDir, "terminal-audit.log");
+        string dangerAudit = Path.Combine(cfgDir, "danger-audit.log");
+        string voiceZip = Path.Combine(voiceDir, "voice_round_1_20261212_100000.zip");
+        string replayZip = Path.Combine(replayDir, "replay_round_1_20261212_100000.sldreplay.zip");
+        string pluginDll = Path.Combine(pluginsDir, "SomePlugin.dll");
+
+        foreach (string f in new[] { ipBans, controlAudit, termAudit, dangerAudit, voiceZip, replayZip, pluginDll })
+            File.WriteAllText(f, "test");
+
+        var plan = FactoryResetPlan.ScanDirectories(
+            directories: new[] { cfgDir },
+            protectedAuditPaths: new[] { controlAudit, termAudit, dangerAudit },
+            protectedUserDataDirectories: new[] { voiceDir, replayDir },
+            extraDeleteFiles: new[] { ipBans });
+
+        Assert.Contains(Path.GetFullPath(ipBans), plan.DeleteFiles);
+        Assert.DoesNotContain(Path.GetFullPath(ipBans), plan.KeepFiles);
+        Assert.True(FactoryResetPlan.ExecutePlan(plan, out _, out var failed));
+        Assert.Empty(failed);
+
+        Assert.False(File.Exists(ipBans));
+        Assert.True(File.Exists(controlAudit));
+        Assert.True(File.Exists(termAudit));
+        Assert.True(File.Exists(dangerAudit));
+        Assert.True(File.Exists(voiceZip));
+        Assert.True(File.Exists(replayZip));
+        Assert.True(File.Exists(pluginDll));
     }
 
     [Fact]

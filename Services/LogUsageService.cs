@@ -202,7 +202,7 @@ public static class LogUsageService
             sldataDirs,
             excludeAudit,
             filePath => string.Equals(Path.GetExtension(filePath), ".log", StringComparison.OrdinalIgnoreCase) &&
-                        !AuditFileGuard.IsProtected(filePath));
+                        !FactoryResetPlan.IsKnownAuditFileName(Path.GetFileName(filePath)));
 
         // server 日志：复用 ServerLogService 的目录清单（.log / .txt），排除全部受保护审计文件
         var serverDirs = ServerLogService.GetLogDirectories();

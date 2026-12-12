@@ -93,10 +93,204 @@ public class Sl15CompatRecoveryTests
         Assert.True(Sl15CompatRecovery.IsVersion15String("15.0.0"));
         Assert.True(Sl15CompatRecovery.IsVersion15String("15.0.0-beta.1"));
         Assert.True(Sl15CompatRecovery.IsVersion15String("v15.1.0"));
+        Assert.True(Sl15CompatRecovery.IsVersion15String("15"));
+        Assert.True(Sl15CompatRecovery.IsVersion15String("15-beta.1"));
+        Assert.False(Sl15CompatRecovery.IsVersion15String("150.0.0"));
         Assert.False(Sl15CompatRecovery.IsVersion15String("14.2.9"));
         Assert.False(Sl15CompatRecovery.IsVersion15String("14.15.0"));
         Assert.False(Sl15CompatRecovery.IsVersion15String(""));
         Assert.False(Sl15CompatRecovery.IsVersion15String(null));
+    }
+
+    [Fact]
+    public void EvaluateIsIncompatible15Runtime_InjectedAssemblyNamesAndVersioning()
+    {
+        // 1) Northwood.SCPSL / DigitalDust 直接命中（忽略大小写），不调用反射回调
+        int versioningReadCount = 0;
+        Assert.True(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "mscorlib", "northwood.scpsl", "Northwood.Versioning" },
+            readVersioningVersion: () => { versioningReadCount++; return "14.2.9"; }));
+        Assert.Equal(0, versioningReadCount);
+
+        Assert.True(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "LabApi", "DIGITALDUST" },
+            readVersioningVersion: () => { versioningReadCount++; return null; }));
+        Assert.Equal(0, versioningReadCount);
+
+        // 2) 仅 Northwood.Versioning 存在时，按反射读取的游戏版本是否以 15 开头判定
+        Assert.True(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "mscorlib", "Northwood.Versioning" },
+            readVersioningVersion: () => { versioningReadCount++; return "15.0.0-beta.2"; }));
+        Assert.Equal(1, versioningReadCount);
+
+        Assert.False(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "mscorlib", "northwood.versioning" },
+            readVersioningVersion: () => "14.2.9"));
+
+        Assert.False(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "mscorlib", "Northwood.Versioning" },
+            readVersioningVersion: () => throw new InvalidOperationException("reflection unavailable")));
+
+        // 3) 14.2.x 程序集列表：返回 false 且不触发 versioning 回调
+        int called14 = 0;
+        Assert.False(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "mscorlib", "Assembly-CSharp", "Assembly-CSharp-firstpass", "LabApi", "Mirror" },
+            readVersioningVersion: () => { called14++; return "15.0.0"; }));
+        Assert.Equal(0, called14);
+
+        // 4) 空列表 / 兜底版本读取
+        Assert.False(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(null));
+        Assert.True(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "mscorlib" },
+            readFallbackVersion: () => "15.0.0"));
+        Assert.False(Sl15CompatRecovery.EvaluateIsIncompatible15Runtime(
+            new[] { "mscorlib" },
+            readFallbackVersion: () => throw new Exception("ignore")));
+
+        // 5) 当前测试进程非 15.0 运行时：带缓存探测稳定返回 false 且绝不抛异常
+        Assert.False(Sl15CompatRecovery.IsIncompatible15Runtime());
+        Assert.False(Sl15CompatRecovery.IsIncompatible15Runtime());
+        Assert.False(Sl15CompatRecovery.Is15Runtime());
+    }
+
+    [Fact]
+    public async Task CtorDecisionHelper_NoOpOn14_AndSingleFlightWithWarnOn15()
+    {
+        // 1) 14.2.x：完全无操作（不改标志、不打日志、不触发回调）
+        int flag14 = 0;
+        var logs14 = new List<string>();
+        int starts14 = 0;
+        Assert.False(Sl15CompatRecovery.TryRunCtorCompatDecision(
+            isIncompatible15Runtime: false,
+            ref flag14,
+            new Version(2, 6, 4),
+            logs14.Add,
+            () => starts14++));
+        Assert.Equal(0, flag14);
+        Assert.Empty(logs14);
+        Assert.Equal(0, starts14);
+
+        // 2) 15.0：首次命中先输出 [SLDataAPI] 告警再启动后台；二次调用（如 LoadConfigs 兜底）静默跳过
+        int flag15 = 0;
+        var events = new List<string>();
+        var warns = new List<string>();
+        bool first = Sl15CompatRecovery.TryRunCtorCompatDecision(
+            isIncompatible15Runtime: true,
+            ref flag15,
+            new Version(2, 6, 4),
+            msg => { warns.Add(msg); events.Add("warn"); },
+            () => events.Add("start"));
+        bool second = Sl15CompatRecovery.TryRunCtorCompatDecision(
+            isIncompatible15Runtime: true,
+            ref flag15,
+            new Version(2, 6, 4),
+            msg => { warns.Add(msg); events.Add("warn"); },
+            () => events.Add("start"));
+
+        Assert.True(first);
+        Assert.False(second);
+        Assert.Equal(1, flag15);
+        Assert.Equal(new[] { "warn", "start" }, events);
+        Assert.Single(warns);
+        Assert.StartsWith("[SLDataAPI]", warns[0]);
+        Assert.Contains("15.0", warns[0]);
+        Assert.Contains("GitHub", warns[0]);
+
+        // 3) 多线程并发竞争（模拟 ctor / LoadConfigs / Enable 竞态）：严格单次触发
+        int concurrentFlag = 0;
+        int concurrentStarts = 0;
+        int concurrentLogs = 0;
+        var tasks = Enumerable.Range(0, 16)
+            .Select(_ => Task.Run(() => Sl15CompatRecovery.TryRunCtorCompatDecision(
+                isIncompatible15Runtime: true,
+                ref concurrentFlag,
+                new Version(2, 6, 4),
+                _ => Interlocked.Increment(ref concurrentLogs),
+                () => Interlocked.Increment(ref concurrentStarts))))
+            .ToArray();
+        bool[] results = await Task.WhenAll(tasks);
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(1, concurrentLogs);
+        Assert.Equal(1, concurrentStarts);
+
+        // 4) 日志与启动回调抛异常也不得向外传播（构造函数绝不抛出）
+        int errFlag = 0;
+        Assert.True(Sl15CompatRecovery.TryRunCtorCompatDecision(
+            isIncompatible15Runtime: true,
+            ref errFlag,
+            new Version(2, 6, 4),
+            _ => throw new InvalidOperationException("logger not ready"),
+            () => throw new InvalidOperationException("threadpool failure")));
+
+        // 5) 非 15.0 测试环境下调用 TryTriggerEarlyRecovery：近空操作、不调用路径提供者、不输出日志
+        var earlyLogs = new List<string>();
+        int providerCalls = 0;
+        Assert.False(Sl15CompatRecovery.TryTriggerEarlyRecovery(
+            new Version(2, 6, 4),
+            () => { providerCalls++; return "/should/not/be/called"; },
+            earlyLogs.Add,
+            earlyLogs.Add));
+        Assert.Equal(0, providerCalls);
+        Assert.Empty(earlyLogs);
+    }
+
+    [Fact]
+    public void ResolveSelfPath_FallbackOrder_CodeBaseDecoding_AndHostAssemblyGuard()
+    {
+        const string primary = "/plugins/global/SLDataAPI.dll";
+        const string lazy = "/plugins/7777/SLDataAPI.dll";
+        const string location = "/fallback/SLDataAPI.dll";
+        const string codeBaseUri = "file:///opt/my%20server/%E6%8F%92%E4%BB%B6/SLDataAPI.dll";
+        const string codeBaseDecoded = "/opt/my server/插件/SLDataAPI.dll";
+        const string hashCodeBaseUri = "file:///opt/srv#1/SLDataAPI.dll";
+        const string hashCodeBaseDecoded = "/opt/srv#1/SLDataAPI.dll";
+        const string hostLabApiUri = "file:///opt/scpsl/Managed/LabApi.dll";
+        const string hostLabApiDecoded = "/opt/scpsl/Managed/LabApi.dll";
+        const string renamedCodeBaseUri = "file:///opt/plugins/SLDataAPI-264.dll";
+        const string renamedDecoded = "/opt/plugins/SLDataAPI-264.dll";
+
+        // URI 解码（含 %20 空格、UTF-8 中文、# 片段与非法非 file URI）
+        Assert.Equal(codeBaseDecoded, Sl15CompatRecovery.TryDecodeCodeBasePath(codeBaseUri));
+        Assert.Equal(hashCodeBaseDecoded, Sl15CompatRecovery.TryDecodeCodeBasePath(hashCodeBaseUri));
+        Assert.Null(Sl15CompatRecovery.TryDecodeCodeBasePath("https://example.com/SLDataAPI.dll"));
+        Assert.Null(Sl15CompatRecovery.TryDecodeCodeBasePath(""));
+        Assert.Null(Sl15CompatRecovery.TryDecodeCodeBasePath(null));
+
+        // 优先级 1：primaryPath 存在时直接命中
+        var existing = new HashSet<string>(StringComparer.Ordinal)
+        {
+            primary, lazy, location, codeBaseDecoded, hostLabApiDecoded, renamedDecoded
+        };
+        Assert.Equal(primary, Sl15CompatRecovery.ResolveSelfPath(
+            primary, lazy, location, codeBaseUri, existing.Contains, expectedAssemblyName: "SLDataAPI"));
+
+        // 优先级 2：primary 为空（构造时尚未赋值）时使用 lazyProviderPath
+        Assert.Equal(lazy, Sl15CompatRecovery.ResolveSelfPath(
+            null, lazy, location, codeBaseUri, existing.Contains, expectedAssemblyName: "SLDataAPI"));
+
+        // 优先级 3：FilePath 均缺失时回退 Assembly.Location
+        Assert.Equal(location, Sl15CompatRecovery.ResolveSelfPath(
+            "", "", location, codeBaseUri, existing.Contains, expectedAssemblyName: "SLDataAPI"));
+
+        // 优先级 4：字节加载导致 Location 为空时回退 URI 解码后的 CodeBase
+        Assert.Equal(codeBaseDecoded, Sl15CompatRecovery.ResolveSelfPath(
+            null, null, "", codeBaseUri, existing.Contains, expectedAssemblyName: "SLDataAPI"));
+
+        // 安全防线：字节加载时 CodeBase 可能指向调用方 LabApi.dll / mscorlib.dll，必须拒绝覆盖宿主程序集
+        Assert.Null(Sl15CompatRecovery.ResolveSelfPath(
+            null, null, "", hostLabApiUri, existing.Contains,
+            expectedAssemblyName: "SLDataAPI",
+            readAssemblyName: _ => "LabApi"));
+
+        // 磁盘文件名被改名但程序集名仍为 SLDataAPI 时允许回退命中
+        Assert.Equal(renamedDecoded, Sl15CompatRecovery.ResolveSelfPath(
+            null, null, "", renamedCodeBaseUri, existing.Contains,
+            expectedAssemblyName: "SLDataAPI",
+            readAssemblyName: p => p == renamedDecoded ? "SLDataAPI" : "Other"));
+
+        // 全部路径均不存在 -> null
+        Assert.Null(Sl15CompatRecovery.ResolveSelfPath(
+            primary, lazy, location, codeBaseUri, _ => false, expectedAssemblyName: "SLDataAPI"));
     }
 
     [Fact]
@@ -523,6 +717,173 @@ public class Sl15CompatRecoveryTests
 
                 Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
                 Assert.NotEmpty(warns);
+                Assert.All(warns, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.Contains(warns, m => m.Contains("已扫描 0 个发布") && m.Contains("offline"));
+            }
+        }
+        finally
+        {
+            CleanupTempDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task ForceCompatibilityUpdate_NoNewerOrNo15Asset_LogsScanSummaryWithPrefix()
+    {
+        // 1) 15.0 运行时：latest 为同版本 14.x，列表含 3 个非草稿发布与 1 个草稿，均无 SLDataAPI-15.dll
+        string latestJson = MakeRelease("v2.6.4_Profundis", prerelease: false, draft: false,
+            assets: new[] { ("SLDataAPI.dll", "https://example.test/v2.6.4/SLDataAPI.dll") }).ToString();
+        string listJson = new JArray
+        {
+            MakeRelease("v2.7.0-draft", prerelease: true, draft: true,
+                assets: new[] { ("SLDataAPI-15.dll", "https://example.test/draft/SLDataAPI-15.dll") }),
+            MakeRelease("v2.6.4_Profundis", prerelease: false, draft: false,
+                assets: new[] { ("SLDataAPI.dll", "https://example.test/v2.6.4/SLDataAPI.dll") }),
+            MakeRelease("v2.6.4-preview_Profundis", prerelease: true, draft: false,
+                assets: new[] { ("SLDataAPI.dll", "https://example.test/v2.6.4-pre/SLDataAPI.dll") }),
+            MakeRelease("v2.6.3_Saluton", prerelease: false, draft: false,
+                assets: new[] { ("SLDataAPI.dll", "https://example.test/v2.6.3/SLDataAPI.dll") }),
+        }.ToString();
+
+        using (var http = new HttpClient(new StubHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (url == Sl15CompatRecovery.LatestReleaseApiUrl)
+                return JsonResponse(latestJson);
+            if (url == Sl15CompatRecovery.ReleasesListApiUrl)
+                return JsonResponse(listJson);
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        })))
+        {
+            var warns = new List<string>();
+            var infos = new List<string>();
+            var outcome = await Sl15CompatRecovery.RunCompatibilityUpdateForTestAsync(
+                new Version(2, 6, 4), selfPath: null, is15: true, http, logWarn: warns.Add, logInfo: infos.Add);
+
+            Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
+            Assert.Single(warns);
+            Assert.StartsWith("[SLDataAPI]", warns[0]);
+            Assert.Contains("GitHub 上暂无 15.0 兼容构建", warns[0]);
+            Assert.Contains("没有比当前版本（v2.6.4）更新的发布", warns[0]);
+            Assert.Contains("已扫描 3 个发布", warns[0]);
+            Assert.Contains("最新标签：v2.6.4_Profundis", warns[0]);
+        }
+
+        // 2) 仅预发布仓库（/releases/latest 返回 404，/releases?per_page=10 返回 2 个预发布，无 15.0 资产）
+        string preOnlyList = new JArray
+        {
+            MakeRelease("v2.6.4-preview_Profundis", prerelease: true, draft: false,
+                assets: new[] { ("SLDataAPI.dll", "https://example.test/264-pre/SLDataAPI.dll") }),
+            MakeRelease("v2.6.3-preview", prerelease: true, draft: false,
+                assets: new[] { ("SLDataAPI.dll", "https://example.test/263-pre/SLDataAPI.dll") }),
+        }.ToString();
+
+        using (var http = new HttpClient(new StubHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (url == Sl15CompatRecovery.LatestReleaseApiUrl)
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (url == Sl15CompatRecovery.ReleasesListApiUrl)
+                return JsonResponse(preOnlyList);
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        })))
+        {
+            var warns = new List<string>();
+            var outcome = await Sl15CompatRecovery.RunCompatibilityUpdateForTestAsync(
+                new Version(2, 6, 4), selfPath: null, is15: true, http, logWarn: warns.Add);
+
+            Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
+            Assert.Single(warns);
+            Assert.StartsWith("[SLDataAPI]", warns[0]);
+            Assert.Contains("已扫描 2 个发布", warns[0]);
+            Assert.Contains("最新标签：v2.6.4-preview_Profundis", warns[0]);
+        }
+
+        // 3) 两个端点均返回 HTTP 403（限流）-> 清晰说明扫描 0 个发布及错误原因
+        using (var http = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden))))
+        {
+            var warns = new List<string>();
+            var outcome = await Sl15CompatRecovery.RunCompatibilityUpdateForTestAsync(
+                new Version(2, 6, 4), selfPath: null, is15: true, http, logWarn: warns.Add);
+
+            Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
+            Assert.Single(warns);
+            Assert.StartsWith("[SLDataAPI]", warns[0]);
+            Assert.Contains("已扫描 0 个发布", warns[0]);
+            Assert.Contains("403", warns[0]);
+        }
+    }
+
+    [Fact]
+    public async Task ForceCompatibilityUpdate_LazySelfPathProvider_ResolvesAfterCtorAndLogsFullOutcome()
+    {
+        string dir = CreateTempDir();
+        try
+        {
+            string selfPath = Path.Combine(dir, "SLDataAPI.dll");
+            byte[] payload = Encoding.UTF8.GetBytes("sl15-compat-lazy-path-test-bytes");
+            File.WriteAllBytes(selfPath, payload);
+
+            string latestJson = MakeRelease("v2.7.0", prerelease: false, draft: false,
+                assets: new[] { ("SLDataAPI-15.dll", "https://example.test/v2.7.0/SLDataAPI-15.dll") }).ToString();
+
+            // 1) 构造阶段 FilePath 尚未赋值（selfPath=null），后台延迟轮询第 3 次读到真实路径
+            int calls = 0;
+            using (var http = new HttpClient(new StubHandler(req =>
+            {
+                string url = req.RequestUri!.ToString();
+                if (url == Sl15CompatRecovery.LatestReleaseApiUrl)
+                    return JsonResponse(latestJson);
+                if (url == "https://example.test/v2.7.0/SLDataAPI-15.dll")
+                    return BytesResponse(payload);
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            })))
+            {
+                var warns = new List<string>();
+                var infos = new List<string>();
+                var outcome = await Sl15CompatRecovery.RunCompatibilityUpdateForTestAsync(
+                    new Version(2, 6, 4),
+                    selfPath: null,
+                    is15: true,
+                    http,
+                    logWarn: warns.Add,
+                    logInfo: infos.Add,
+                    selfPathProvider: () => ++calls >= 3 ? selfPath : null,
+                    allowAssemblyFallback: false);
+
+                Assert.Equal(CompatUpdateOutcome.SkippedIdentical, outcome);
+                Assert.True(calls >= 3);
+                Assert.All(infos, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.All(warns, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.Contains(infos, m => m.Contains("已扫描 1 个发布") && m.Contains("v2.7.0") && m.Contains("SLDataAPI-15.dll"));
+                Assert.Contains(infos, m => m.Contains("下载完成") && m.Contains("SHA-256"));
+                Assert.Contains(warns, m => m.Contains("SHA-256") && m.Contains("跳过"));
+            }
+
+            // 2) 发现兼容发布但所有路径来源均不可用 -> 输出清晰告警并返回 Failed
+            using (var http = new HttpClient(new StubHandler(req =>
+            {
+                if (req.RequestUri!.ToString() == Sl15CompatRecovery.LatestReleaseApiUrl)
+                    return JsonResponse(latestJson);
+                return BytesResponse(payload);
+            })))
+            {
+                var warns = new List<string>();
+                var infos = new List<string>();
+                var outcome = await Sl15CompatRecovery.RunCompatibilityUpdateForTestAsync(
+                    new Version(2, 6, 4),
+                    selfPath: null,
+                    is15: true,
+                    http,
+                    logWarn: warns.Add,
+                    logInfo: infos.Add,
+                    selfPathProvider: null,
+                    allowAssemblyFallback: false);
+
+                Assert.Equal(CompatUpdateOutcome.Failed, outcome);
+                Assert.All(infos, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.All(warns, m => Assert.StartsWith("[SLDataAPI]", m));
+                Assert.Contains(warns, m => m.Contains("找不到自身 DLL 路径") && m.Contains("v2.7.0"));
             }
         }
         finally

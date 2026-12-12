@@ -13,7 +13,7 @@ namespace SLDataAPI;
 public static class Log
 {
     public static void Debug(string message) =>
-        Logger.Debug(message, Plugin.Instance?.Config.Debug ?? false);
+        Logger.Debug(message, Plugin.Instance?.Config?.Debug ?? false);
 
     public static void Info(string message) => Logger.Info(message);
 

@@ -11,3 +11,7 @@ key.snk
 .DS_Store
 
 release_assets/
+
+# Python 字节码缓存（CI 范围判定脚本自测产生）
+__pycache__/
+*.pyc

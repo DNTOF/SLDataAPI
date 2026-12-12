@@ -1,4 +1,7 @@
 # 运行独立逻辑测试，并在推送版本 tag 时核对预发布/正式标记。
+# detect 作业用原生 git diff 判定本次要跑的测试套件（只改文档则跳过单元测试，只改某个模块则只跑对应套件），
+# ci-gate 作业汇总所有结果：任一作业失败或被取消即失败，按文档过滤有意跳过的测试视为通过。
+# 分支保护的必需检查请只勾选“CI 汇总门禁”。
 # 不构建或发布 SLDataAPI.dll。
 # 不下载游戏程序集、LabAPI、Unity，不使用签名密钥或真实 token。
 # 本仓库的 Actions 策略只允许 DNTOF 拥有的 action，因此这里不用 actions/*。
@@ -23,14 +26,83 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
 
 jobs:
+  detect:
+    name: 判定测试范围
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      suites: ${{ steps.scope.outputs.suites }}
+      run_tests: ${{ steps.scope.outputs.run_tests }}
+      reason: ${{ steps.scope.outputs.reason }}
+    steps:
+      - name: 检出源码与比较基线
+        id: checkout
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          base=""
+          head=""
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git fetch --no-tags --depth 2 origin "refs/pull/${PR_NUMBER}/merge"; then
+              git checkout -q --detach FETCH_HEAD
+              # 合并提交的第一父提交是目标分支，二者之差正好是本 PR 的改动
+              base="$(git rev-parse HEAD^1)"
+              head="$(git rev-parse HEAD)"
+            else
+              echo "PR merge 引用不可用，改用 base/head 两点比较"
+              git fetch --no-tags --depth 1 origin "${PR_HEAD_SHA}"
+              git checkout -q --detach FETCH_HEAD
+              head="${PR_HEAD_SHA}"
+              if git fetch --no-tags --depth 1 origin "${PR_BASE_SHA}"; then base="${PR_BASE_SHA}"; fi
+            fi
+          else
+            git fetch --no-tags --depth 1 origin "${SHA}"
+            git checkout -q --detach FETCH_HEAD
+            head="${SHA}"
+            if [ "${EVENT_NAME}" = "push" ] && [ -n "${PUSH_BEFORE}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+              # 强推后旧提交可能已不可达：拿不到就留空，由脚本按“无基线”跑全部套件
+              if git fetch --no-tags --depth 1 origin "${PUSH_BEFORE}"; then base="${PUSH_BEFORE}"; else echo "基线 ${PUSH_BEFORE} 不可达"; fi
+            fi
+          fi
+          echo "base=${base}" >> "${GITHUB_OUTPUT}"
+          echo "head=${head}" >> "${GITHUB_OUTPUT}"
+
+      - name: 自测范围判定脚本
+        run: |
+          set -euo pipefail
+          git config --global user.email "ci@users.noreply.github.com"
+          git config --global user.name "ci"
+          python3 -m unittest discover -s tests/ci -v
+
+      - name: 计算本次测试范围
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE: ${{ steps.checkout.outputs.base }}
+          HEAD: ${{ steps.checkout.outputs.head }}
+        run: python3 .github/scripts/ci_detect_suites.py --event "${EVENT_NAME}" --ref "${REF}" --base "${BASE}" --head "${HEAD}"
+
   test:
     name: ${{ matrix.suite }}
+    needs: detect
+    if: ${{ needs.detect.outputs.run_tests == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        suite: [Auth, Features, Update, WebDav]
+        suite: ${{ fromJSON(needs.detect.outputs.suites) }}
     steps:
       - name: 检出源码
         env:
@@ -271,3 +343,35 @@ jobs:
               Path(summary).write_text("### 版本与文档\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
           print("\n".join(lines))
           PY
+
+  ci-gate:
+    name: CI 汇总门禁
+    needs: [detect, test, metadata]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 汇总各作业结果
+        env:
+          DETECT_RESULT: ${{ needs.detect.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          METADATA_RESULT: ${{ needs.metadata.result }}
+          RUN_TESTS: ${{ needs.detect.outputs.run_tests }}
+          REASON: ${{ needs.detect.outputs.reason }}
+        run: |
+          set -euo pipefail
+          echo "detect=${DETECT_RESULT} test=${TEST_RESULT} metadata=${METADATA_RESULT} run_tests=${RUN_TESTS}"
+          echo "范围: ${REASON}"
+          fail=0
+          if [ "${DETECT_RESULT}" != "success" ]; then echo "::error::判定测试范围作业结果为 ${DETECT_RESULT}"; fail=1; fi
+          if [ "${METADATA_RESULT}" != "success" ]; then echo "::error::版本与文档作业结果为 ${METADATA_RESULT}"; fail=1; fi
+          if [ "${RUN_TESTS}" = "true" ]; then
+            if [ "${TEST_RESULT}" != "success" ]; then echo "::error::单元测试结果为 ${TEST_RESULT}"; fail=1; fi
+          elif [ "${DETECT_RESULT}" = "success" ]; then
+            if [ "${TEST_RESULT}" != "skipped" ] && [ "${TEST_RESULT}" != "success" ]; then
+              echo "::error::单元测试本应按范围跳过，实际结果为 ${TEST_RESULT}"; fail=1
+            else
+              echo "按范围判定跳过单元测试（${REASON}）"
+            fi
+          fi
+          exit "${fail}"

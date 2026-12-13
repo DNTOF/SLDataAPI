@@ -2729,6 +2729,41 @@ public static partial class ControlController
                 return (400, Json(false, Localization.T("无效 flicker_seconds", "Invalid flicker_seconds"),
                     new { code = "invalid_flicker" }, code: "invalid_flicker"));
         }
+#if SCPSL15
+        string? intercomDisplayText = null;
+        float? intercomCooldown = null;
+        if (action == "intercom")
+        {
+            if (req.display_text != null)
+            {
+                if (!ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(req.display_text, out string cleanText))
+                    return (400, Json(false, Localization.F(
+                        "无效 display_text 或超出长度上限（{0} 字符）",
+                        "Invalid display_text or exceeds max length ({0} chars)",
+                        ScpSl15FacilityLogic.MaxIntercomDisplayTextLength),
+                        new { code = "invalid_display_text", max_length = ScpSl15FacilityLogic.MaxIntercomDisplayTextLength },
+                        code: "invalid_display_text"));
+                intercomDisplayText = cleanText;
+            }
+
+            if (req.cooldown_seconds.HasValue)
+            {
+                if (!ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(req.cooldown_seconds, out float cd))
+                    return (400, Json(false, Localization.F(
+                        "无效 cooldown_seconds（需为非负有限秒数，上限 {0}）",
+                        "Invalid cooldown_seconds (must be a non-negative finite number, max {0})",
+                        ScpSl15FacilityLogic.MaxIntercomCooldownSeconds),
+                        code: Localization.CodeInvalidArgument));
+                intercomCooldown = cd;
+            }
+
+            if (intercomDisplayText == null && !req.reset && !intercomCooldown.HasValue)
+                return (400, Json(false, Localization.T(
+                    "action=intercom 至少需要提供 display_text / reset / cooldown_seconds 之一",
+                    "action=intercom requires at least one of display_text / reset / cooldown_seconds"),
+                    code: Localization.CodeInvalidArgument));
+        }
+#endif
 
         var (mapStatus, mapJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -3028,10 +3063,57 @@ public static partial class ControlController
                     }));
                 }
 
+#if SCPSL15
+                case "intercom":
+                {
+                    var icomRoom = LabApi.Features.Wrappers.IntercomRoom.Instance;
+                    if (icomRoom == null || icomRoom.IntercomBase == null)
+                        return (409, Json(false, Localization.T("当前地图未找到广播台房间（IntercomRoom）",
+                            "Intercom room not found on the current map"),
+                            new { code = "intercom_not_found" }, code: "intercom_not_found"));
+
+                    if (intercomDisplayText != null)
+                    {
+                        if (icomRoom.DisplayBase == null)
+                            return (409, Json(false, Localization.T("广播台显示屏（IntercomDisplay）尚未就绪",
+                                "Intercom display is not ready"),
+                                new { code = "intercom_display_unavailable" }, code: "intercom_display_unavailable"));
+                        icomRoom.OverrideDisplayText = intercomDisplayText;
+                    }
+
+                    if (req.reset)
+                    {
+                        icomRoom.State = PlayerRoles.Voice.IntercomState.Ready;
+                        icomRoom.StateCooldown = 0.0;
+                    }
+                    else if (intercomCooldown.HasValue)
+                    {
+                        if (intercomCooldown.Value <= 0f)
+                        {
+                            icomRoom.State = PlayerRoles.Voice.IntercomState.Ready;
+                            icomRoom.StateCooldown = 0.0;
+                        }
+                        else
+                        {
+                            icomRoom.State = PlayerRoles.Voice.IntercomState.Cooldown;
+                            icomRoom.StateCooldown = intercomCooldown.Value;
+                        }
+                    }
+
+                    return (200, Json(true, Localization.T("已更新广播台状态", "Updated intercom state"), ReadIntercomStatus()));
+                }
+#endif
+
                 default:
+#if SCPSL15
+                    return (404, Json(false, Localization.F("未知 action: {0}（支持 doors/elevators/lights/intercom）",
+                        "Unknown action: {0} (supported: doors/elevators/lights/intercom)", req.action),
+                        code: Localization.CodeNotFound));
+#else
                     return (404, Json(false, Localization.F("未知 action: {0}（支持 layout/doors/elevators/lights）",
                         "Unknown action: {0} (supported: layout/doors/elevators/lights)", req.action),
                         code: Localization.CodeNotFound));
+#endif
             }
         }, out var err);
 

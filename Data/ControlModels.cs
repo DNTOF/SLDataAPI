@@ -309,6 +309,15 @@ public class MapControlRequest
     /// <summary>lights 用：覆盖灯光颜色 #RGB / #RRGGBB / #RRGGBBAA；"reset" 清除覆盖色。null = 不改颜色。</summary>
     public string? color { get; set; }
 
+    /// <summary>intercom 用（仅 15.0 构建）：广播台屏幕覆盖文案（上限 512 字符；空串 "" 恢复原生状态显示；null 不修改）。</summary>
+    public string? display_text { get; set; }
+
+    /// <summary>intercom 用（仅 15.0 构建）：true 时立即重置广播台至 Ready 状态并清零冷却。</summary>
+    public bool reset { get; set; }
+
+    /// <summary>intercom 用（仅 15.0 构建）：设置广播台冷却秒数（0..600；0 等效立即 Ready）。</summary>
+    public float? cooldown_seconds { get; set; }
+
     /// <summary>lights 用：闪烁（短暂熄灯）秒数，0.1-300。null = 不闪烁。与 lights_off 同时给出时以 lights_off 为准。</summary>
     public float? flicker_seconds { get; set; }
 }

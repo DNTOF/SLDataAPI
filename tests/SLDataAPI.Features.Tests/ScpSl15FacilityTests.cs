@@ -583,4 +583,36 @@ public sealed class ScpSl15FacilityTests
         Assert.Equal(0, empty.total);
         Assert.Empty(empty.by_type);
     }
+
+    [Fact]
+    public void IntercomControlHelpers_SanitizeDisplayTextAndNormalizeCooldown()
+    {
+        // 空串允许（表示清空屏幕覆盖文案，恢复游戏原生状态显示），null 拒绝
+        Assert.False(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(null, out _));
+        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText("", out string empty));
+        Assert.Equal("", empty);
+
+        // 换行统一与控制字符清洗
+        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText("ALERT\r\nLINE2\0\u0007\tOK", out string clean));
+        Assert.Equal("ALERT\nLINE2\tOK", clean);
+
+        // 长度上限校验（512）
+        string exactMax = new string('Z', ScpSl15FacilityLogic.MaxIntercomDisplayTextLength);
+        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(exactMax, out string ok));
+        Assert.Equal(ScpSl15FacilityLogic.MaxIntercomDisplayTextLength, ok.Length);
+        Assert.False(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(exactMax + "!", out _));
+
+        // 冷却时间校验与钳制
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(null, out _));
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(-0.1f, out _));
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(float.NaN, out _));
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(float.PositiveInfinity, out _));
+
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(0f, out float cd0));
+        Assert.Equal(0f, cd0);
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(45.5f, out float cd45));
+        Assert.Equal(45.5f, cd45);
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(9999f, out float cdMax));
+        Assert.Equal(ScpSl15FacilityLogic.MaxIntercomCooldownSeconds, cdMax);
+    }
 }

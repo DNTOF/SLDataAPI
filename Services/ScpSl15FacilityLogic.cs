@@ -476,6 +476,52 @@ public static class ScpSl15FacilityLogic
         return false;
     }
 
+    public const int MaxIntercomDisplayTextLength = 512;
+    public const float MaxIntercomCooldownSeconds = 600f;
+
+    /// <summary>
+    /// 清洗并校验 15.0 广播台屏幕覆盖文案（<c>IntercomRoom.OverrideDisplayText</c>）：
+    /// 统一换行符、过滤 NUL 与非换行/制表控制字符，允许空串以清除覆盖恢复原生状态文案，上限 512 字符。
+    /// </summary>
+    public static bool TrySanitizeIntercomDisplayText(string? rawText, out string sanitized)
+    {
+        sanitized = "";
+        if (rawText == null)
+            return false;
+
+        string normalized = rawText.Replace("\r\n", "\n").Replace('\r', '\n');
+        var sb = new System.Text.StringBuilder(Math.Min(normalized.Length, MaxIntercomDisplayTextLength));
+        for (int i = 0; i < normalized.Length; i++)
+        {
+            char c = normalized[i];
+            if (c == '\0')
+                continue;
+            if (char.IsControl(c) && c != '\n' && c != '\t')
+                continue;
+            sb.Append(c);
+            if (sb.Length > MaxIntercomDisplayTextLength)
+                return false;
+        }
+
+        sanitized = sb.ToString();
+        return true;
+    }
+
+    /// <summary>校验并钳制 15.0 广播台冷却秒数（非负有限浮点，上限 600 秒；0 表示立即就绪）。</summary>
+    public static bool TryNormalizeIntercomCooldown(float? rawSeconds, out float seconds)
+    {
+        seconds = 0f;
+        if (!rawSeconds.HasValue)
+            return false;
+
+        float v = rawSeconds.Value;
+        if (float.IsNaN(v) || float.IsInfinity(v) || v < 0f)
+            return false;
+
+        seconds = Math.Min(MaxIntercomCooldownSeconds, v);
+        return true;
+    }
+
     /// <summary>判断广播台状态是否处于正在起呼或播报中（仅此时 <c>Intercom._curSpeaker</c> 有效，避免残留上一位发言者）。</summary>
     public static bool IsIntercomSpeakingState(string? state)
     {

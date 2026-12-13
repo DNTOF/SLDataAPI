@@ -294,6 +294,10 @@ public static partial class ControlController
                     locked = Round.IsLocked,
                     lobby_locked = Round.IsLobbyLocked,
                     players = Player.ReadyList.Count(),
+#if SCPSL15
+                    authenticated_players = Player.AuthenticatedList.Count(),
+                    dummies = Player.DummyList.Count(),
+#endif
                     total_deaths = Round.TotalDeaths,
                     killed_by_scps = Round.KilledBySCPs,
                     escaped_class_d = Round.EscapedClassD,

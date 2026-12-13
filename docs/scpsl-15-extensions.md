@@ -91,6 +91,8 @@
 - **`intercom`**：基于 `IntercomRoom` 的只读广播台快照：
   - `{ exists, state, in_use, remaining_time, bypass_mode, override_display_text, speaker }`；
   - `speaker` 仅在 `state` 为 `"Starting"` 或 `"InUse"` 时填充 `{ nickname, userid, player_id }`（不含 IP），其余状态（含冷却/就绪期）恒为 `null`。
+- **`cassie`**：基于 `Announcer.IsSpeaking` 与 `CassieAnnouncementDispatcher` 的播报队列只读快照：
+  - `{ is_speaking, queue_count, current: { content, priority, play_background, glitch_scale } | null, queued: [...] }`（`queued` 预览上限 20 条，`queue_count` 为实际总排队数）。
 - **`facilities_15`**：每回合缓存静态设施 + 实时动态汇总快照：
   - `doors`：`{ total, by_type: { breakable, bulkhead, gate, checkpoint, cargo_elevator, elevator, non_interactable, dummy, other }, named_unmapped_tags: [...] }`；
   - `linked_door_group_count` / `linked_door_groups`（`MultipleDoorController` 联动门组，如车库联动双门）；
@@ -129,7 +131,30 @@
 
 ---
 
-## 4. 语音流与对讲机控制 / Voice Stream & Intercom Control
+## 4. CASSIE 队列、玩家描边与语音控制 / CASSIE Queue, Player Outlines & Voice Control
+
+### 4.1 `POST /control/cassie`（仅 15.0 构建扩展）
+
+在保留既有播报请求完全兼容的前提下，**仅 15.0 构建可用**以下扩展能力：
+
+- **`action`**（可选，省略或 `"send"` 为播报）：
+  - `"clear"`：调用 `Announcer.Clear()` 清空当前与排队播报（无需 `message`）；
+  - `"status"`：返回与 `/control/map/status` 一致的 `cassie` 队列只读快照（不计入写操作审计）。
+- **`isSubtitles: true` 自动字幕修复**：当 `translation` 为空且 `isSubtitles` 为 `true` 时，构造 `CassieTtsPayload(message, autoGenerateSubtitles: true, playBackground)` 启用游戏内置自动字幕；提供 `translation` 时沿用自定义字幕模式。
+- **队列参数**：可选 `priority`（默认 `0`，钳制 `-1000..1000`）与 `glitch_scale`（默认 `1`，钳制 `0..10`）；非有限数值返回 `400 invalid_argument`。
+
+### 4.2 `POST /control/admin/outline`（仅 15.0 构建可用）
+
+归属既有 `/control/admin/` 权限前缀（`admin` 默认可用、`duty` 默认拒绝；`add`/`remove`/`clear` 记入控制审计，`list` 只读；14.x 构建未注册该路径）。基于 LabAPI 1.2 `Player.TryAddOutline` / `TryRemoveOutline` / `RemoveAllOutlines`，仅适用于存活的第一人称角色（`IFpcRole`，否则返回 `409 outline_unsupported_role`）：
+
+| `action` | 必填 / 可选参数 | 说明 / Description |
+|---|---|---|
+| `list` | `target` | 返回该玩家当前激活描边清单 `{ nickname, userid, player_id, count, max: 16, outlines: [{ outline_id, priority, color, thickness, stencil_shrink, see_through_walls, fill }] }`（不含 IP） |
+| `add` | `target`；可选 `color`（默认 `#FFFF00`，支持 `#RGB`/`#RRGGBB`/`#RRGGBBAA`）、`thickness`（`0.1..10.0`，默认 `2.0`）、`stencil_shrink`（`0..1`，默认 `0`）、`priority`（`-100..100`，默认 `0`）、`see_through_walls`、`fill` | 单人上限 `16` 条（超限 `409 outline_limit_reached`）；因游戏底层按 `Priority` 排序去重，同玩家若已存在同优先级描边将返回 `409 outline_priority_conflict`；成功返回服务器分配的 `outline_id` |
+| `remove` | `target`、`outline_id`（非负整数） | 按 ID 移除单条描边；不存在返回 `404 outline_not_found` |
+| `clear` | `target` | 清空目标玩家全部描边 |
+
+### 4.3 语音流与对讲机控制 / Voice Stream & Intercom Control
 
 - **`on_landline`（15.0 运行时可用）**：语音 HTTP `/status` 的 `speakers[*]` 与语音 WebSocket `speaker` 帧均附带 `"on_landline": true|false`（14.x 或不可用时省略）。
 - **广播台有效频道与 SCP-939 拟声（仅 15.0 构建可用）**：

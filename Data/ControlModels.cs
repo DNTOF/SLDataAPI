@@ -410,6 +410,6 @@ public class OutlineRequest
     /// <summary>add 用：是否穿墙可见（默认 false）。</summary>
     public bool see_through_walls { get; set; }
 
-    /// <summary>add 用：是否填充模型内部（默认 false）。</summary>
+    /// <summary>add 用：是否填充角色轮廓内部（默认 false）。</summary>
     public bool fill { get; set; }
 }

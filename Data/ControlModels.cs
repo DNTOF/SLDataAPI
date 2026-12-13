@@ -412,6 +412,21 @@ public class OutlineRequest
 
     /// <summary>add 用：是否填充角色轮廓内部（默认 false）。</summary>
     public bool fill { get; set; }
+
+    /// <summary>add 用：可见观众范围（all 默认 | team | roles | viewers）。</summary>
+    public string? visibility { get; set; }
+
+    /// <summary>add 且 visibility=team 时必填：可见阵营（如 FoundationForces / ChaosInsurgency / SCPs / Scientists / ClassD）。</summary>
+    public string? visible_team { get; set; }
+
+    /// <summary>add 且 visibility=team 时可选：同阵营中需要排除的角色列表（RoleTypeId 名称）。</summary>
+    public List<string>? excluded_roles { get; set; }
+
+    /// <summary>add 且 visibility=roles 时必填：可见角色列表（RoleTypeId 名称）。</summary>
+    public List<string>? visible_roles { get; set; }
+
+    /// <summary>add 且 visibility=viewers 时必填：可见观众玩家列表（PlayerId / UserId / 昵称，不含 IP；上限 64）。</summary>
+    public List<string>? viewers { get; set; }
 }
 
 /// <summary>POST /control/admin/display —— SCP:SL 15.0 DisplayKit 受控屏幕 UI 画布管理（仅 15.0 构建可用）。</summary>

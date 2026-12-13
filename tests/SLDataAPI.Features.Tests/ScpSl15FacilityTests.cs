@@ -519,4 +519,68 @@ public sealed class ScpSl15FacilityTests
         Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(double.NaN, 1000, 0, rooms));
         Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(10, 1000, 0, null));
     }
+
+    [Theory]
+    [InlineData(null, true, "all")]
+    [InlineData("", true, "all")]
+    [InlineData("all", true, "all")]
+    [InlineData("EVERYONE", true, "all")]
+    [InlineData("team", true, "team")]
+    [InlineData("role", true, "roles")]
+    [InlineData("ROLES", true, "roles")]
+    [InlineData("viewers", true, "viewers")]
+    [InlineData("players", true, "viewers")]
+    [InlineData("selection", true, "viewers")]
+    [InlineData("private", false, "")]
+    public void TryNormalizeOutlineVisibility_ValidatesModesAndAliases(string? raw, bool expectedOk, string expected)
+    {
+        Assert.Equal(expectedOk, ScpSl15FacilityLogic.TryNormalizeOutlineVisibility(raw, out string norm));
+        Assert.Equal(expected, norm);
+    }
+
+    [Theory]
+    [InlineData("OutlineEffect", "all")]
+    [InlineData("TeamBasedOutlineEffect", "team")]
+    [InlineData("RoleBasedOutlineEffect", "roles")]
+    [InlineData("SelectionBasedOutlineEffect", "viewers")]
+    [InlineData(null, "all")]
+    public void ClassifyOutlineVisibilityType_MapsSubclassNames(string? typeName, string expected)
+    {
+        Assert.Equal(expected, ScpSl15FacilityLogic.ClassifyOutlineVisibilityType(typeName));
+    }
+
+    [Fact]
+    public void SummarizeAdminToys_GroupsOfficialNineWrappersAndFallback()
+    {
+        var summary = ScpSl15FacilityLogic.SummarizeAdminToys(new string?[]
+        {
+            "TextToy",
+            "TextToy",
+            "PrimitiveObjectToy",
+            "LightSourceToy",
+            "InteractableToy",
+            "SpeakerToy",
+            "WaypointToy",
+            "CameraToy",
+            "ShootingTargetToy",
+            "CapybaraToy",
+            "UnknownCustomToy",
+        });
+
+        Assert.Equal(11, summary.total);
+        Assert.Equal(2, summary.by_type["text"]);
+        Assert.Equal(1, summary.by_type["primitive"]);
+        Assert.Equal(1, summary.by_type["light"]);
+        Assert.Equal(1, summary.by_type["interactable"]);
+        Assert.Equal(1, summary.by_type["speaker"]);
+        Assert.Equal(1, summary.by_type["waypoint"]);
+        Assert.Equal(1, summary.by_type["camera"]);
+        Assert.Equal(1, summary.by_type["shooting_target"]);
+        Assert.Equal(1, summary.by_type["capybara"]);
+        Assert.Equal(1, summary.by_type["other"]);
+
+        var empty = ScpSl15FacilityLogic.SummarizeAdminToys(null);
+        Assert.Equal(0, empty.total);
+        Assert.Empty(empty.by_type);
+    }
 }

@@ -495,6 +495,11 @@ public static partial class ControlController
         float r = 1f, g = 1f, b = 0f, a = 1f;
         float thickness = 2.0f, shrink = 0.0f;
         int priority = 0;
+        string visibility = "all";
+        Team visibleTeam = Team.Dead;
+        RoleTypeId[] excludedRoles = Array.Empty<RoleTypeId>();
+        RoleTypeId[] visibleRoles = Array.Empty<RoleTypeId>();
+        List<string> viewerQueries = new List<string>();
 
         if (action == "add")
         {
@@ -509,6 +514,89 @@ public static partial class ControlController
                     out thickness, out shrink, out priority))
                 return (400, Json(false, Localization.T("无效的描边参数（thickness / stencil_shrink / priority）",
                     "Invalid outline parameters (thickness / stencil_shrink / priority)"), code: Localization.CodeInvalidArgument));
+
+            if (!ScpSl15FacilityLogic.TryNormalizeOutlineVisibility(req.visibility, out visibility))
+                return (400, Json(false, Localization.F("无效 visibility: {0}（支持 all / team / roles / viewers）",
+                    "Invalid visibility: {0} (supported: all / team / roles / viewers)", req.visibility),
+                    new { code = "invalid_visibility" }, code: "invalid_visibility"));
+
+            if (visibility == "team")
+            {
+                if (string.IsNullOrWhiteSpace(req.visible_team) ||
+                    !Enum.TryParse(req.visible_team!.Trim(), true, out visibleTeam) ||
+                    !Enum.IsDefined(typeof(Team), visibleTeam))
+                {
+                    return (400, Json(false, Localization.F("visibility=team 需要有效的 visible_team: {0}",
+                        "visibility=team requires a valid visible_team: {0}", req.visible_team ?? ""),
+                        new { code = "invalid_team" }, code: "invalid_team"));
+                }
+
+                if (req.excluded_roles != null && req.excluded_roles.Count > 0)
+                {
+                    var parsedExcluded = new List<RoleTypeId>();
+                    foreach (string rawRole in req.excluded_roles)
+                    {
+                        if (string.IsNullOrWhiteSpace(rawRole) ||
+                            !Enum.TryParse(rawRole.Trim(), true, out RoleTypeId roleId) ||
+                            !Enum.IsDefined(typeof(RoleTypeId), roleId))
+                        {
+                            return (400, Json(false, Localization.F("无效 excluded_roles 角色名: {0}",
+                                "Invalid role name in excluded_roles: {0}", rawRole ?? ""),
+                                new { code = "invalid_role" }, code: "invalid_role"));
+                        }
+                        if (!parsedExcluded.Contains(roleId))
+                            parsedExcluded.Add(roleId);
+                    }
+                    excludedRoles = parsedExcluded.ToArray();
+                }
+            }
+            else if (visibility == "roles")
+            {
+                if (req.visible_roles == null || req.visible_roles.Count == 0)
+                    return (400, Json(false, Localization.T("visibility=roles 需要非空 visible_roles 列表",
+                        "visibility=roles requires a non-empty visible_roles list"),
+                        new { code = "invalid_role" }, code: "invalid_role"));
+
+                var parsedRoles = new List<RoleTypeId>();
+                foreach (string rawRole in req.visible_roles)
+                {
+                    if (string.IsNullOrWhiteSpace(rawRole) ||
+                        !Enum.TryParse(rawRole.Trim(), true, out RoleTypeId roleId) ||
+                        !Enum.IsDefined(typeof(RoleTypeId), roleId))
+                    {
+                        return (400, Json(false, Localization.F("无效 visible_roles 角色名: {0}",
+                            "Invalid role name in visible_roles: {0}", rawRole ?? ""),
+                            new { code = "invalid_role" }, code: "invalid_role"));
+                    }
+                    if (!parsedRoles.Contains(roleId))
+                        parsedRoles.Add(roleId);
+                }
+                visibleRoles = parsedRoles.ToArray();
+            }
+            else if (visibility == "viewers")
+            {
+                if (req.viewers == null || req.viewers.Count == 0)
+                    return (400, Json(false, Localization.T("visibility=viewers 需要非空 viewers 玩家列表",
+                        "visibility=viewers requires a non-empty viewers list"),
+                        new { code = "invalid_viewers" }, code: "invalid_viewers"));
+
+                foreach (string rawViewer in req.viewers)
+                {
+                    if (!string.IsNullOrWhiteSpace(rawViewer))
+                        viewerQueries.Add(rawViewer.Trim());
+                }
+
+                if (viewerQueries.Count == 0)
+                    return (400, Json(false, Localization.T("visibility=viewers 需要非空 viewers 玩家列表",
+                        "visibility=viewers requires a non-empty viewers list"),
+                        new { code = "invalid_viewers" }, code: "invalid_viewers"));
+
+                if (viewerQueries.Count > ScpSl15FacilityLogic.MaxOutlineViewers)
+                    return (400, Json(false, Localization.F("viewers 数量超出上限（{0}）",
+                        "viewers exceeds the limit ({0})", ScpSl15FacilityLogic.MaxOutlineViewers),
+                        new { code = "too_many_viewers", max = ScpSl15FacilityLogic.MaxOutlineViewers },
+                        code: "too_many_viewers"));
+            }
         }
         else if (action == "remove")
         {
@@ -540,17 +628,7 @@ public static partial class ControlController
                     foreach (var oe in ctrl.AllActiveOutlines)
                     {
                         if (oe == null) continue;
-                        var c = oe.OutlineColor;
-                        items.Add(new
-                        {
-                            outline_id = oe.OutlineId,
-                            priority = oe.Priority,
-                            color = ScpSl15FacilityLogic.FormatColorHex(c.r, c.g, c.b, c.a),
-                            thickness = Math.Round(oe.OutlineThickness, 2),
-                            stencil_shrink = Math.Round(oe.StencilShrink, 3),
-                            see_through_walls = oe.SeeThroughWalls,
-                            fill = oe.Fill,
-                        });
+                        items.Add(DescribeOutlineEffect(oe));
                     }
                     return (200, Json(true, "ok", new
                     {
@@ -584,30 +662,76 @@ public static partial class ControlController
                             new { code = "outline_priority_conflict", priority },
                             code: "outline_priority_conflict"));
 
-                    var effect = new Effects.Outlines.OutlineEffect(
-                        priority,
-                        new Color(r, g, b, a),
-                        thickness,
-                        shrink,
-                        req.see_through_walls,
-                        req.fill,
-                        null);
+                    Effects.Outlines.OutlineEffect effect;
+                    var outlineColor = new Color(r, g, b, a);
+                    if (visibility == "team")
+                    {
+                        effect = new Effects.Outlines.TeamBasedOutlineEffect(
+                            priority,
+                            outlineColor,
+                            thickness,
+                            shrink,
+                            req.see_through_walls,
+                            req.fill,
+                            null,
+                            visibleTeam,
+                            excludedRoles);
+                    }
+                    else if (visibility == "roles")
+                    {
+                        effect = new Effects.Outlines.RoleBasedOutlineEffect(
+                            priority,
+                            outlineColor,
+                            thickness,
+                            shrink,
+                            req.see_through_walls,
+                            req.fill,
+                            null,
+                            visibleRoles);
+                    }
+                    else if (visibility == "viewers")
+                    {
+                        var hubs = new List<ReferenceHub>();
+                        var seen = new HashSet<ReferenceHub>();
+                        foreach (string vq in viewerQueries)
+                        {
+                            var vp = Player.Get(vq) ?? FindPlayerWithoutIp(vq);
+                            if (vp == null || vp.ReferenceHub == null)
+                                return (404, Json(false, Localization.F("未找到 viewers 中的玩家: {0}",
+                                    "Viewer player not found: {0}", vq),
+                                    new { code = "viewer_not_found", viewer = vq }, code: "viewer_not_found"));
+                            if (seen.Add(vp.ReferenceHub))
+                                hubs.Add(vp.ReferenceHub);
+                        }
+
+                        effect = new Effects.Outlines.SelectionBasedOutlineEffect(
+                            priority,
+                            outlineColor,
+                            thickness,
+                            shrink,
+                            req.see_through_walls,
+                            req.fill,
+                            null,
+                            hubs);
+                    }
+                    else
+                    {
+                        effect = new Effects.Outlines.OutlineEffect(
+                            priority,
+                            outlineColor,
+                            thickness,
+                            shrink,
+                            req.see_through_walls,
+                            req.fill,
+                            null);
+                    }
 
                     if (!p.TryAddOutline(effect))
                         return (409, Json(false, Localization.T("添加描边失败（角色状态不可用）",
                             "Failed to add outline (character state unavailable)"),
                             code: Localization.CodeConflict));
 
-                    return (200, Json(true, Localization.T("已添加玩家描边", "Player outline added"), new
-                    {
-                        outline_id = effect.OutlineId,
-                        priority,
-                        color = ScpSl15FacilityLogic.FormatColorHex(r, g, b, a),
-                        thickness = Math.Round(thickness, 2),
-                        stencil_shrink = Math.Round(shrink, 3),
-                        see_through_walls = req.see_through_walls,
-                        fill = req.fill,
-                    }));
+                    return (200, Json(true, Localization.T("已添加玩家描边", "Player outline added"), DescribeOutlineEffect(effect)));
                 }
 
                 case "remove":
@@ -640,6 +764,42 @@ public static partial class ControlController
         }, out var err);
 
         return err != null ? (400, Json(false, err.Message)) : (status, json);
+    }
+
+    private static Dictionary<string, object?> DescribeOutlineEffect(Effects.Outlines.OutlineEffect oe)
+    {
+        var c = oe.OutlineColor;
+        var dict = new Dictionary<string, object?>
+        {
+            ["outline_id"] = oe.OutlineId,
+            ["priority"] = oe.Priority,
+            ["color"] = ScpSl15FacilityLogic.FormatColorHex(c.r, c.g, c.b, c.a),
+            ["thickness"] = Math.Round(oe.OutlineThickness, 2),
+            ["stencil_shrink"] = Math.Round(oe.StencilShrink, 3),
+            ["see_through_walls"] = oe.SeeThroughWalls,
+            ["fill"] = oe.Fill,
+            ["visibility"] = ScpSl15FacilityLogic.ClassifyOutlineVisibilityType(oe.GetType().Name),
+        };
+
+        if (oe is Effects.Outlines.TeamBasedOutlineEffect teamEff)
+        {
+            dict["visible_team"] = teamEff.TargetTeam.ToString();
+            if (teamEff.ExcludedTeamRoles != null && teamEff.ExcludedTeamRoles.Length > 0)
+                dict["excluded_roles"] = teamEff.ExcludedTeamRoles.Select(role => role.ToString()).ToArray();
+        }
+        else if (oe is Effects.Outlines.RoleBasedOutlineEffect roleEff)
+        {
+            dict["visible_roles"] = roleEff.Role != null
+                ? roleEff.Role.Select(role => role.ToString()).ToArray()
+                : Array.Empty<string>();
+        }
+        else if (oe is Effects.Outlines.SelectionBasedOutlineEffect selEff)
+        {
+            int count = selEff.Hubs != null ? selEff.Hubs.Count(h => h != null) : 0;
+            dict["viewer_count"] = count;
+        }
+
+        return dict;
     }
 
     private static CassieAnnouncementSummary ToCassieSummary(global::Cassie.CassieAnnouncement ann) =>

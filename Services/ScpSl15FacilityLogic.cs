@@ -214,6 +214,13 @@ public sealed class CassieStatusSnapshot
     public List<CassieAnnouncementSummary> queued { get; set; } = new();
 }
 
+/// <summary>SCP:SL 15.0 场景 <c>AdminToys</c> 只读分类计数汇总（用于 <c>facilities_15.admin_toys</c>）。</summary>
+public sealed class ScpSl15AdminToysSummary
+{
+    public int total { get; set; }
+    public Dictionary<string, int> by_type { get; set; } = new();
+}
+
 /// <summary>SCP:SL 15.0 新增设施只读快照（用于 <c>/control/map/status</c> 与 <c>/control/map/export</c> 的 <c>facilities_15</c>）。</summary>
 public sealed class ScpSl15FacilitiesSnapshot
 {
@@ -227,6 +234,7 @@ public sealed class ScpSl15FacilitiesSnapshot
     public int emergency_door_release_count { get; set; }
     public int environmental_hazard_count { get; set; }
     public ScpSl15LandlineSummary landline_phones { get; set; } = new();
+    public ScpSl15AdminToysSummary admin_toys { get; set; } = new();
 }
 
 /// <summary>
@@ -653,6 +661,7 @@ public static class ScpSl15FacilityLogic
     }
 
     public const int MaxOutlinesPerPlayer = 16;
+    public const int MaxOutlineViewers = 64;
 
     /// <summary>校验并规整 15.0 <c>/control/admin/outline</c> 的 <c>action</c>（支持 <c>list</c>/<c>add</c>/<c>remove</c>/<c>clear</c>）。</summary>
     public static bool TryNormalizeOutlineAction(string? rawAction, out string normalized)
@@ -672,6 +681,104 @@ public static class ScpSl15FacilityLogic
 
         normalized = "";
         return false;
+    }
+
+    /// <summary>
+    /// 校验并规整 15.0 <c>/control/admin/outline</c> 的可选观众可见范围 <c>visibility</c>：
+    /// 省略默认 <c>all</c>；支持 <c>all</c> / <c>team</c> / <c>roles</c> / <c>viewers</c>（兼容 <c>everyone</c>/<c>role</c>/<c>players</c>/<c>selection</c> 别名）。
+    /// </summary>
+    public static bool TryNormalizeOutlineVisibility(string? rawVisibility, out string normalized)
+    {
+        if (string.IsNullOrWhiteSpace(rawVisibility))
+        {
+            normalized = "all";
+            return true;
+        }
+
+        switch (rawVisibility!.Trim().ToLowerInvariant())
+        {
+            case "all":
+            case "everyone":
+                normalized = "all";
+                return true;
+            case "team":
+                normalized = "team";
+                return true;
+            case "roles":
+            case "role":
+                normalized = "roles";
+                return true;
+            case "viewers":
+            case "players":
+            case "selection":
+                normalized = "viewers";
+                return true;
+            default:
+                normalized = "";
+                return false;
+        }
+    }
+
+    /// <summary>按 15.0 <c>Effects.Outlines</c> 底层类名反推对外可见范围短名。</summary>
+    public static string ClassifyOutlineVisibilityType(string? effectTypeName)
+    {
+        if (string.IsNullOrWhiteSpace(effectTypeName))
+            return "all";
+
+        return effectTypeName!.Trim() switch
+        {
+            "TeamBasedOutlineEffect" => "team",
+            "RoleBasedOutlineEffect" => "roles",
+            "SelectionBasedOutlineEffect" => "viewers",
+            _ => "all",
+        };
+    }
+
+    /// <summary>将 LabAPI <c>AdminToy</c> 包装类名归类为稳定短标识（供 15.0 设施只读统计使用）。</summary>
+    public static string ClassifyAdminToyCategory(string? wrapperTypeName)
+    {
+        if (string.IsNullOrWhiteSpace(wrapperTypeName))
+            return "other";
+
+        return wrapperTypeName!.Trim() switch
+        {
+            "TextToy" => "text",
+            "PrimitiveObjectToy" => "primitive",
+            "LightSourceToy" => "light",
+            "InteractableToy" => "interactable",
+            "InvisibleInteractableToy" => "interactable",
+            "SpeakerToy" => "speaker",
+            "WaypointToy" => "waypoint",
+            "CameraToy" => "camera",
+            "Scp079CameraToy" => "camera",
+            "ShootingTargetToy" => "shooting_target",
+            "ShootingTarget" => "shooting_target",
+            "CapybaraToy" => "capybara",
+            _ => "other",
+        };
+    }
+
+    /// <summary>汇总场景中活动 <c>AdminToys</c> 的总数与分类计数。</summary>
+    public static ScpSl15AdminToysSummary SummarizeAdminToys(IEnumerable<string?>? wrapperTypeNames)
+    {
+        var byType = new Dictionary<string, int>(StringComparer.Ordinal);
+        int total = 0;
+
+        if (wrapperTypeNames != null)
+        {
+            foreach (string? name in wrapperTypeNames)
+            {
+                total++;
+                string cat = ClassifyAdminToyCategory(name);
+                byType[cat] = byType.TryGetValue(cat, out int cur) ? cur + 1 : 1;
+            }
+        }
+
+        return new ScpSl15AdminToysSummary
+        {
+            total = total,
+            by_type = byType,
+        };
     }
 
     /// <summary>

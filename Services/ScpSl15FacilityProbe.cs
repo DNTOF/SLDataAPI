@@ -262,6 +262,7 @@ public static class ScpSl15FacilityProbe
         try { envHazards = Hazard.List.Count(h => h != null && !h.IsDestroyed); }
         catch { envHazards = 0; }
         var landlinePhones = CollectLandlinePhones();
+        var adminToys = CollectAdminToysSummary();
 
         return new ScpSl15FacilitiesSnapshot
         {
@@ -275,7 +276,27 @@ public static class ScpSl15FacilityProbe
             emergency_door_release_count = emergencyReleases,
             environmental_hazard_count = envHazards,
             landline_phones = landlinePhones,
+            admin_toys = adminToys,
         };
+    }
+
+    /// <summary>收集场景中活动 <c>AdminToys</c> 的只读分类汇总（跳过预制体与已销毁对象）。</summary>
+    public static ScpSl15AdminToysSummary CollectAdminToysSummary()
+    {
+        var names = new List<string?>();
+#if SCPSL15
+        try
+        {
+            foreach (var toy in LabApi.Features.Wrappers.AdminToy.List)
+            {
+                if (toy == null || toy.IsDestroyed || toy.IsPrefab)
+                    continue;
+                names.Add(toy.GetType().Name);
+            }
+        }
+        catch { /* 忽略 */ }
+#endif
+        return ScpSl15FacilityLogic.SummarizeAdminToys(names);
     }
 
     /// <summary>收集 15.0 场景座机电话实时状态快照（读取静态 <c>LandlinePhone.AllInstances</c>，零场景扫描）。</summary>

@@ -316,4 +316,22 @@ public class ReflectionLookupTests
             requiredPrefixParamTypes: new[] { typeof(int), typeof(object), typeof(string) },
             isStatic: false));
     }
+
+    [Theory]
+    [InlineData("BreakableWindow", "MapGeneration.Spawnables.BreakableGlass")]
+    [InlineData("MapGeneration.Spawnables.BreakableGlass", "BreakableWindow")]
+    [InlineData("ItemTierFlags", "InventorySystem.Items.ItemFlags")]
+    [InlineData("InventorySystem.Items.ItemFlags", "ItemTierFlags")]
+    [InlineData("LightContainmentZoneDecontamination.DecontaminationController+DecontaminationStatus", "LightContainmentZoneDecontamination.DecontaminationStatus")]
+    [InlineData("LightContainmentZoneDecontamination.DecontaminationStatus", "LightContainmentZoneDecontamination.DecontaminationController+DecontaminationStatus")]
+    [InlineData("LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase", "LightContainmentZoneDecontamination.DecontaminationPhase")]
+    [InlineData("LightContainmentZoneDecontamination.DecontaminationPhase", "LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase")]
+    [InlineData("LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase+PhaseFunction", "LightContainmentZoneDecontamination.PhaseFunction")]
+    [InlineData("LightContainmentZoneDecontamination.PhaseFunction", "LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase+PhaseFunction")]
+    public void ExpandCandidateTypeNames_Covers15RenamedAndUnnestedGameTypes(string query, string expectedAlias)
+    {
+        var candidates = ReflectionLookup.ExpandCandidateTypeNames(query);
+        Assert.Contains(query, candidates);
+        Assert.Contains(expectedAlias, candidates);
+    }
 }

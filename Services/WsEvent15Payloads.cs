@@ -83,6 +83,22 @@ public static class WsEvent15Payloads
         };
     }
 
+    /// <summary>构造 15.0 投掷门禁卡开门事件载荷（thrown_keycard_interacted_door）。</summary>
+    public static JObject BuildThrownKeycardDoor(
+        string? doorName,
+        string? keycardType,
+        string? roomName = null)
+    {
+        var o = new JObject
+        {
+            ["door"] = doorName?.Trim() ?? "",
+            ["keycard_type"] = keycardType?.Trim() ?? "",
+        };
+        if (!string.IsNullOrWhiteSpace(roomName))
+            o["room"] = roomName!.Trim();
+        return o;
+    }
+
     private static double SanitizeFloat(float value, int digits)
     {
         if (float.IsNaN(value) || float.IsInfinity(value))

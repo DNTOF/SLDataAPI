@@ -65,6 +65,16 @@ public static class ReflectionLookup
             ["InventorySystem.Items.Identifiers.ItemSerialGenerator"] = new[] { "InventorySystem.Items.ItemSerialGenerator" },
             ["PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker"] = new[] { "PlayerRoles.PlayableScps.Trackers.LastHumanTracker" },
             ["PlayerRoles.PlayableScps.Trackers.LastHumanTracker"] = new[] { "PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker" },
+            ["BreakableWindow"] = new[] { "MapGeneration.Spawnables.BreakableGlass" },
+            ["MapGeneration.Spawnables.BreakableGlass"] = new[] { "BreakableWindow" },
+            ["ItemTierFlags"] = new[] { "InventorySystem.Items.ItemFlags" },
+            ["InventorySystem.Items.ItemFlags"] = new[] { "ItemTierFlags" },
+            ["LightContainmentZoneDecontamination.DecontaminationController+DecontaminationStatus"] = new[] { "LightContainmentZoneDecontamination.DecontaminationStatus" },
+            ["LightContainmentZoneDecontamination.DecontaminationStatus"] = new[] { "LightContainmentZoneDecontamination.DecontaminationController+DecontaminationStatus" },
+            ["LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase"] = new[] { "LightContainmentZoneDecontamination.DecontaminationPhase" },
+            ["LightContainmentZoneDecontamination.DecontaminationPhase"] = new[] { "LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase" },
+            ["LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase+PhaseFunction"] = new[] { "LightContainmentZoneDecontamination.PhaseFunction" },
+            ["LightContainmentZoneDecontamination.PhaseFunction"] = new[] { "LightContainmentZoneDecontamination.DecontaminationController+DecontaminationPhase+PhaseFunction" },
         };
 
     private static readonly ConcurrentDictionary<string, Type?> Types = new(StringComparer.Ordinal);

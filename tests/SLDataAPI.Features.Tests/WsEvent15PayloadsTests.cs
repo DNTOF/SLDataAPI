@@ -89,4 +89,18 @@ public class WsEvent15PayloadsTests
         Assert.True(payload["is_traumatized"]!.Value<bool>());
         Assert.False(payload["is_corroding"]!.Value<bool>());
     }
+
+    [Fact]
+    public void BuildThrownKeycardDoor_TrimsFieldsAndOmitsEmptyRoom()
+    {
+        JObject withRoom = WsEvent15Payloads.BuildThrownKeycardDoor(" GATE_A ", "KeycardO5", " EzGateA ");
+        Assert.Equal("GATE_A", withRoom["door"]?.Value<string>());
+        Assert.Equal("KeycardO5", withRoom["keycard_type"]?.Value<string>());
+        Assert.Equal("EzGateA", withRoom["room"]?.Value<string>());
+
+        JObject withoutRoom = WsEvent15Payloads.BuildThrownKeycardDoor(null, null, "   ");
+        Assert.Equal("", withoutRoom["door"]?.Value<string>());
+        Assert.Equal("", withoutRoom["keycard_type"]?.Value<string>());
+        Assert.Null(withoutRoom["room"]);
+    }
 }

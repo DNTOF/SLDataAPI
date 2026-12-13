@@ -70,6 +70,7 @@ public static class WsEventBridge
         SafeSubscribe("Scp096Events.AttackedDoor", () => LabApi.Events.Handlers.Scp096Events.AttackedDoor += OnScp096AttackedDoor);
         SafeSubscribe("Scp096Events.AttackedWindow", () => LabApi.Events.Handlers.Scp096Events.AttackedWindow += OnScp096AttackedWindow);
         SafeSubscribe("Scp106Events.Attacked", () => LabApi.Events.Handlers.Scp106Events.Attacked += OnScp106Attacked);
+        SafeSubscribe("ServerEvents.ThrownKeycardInteractedDoor", () => LabApi.Events.Handlers.ServerEvents.ThrownKeycardInteractedDoor += OnThrownKeycardInteractedDoor);
 #endif
     }
 
@@ -114,6 +115,7 @@ public static class WsEventBridge
         SafeUnsubscribe(() => LabApi.Events.Handlers.Scp096Events.AttackedDoor -= OnScp096AttackedDoor);
         SafeUnsubscribe(() => LabApi.Events.Handlers.Scp096Events.AttackedWindow -= OnScp096AttackedWindow);
         SafeUnsubscribe(() => LabApi.Events.Handlers.Scp106Events.Attacked -= OnScp106Attacked);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.ThrownKeycardInteractedDoor -= OnThrownKeycardInteractedDoor);
 #endif
     }
 
@@ -469,6 +471,30 @@ public static class WsEventBridge
             var o = WsEvent15Payloads.BuildScp106Attack(ev.IsTraumatized, ev.IsCorroding);
             PutPlayer(o, ev.Player);
             PutPlayer(o, ev.Target, "target_");
+            return o;
+        });
+    }
+
+    private static void OnThrownKeycardInteractedDoor(ThrownKeycardInteractedDoorEventArgs ev)
+    {
+        if (ev == null) return;
+        Emit("thrown_keycard_interacted_door", () =>
+        {
+            string doorName = !string.IsNullOrEmpty(ev.Door?.NameTag)
+                ? ev.Door!.NameTag
+                : ev.Door?.DoorName.ToString() ?? "";
+            string? roomName = null;
+            try
+            {
+                var firstRoom = ev.Door?.Rooms?.FirstOrDefault(r => r != null);
+                if (firstRoom != null)
+                    roomName = firstRoom.Name.ToString();
+            }
+            catch { /* 忽略房间解析失败 */ }
+
+            string keycardType = ev.Keycard?.Type.ToString() ?? "";
+            var o = WsEvent15Payloads.BuildThrownKeycardDoor(doorName, keycardType, roomName);
+            PutPlayer(o, ev.Keycard?.LastOwner);
             return o;
         });
     }

@@ -358,4 +358,86 @@ public sealed class ScpSl15FacilityTests
     {
         Assert.Equal(expected, ScpSl15FacilityLogic.ShouldSkipInBulkElevatorScope(chamberType, groupName));
     }
+
+    // ────────────── 15.0 CASSIE 参数规整、字幕模式与队列快照 ──────────────
+
+    [Theory]
+    [InlineData(null, true, "send")]
+    [InlineData("", true, "send")]
+    [InlineData("  ", true, "send")]
+    [InlineData("send", true, "send")]
+    [InlineData("CLEAR", true, "clear")]
+    [InlineData(" Status ", true, "status")]
+    [InlineData("cancel", false, "")]
+    public void TryNormalizeCassieAction_ValidatesSupportedActions(string? raw, bool expectedOk, string expectedAction)
+    {
+        Assert.Equal(expectedOk, ScpSl15FacilityLogic.TryNormalizeCassieAction(raw, out string norm));
+        Assert.Equal(expectedAction, norm);
+    }
+
+    [Fact]
+    public void TryNormalizeCassieParams_ClampsBoundsAndRejectsNonFinite()
+    {
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeCassieParams(null, null, out float p0, out float g0));
+        Assert.Equal(0f, p0);
+        Assert.Equal(1f, g0);
+
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeCassieParams(5000f, -2f, out float p1, out float g1));
+        Assert.Equal(1000f, p1);
+        Assert.Equal(0f, g1);
+
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeCassieParams(-9999f, 42f, out float p2, out float g2));
+        Assert.Equal(-1000f, p2);
+        Assert.Equal(10f, g2);
+
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeCassieParams(float.NaN, 1f, out _, out _));
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeCassieParams(0f, float.PositiveInfinity, out _, out _));
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeCassieParams(float.NegativeInfinity, 1f, out _, out _));
+    }
+
+    [Fact]
+    public void SelectCassieSubtitleMode_PrefersCustomThenAutomaticThenNone()
+    {
+        Assert.Equal(CassieSubtitleSelection.Custom, ScpSl15FacilityLogic.SelectCassieSubtitleMode("自定义字幕", false));
+        Assert.Equal(CassieSubtitleSelection.Custom, ScpSl15FacilityLogic.SelectCassieSubtitleMode("自定义字幕", true));
+        Assert.Equal(CassieSubtitleSelection.Automatic, ScpSl15FacilityLogic.SelectCassieSubtitleMode("", true));
+        Assert.Equal(CassieSubtitleSelection.Automatic, ScpSl15FacilityLogic.SelectCassieSubtitleMode("   ", true));
+        Assert.Equal(CassieSubtitleSelection.None, ScpSl15FacilityLogic.SelectCassieSubtitleMode("", false));
+        Assert.Equal(CassieSubtitleSelection.None, ScpSl15FacilityLogic.SelectCassieSubtitleMode(null, false));
+    }
+
+    [Fact]
+    public void BuildCassieStatus_SanitizesValuesAndCapsQueuePreview()
+    {
+        var current = new CassieAnnouncementSummary
+        {
+            content = "MTF UNIT",
+            priority = double.NaN,
+            play_background = true,
+            glitch_scale = -1.5,
+        };
+        var queued = new[]
+        {
+            new CassieAnnouncementSummary { content = "Q1", priority = 2.5678, play_background = true, glitch_scale = 0.5 },
+            new CassieAnnouncementSummary { content = "Q2", priority = 1.0, play_background = false, glitch_scale = double.PositiveInfinity },
+            new CassieAnnouncementSummary { content = "Q3", priority = 0.0, play_background = true, glitch_scale = 1.0 },
+        };
+
+        var snap = ScpSl15FacilityLogic.BuildCassieStatus(isSpeaking: true, current: current, queued: queued, maxQueuedPreview: 2);
+        Assert.True(snap.is_speaking);
+        Assert.Equal(3, snap.queue_count);
+        Assert.NotNull(snap.current);
+        Assert.Equal("MTF UNIT", snap.current!.content);
+        Assert.Equal(0.0, snap.current.priority);
+        Assert.Equal(0.0, snap.current.glitch_scale);
+        Assert.Equal(2, snap.queued.Count);
+        Assert.Equal(2.568, snap.queued[0].priority);
+        Assert.Equal(0.0, snap.queued[1].glitch_scale);
+
+        var idle = ScpSl15FacilityLogic.BuildCassieStatus(false, null, null);
+        Assert.False(idle.is_speaking);
+        Assert.Equal(0, idle.queue_count);
+        Assert.Null(idle.current);
+        Assert.Empty(idle.queued);
+    }
 }

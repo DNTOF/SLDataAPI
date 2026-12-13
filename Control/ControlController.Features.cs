@@ -380,6 +380,7 @@ public static partial class ControlController
             };
 #if SCPSL15
             data["intercom"] = SafeValue<object>(ReadIntercomStatus);
+            data["cassie"] = SafeValue<object>(ReadCassieStatus);
             data["facilities_15"] = SafeValue<object>(ScpSl15FacilityProbe.CollectSnapshot);
 #endif
             return (200, Json(true, "ok", data));
@@ -456,6 +457,36 @@ public static partial class ControlController
 
         return ScpSl15FacilityLogic.BuildIntercomStatus(true, state, remaining, bypass, overrideText, speaker);
     }
+
+    /// <summary>读取 SCP:SL 15.0 CASSIE 播报队列只读快照（主线程调用）。</summary>
+    private static CassieStatusSnapshot ReadCassieStatus()
+    {
+        bool speaking = LabApi.Features.Wrappers.Announcer.IsSpeaking;
+        var curAnn = global::Cassie.CassieAnnouncementDispatcher.CurrentAnnouncement;
+        CassieAnnouncementSummary? curSummary = curAnn == null ? null : ToCassieSummary(curAnn);
+
+        var queuedList = new List<CassieAnnouncementSummary>();
+        var preview = global::Cassie.CassieAnnouncementDispatcher.AllAnnouncementsPreview;
+        if (preview != null)
+        {
+            foreach (var ann in preview)
+            {
+                if (ann != null)
+                    queuedList.Add(ToCassieSummary(ann));
+            }
+        }
+
+        return ScpSl15FacilityLogic.BuildCassieStatus(speaking, curSummary, queuedList);
+    }
+
+    private static CassieAnnouncementSummary ToCassieSummary(global::Cassie.CassieAnnouncement ann) =>
+        new CassieAnnouncementSummary
+        {
+            content = ann.Payload.Content ?? "",
+            priority = ann.Priority,
+            play_background = ann.Payload.PlayBackground,
+            glitch_scale = ann.GlitchScale,
+        };
 #endif
 
     /// <summary>

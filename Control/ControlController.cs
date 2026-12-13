@@ -255,6 +255,10 @@ public static partial class ControlController
                     return st != null && st.godmode == null && st.bypass == null && st.health == null && st.intercom == null;
                 case "/control/round/wave":
                     return Parse<WaveRequest>(body)?.action == "status";
+#if SCPSL15
+                case "/control/cassie":
+                    return string.Equals(Parse<CassieRequest>(body)?.action?.Trim(), "status", StringComparison.OrdinalIgnoreCase);
+#endif
                 case "/control/plugins/slplayer":
                     return Parse<SlPlayerRequest>(body)?.action is "status" or "list";
                 case "/control/plugins":
@@ -816,6 +820,65 @@ public static partial class ControlController
     private static (int, string) CassieAction(string body)
     {
         var req = Parse<CassieRequest>(body);
+#if SCPSL15
+        string? rawAction = req?.action;
+        if (!ScpSl15FacilityLogic.TryNormalizeCassieAction(rawAction, out string cassieAction))
+            return (400, Json(false, Localization.F("未知 action: {0}（支持 send / clear / status）",
+                "Unknown action: {0} (supported: send / clear / status)", rawAction), code: Localization.CodeInvalidArgument));
+
+        if (cassieAction == "status")
+        {
+            var snap = MainThreadExecutor.RunOnMainThread(ReadCassieStatus, out var stErr);
+            if (stErr != null)
+                return (400, Json(false, stErr.Message));
+            return (200, Json(true, "ok", snap));
+        }
+
+        if (cassieAction == "clear")
+        {
+            MainThreadExecutor.RunOnMainThread(() => LabApi.Features.Wrappers.Announcer.Clear(), out var clrErr);
+            if (clrErr != null)
+                return (400, Json(false, clrErr.Message));
+            return (200, Json(true, Localization.T("CASSIE 播报队列已清空", "CASSIE announcement queue cleared")));
+        }
+
+        if (req == null || string.IsNullOrWhiteSpace(req.message))
+            return (400, Json(false, Localization.T("缺少 message 字段", "Missing message field"), code: Localization.CodeInvalidArgument));
+        if (req.message.Length > 500)
+            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 500）",
+                "message is too long ({0} characters; limit 500)", req.message.Length), code: Localization.CodeInvalidArgument));
+        if (!ScpSl15FacilityLogic.TryNormalizeCassieParams(req.priority, req.glitch_scale, out float priority, out float glitchScale))
+            return (400, Json(false, Localization.T("无效的 priority 或 glitch_scale 数值",
+                "Invalid priority or glitch_scale value"), code: Localization.CodeInvalidArgument));
+
+        MainThreadExecutor.RunOnMainThread(() =>
+        {
+            string translation = (req.translation ?? "").Trim();
+            var subtitleMode = ScpSl15FacilityLogic.SelectCassieSubtitleMode(translation, req.isSubtitles);
+            if (subtitleMode == CassieSubtitleSelection.Custom)
+            {
+                LabApi.Features.Wrappers.Announcer.Message(
+                    req.message,
+                    translation,
+                    playBackground: req.isNoisy,
+                    priority: priority,
+                    glitchScale: glitchScale);
+            }
+            else
+            {
+                var payload = new global::Cassie.CassieTtsPayload(
+                    req.message,
+                    autoGenerateSubtitles: subtitleMode == CassieSubtitleSelection.Automatic,
+                    playBackground: req.isNoisy);
+                LabApi.Features.Wrappers.Announcer.Message(payload, priority: priority, glitchScale: glitchScale);
+            }
+        }, out var err);
+
+        if (err != null)
+            return (400, Json(false, err.Message));
+
+        return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
+#else
         if (req == null || string.IsNullOrWhiteSpace(req.message))
             return (400, Json(false, Localization.T("缺少 message 字段", "Missing message field"), code: Localization.CodeInvalidArgument));
         if (req.message.Length > 500)
@@ -842,6 +905,7 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
+#endif
     }
 
     // ------------------------------------------------------------------

@@ -126,6 +126,12 @@ public class StaffChatRequest
 /// <summary>POST /control/cassie</summary>
 public class CassieRequest
 {
+    /// <summary>
+    /// 可选操作（仅 15.0 构建支持）：省略或 <c>"send"</c> 为播报（默认），
+    /// <c>"clear"</c> 清空当前与排队播报，<c>"status"</c> 查询播报队列状态。
+    /// </summary>
+    public string? action { get; set; }
+
     public string message { get; set; } = "";
     public bool isHeld { get; set; } = false;
     public bool isNoisy { get; set; } = true;
@@ -136,6 +142,12 @@ public class CassieRequest
     /// 游戏内字幕显示 translation（纯文本，不解析音效代码）。空 = 现有行为。
     /// </summary>
     public string translation { get; set; } = "";
+
+    /// <summary>仅 15.0 构建可选：CASSIE 队列优先级（默认 0，钳制 -1000..1000）。</summary>
+    public float? priority { get; set; }
+
+    /// <summary>仅 15.0 构建可选：CASSIE 故障音效比例（默认 1，钳制 0..10）。</summary>
+    public float? glitch_scale { get; set; }
 }
 
 /// <summary>POST /control/wave —— 重生波次控制</summary>

@@ -167,6 +167,32 @@ public sealed class ScpSl15LandlineSummary
     public List<ScpSl15LandlinePhoneEntry> list { get; set; } = new();
 }
 
+/// <summary>SCP:SL 15.0 CASSIE 播报字幕模式选择结果（纯逻辑）。</summary>
+public enum CassieSubtitleSelection
+{
+    None,
+    Automatic,
+    Custom,
+}
+
+/// <summary>SCP:SL 15.0 单条 CASSIE 播报只读摘要。</summary>
+public sealed class CassieAnnouncementSummary
+{
+    public string content { get; set; } = "";
+    public double priority { get; set; }
+    public bool play_background { get; set; }
+    public double glitch_scale { get; set; }
+}
+
+/// <summary>SCP:SL 15.0 CASSIE 队列只读状态快照（用于 <c>/control/map/status</c> 的 <c>cassie</c> 段与 <c>/control/cassie</c> status）。</summary>
+public sealed class CassieStatusSnapshot
+{
+    public bool is_speaking { get; set; }
+    public int queue_count { get; set; }
+    public CassieAnnouncementSummary? current { get; set; }
+    public List<CassieAnnouncementSummary> queued { get; set; } = new();
+}
+
 /// <summary>SCP:SL 15.0 新增设施只读快照（用于 <c>/control/map/status</c> 与 <c>/control/map/export</c> 的 <c>facilities_15</c>）。</summary>
 public sealed class ScpSl15FacilitiesSnapshot
 {
@@ -437,6 +463,119 @@ public static class ScpSl15FacilityLogic
             ringing = ringing,
             active_users = activeUsers.HasValue && activeUsers.Value > 0 ? activeUsers.Value : 0,
             list = list,
+        };
+    }
+
+    public const int DefaultMaxCassieQueuedPreview = 20;
+
+    /// <summary>校验并规整 <c>/control/cassie</c> 的可选 <c>action</c>（省略或空默认 <c>"send"</c>；支持 <c>send</c>/<c>clear</c>/<c>status</c>）。</summary>
+    public static bool TryNormalizeCassieAction(string? rawAction, out string normalized)
+    {
+        if (string.IsNullOrWhiteSpace(rawAction))
+        {
+            normalized = "send";
+            return true;
+        }
+
+        string a = rawAction!.Trim().ToLowerInvariant();
+        if (a is "send" or "clear" or "status")
+        {
+            normalized = a;
+            return true;
+        }
+
+        normalized = "";
+        return false;
+    }
+
+    /// <summary>
+    /// 校验并钳制 15.0 CASSIE 可选参数 <c>priority</c>（默认 0，钳制 -1000..1000）与
+    /// <c>glitch_scale</c>（默认 1，钳制 0..10）；传入 NaN / Infinity 返回 <c>false</c>。
+    /// </summary>
+    public static bool TryNormalizeCassieParams(
+        float? priority,
+        float? glitchScale,
+        out float normalizedPriority,
+        out float normalizedGlitchScale)
+    {
+        normalizedPriority = 0f;
+        normalizedGlitchScale = 1f;
+
+        if (priority.HasValue)
+        {
+            float p = priority.Value;
+            if (float.IsNaN(p) || float.IsInfinity(p))
+                return false;
+            normalizedPriority = Math.Max(-1000f, Math.Min(1000f, p));
+        }
+
+        if (glitchScale.HasValue)
+        {
+            float g = glitchScale.Value;
+            if (float.IsNaN(g) || float.IsInfinity(g))
+                return false;
+            normalizedGlitchScale = Math.Max(0f, Math.Min(10f, g));
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 根据 <c>translation</c> 与 <c>isSubtitles</c> 选择 15.0 <c>CassieTtsPayload</c> 字幕模式：
+    /// 有自定义译文走 <c>Custom</c>；否则 <c>isSubtitles == true</c> 走 <c>Automatic</c>；其余走 <c>None</c>。
+    /// </summary>
+    public static CassieSubtitleSelection SelectCassieSubtitleMode(string? translation, bool isSubtitles)
+    {
+        if (!string.IsNullOrWhiteSpace(translation))
+            return CassieSubtitleSelection.Custom;
+        return isSubtitles ? CassieSubtitleSelection.Automatic : CassieSubtitleSelection.None;
+    }
+
+    /// <summary>构造规整的 15.0 CASSIE 播报队列只读快照（清洗非有限浮点并截断队列预览长度）。</summary>
+    public static CassieStatusSnapshot BuildCassieStatus(
+        bool isSpeaking,
+        CassieAnnouncementSummary? current,
+        IEnumerable<CassieAnnouncementSummary>? queued,
+        int maxQueuedPreview = DefaultMaxCassieQueuedPreview)
+    {
+        int cap = maxQueuedPreview < 0 ? 0 : maxQueuedPreview;
+        var preview = new List<CassieAnnouncementSummary>();
+        int totalQueued = 0;
+
+        if (queued != null)
+        {
+            foreach (var item in queued)
+            {
+                if (item == null)
+                    continue;
+                totalQueued++;
+                if (preview.Count < cap)
+                    preview.Add(SanitizeCassieSummary(item));
+            }
+        }
+
+        return new CassieStatusSnapshot
+        {
+            is_speaking = isSpeaking,
+            queue_count = totalQueued,
+            current = current != null ? SanitizeCassieSummary(current) : null,
+            queued = preview,
+        };
+    }
+
+    private static CassieAnnouncementSummary SanitizeCassieSummary(CassieAnnouncementSummary src)
+    {
+        double pri = double.IsNaN(src.priority) || double.IsInfinity(src.priority)
+            ? 0.0
+            : Math.Round(src.priority, 3, MidpointRounding.AwayFromZero);
+        if (pri == 0.0) pri = 0.0;
+
+        return new CassieAnnouncementSummary
+        {
+            content = src.content ?? "",
+            priority = pri,
+            play_background = src.play_background,
+            glitch_scale = RoundNonNegative(src.glitch_scale, 3),
         };
     }
 

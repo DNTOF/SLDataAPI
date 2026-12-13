@@ -85,6 +85,7 @@
 
 在保留 14.x 全部既有字段兼容的前提下，**仅 15.0 构建可用**以下扩展字段：
 
+- **`round`**：在保留既有 `players`（`Player.ReadyList`，含假人）不变的前提下，额外追加 `authenticated_players`（`Player.AuthenticatedList`，仅真实已认证玩家）与 `dummies`（`Player.DummyList`）。
 - **`generators`**：保留既有 `total`、`engaged` 与 `list`，额外补充：
   - 顶层分类计数：`scp079_total`、`scp079_engaged`、`emergency_total`、`emergency_engaged`；
   - `list[*]` 单台扩展字段：`type`（如 `"Scp079Generator"` / `"EmergencyGenerator"`）、`is_emergency`、`zone`、`position: { x, y, z }`；应急发电机另附 `emergency: { warhead_countdown, forced_countdown, was_activated, post_warhead_time, post_warhead_activation_seconds }`。
@@ -129,6 +130,10 @@
 - **仅 15.0 构建可用安全行为**：
   - 门操作（`action: "doors"`）：`scope=all` / `scope=all_not_list` 自动跳过 `DummyDoor` 与标记 `IgnoreRemoteAdmin` 的 `NonInteractableDoor`，响应附带 `skipped` 计数；单门查找在 `DoorName`/`NameTag` 未命中时回退匹配对象名与房间名（如 `Garage`、`SzGarage`、`HczCheckpointC`、`BulkDoor`）。
   - 电梯操作（`action: "elevators"`）：`scope=all` 过滤已销毁/预制体电梯并自动跳过地表小波次重生演出电梯（`MiniwaveElevatorChamber` / `SzMiniwaveSpawn*`），响应附带 `skipped` 计数（显式按 `elevator_type` 指定时仍允许操作）；无楼层门（0 层）的电梯统一计入 `invalid` 跳过。
+  - **广播台屏幕与状态控制（`action: "intercom"`）**：基于 `IntercomRoom` 与 `IntercomDisplay`（须至少提供以下参数之一；广播台缺失返回 `409 intercom_not_found`，显示屏未就绪返回 `409 intercom_display_unavailable`）：
+    - `display_text`（字符串，≤ 512 字符）：覆盖广播台实体显示屏文案（`IntercomRoom.OverrideDisplayText`）；传入空串 `""` 清除覆盖并恢复游戏原生状态文案；
+    - `reset`（布尔）：设为 `true` 时立即将广播台重置为 `Ready` 状态并清零冷却；
+    - `cooldown_seconds`（非负浮点，上限 `600`）：设置冷却秒数（`0` 等效立即 `Ready`）；成功返回最新 `intercom` 状态快照。
 
 *English*: On SCP:SL 15.0 builds, `/control/map/status` extends `generators` with `type`/`is_emergency`/`zone`/`position`/`emergency` and per-type totals, and adds read-only `intercom` and `facilities_15` snapshots (doors by wrapper type, linked doors, barbed wire/metal gate hazards, and `landline_phones`). `/control/map/layout` and `/control/map/export` use true `WorldspaceBounds` for non-grid surface rooms and add `has_grid`, `not_aligned_with_grid`, `sublevels`, `generators`, and `facilities_15`. Bulk door/elevator commands skip `DummyDoor`/`IgnoreRemoteAdmin` doors and `MiniwaveElevatorChamber` elevators and report `skipped`.
 
@@ -165,12 +170,12 @@
 |---|---|---|
 | `list` | 无 | 返回 `{ available, managed_count, max_managed: 16, server_total_canvases, entries: [...] }`（不含 IP） |
 | `show` | `key`（1..64 位 `[A-Za-z0-9._:-]`）、`text`（≤ 2048 字符）；可选 `target`（省略 / `all` / `*` 表示全局，否则单播真实已连接玩家，Host/NPC/假人返回 `409 display_unsupported_target`）、`visible`（默认 `true`）、`duration`（秒，`0` 表示本回合内持久，上限 `3600`）、`persist_across_rounds`（默认 `false`）、`anchor`（9 宫格：`top_left`/`top_center`/`top_right`/`middle_left`/`center`/`middle_right`/`bottom_left`/`bottom_center`/`bottom_right`，默认 `top_center`）、`font`（15.0 全部 22 个官方 `FontType`，默认 `Default`）、`font_style`（`Normal`/`Bold`/`Italic`/`BoldAndItalic`）、`font_size`（`8..120`，默认 `20`）、`color`（默认 `#FFFFFF`）、`background_color`（默认半透明深色，支持 `none`/`transparent`）、`border_color`、`border_width`（`0..16`）、`border_radius`（`0..64`，默认 `6`）、`padding`（`0..100`，默认 `10`）、`max_width_percent`（`10..100`，默认 `60`）、`opacity`（`0..1`，默认 `1`）、`offset_x`/`offset_y`（`-50..50`）、`sort_order`（`-1000..1000`） | 创建或覆盖同 `key` 画布；新键超限返回 `409 display_limit_reached`；`DisplayKitManager` 未就绪返回 `503 display_kit_unavailable` |
-| `update` | `key`；至少提供 `text` / `color` / `background_color` / `opacity` / `visible` / `duration` 之一 | 原地增量更新已有画布（经 `UpdateCanvasMessage` 零闪烁同步）；不存在返回 `404 display_not_found` |
+| `update` | `key`；至少提供 `text` / `font_size` / `color` / `background_color` / `opacity` / `sort_order` / `visible` / `duration` 之一 | 原地增量更新已有画布（经 `UpdateCanvasMessage` 零闪烁同步）；不存在返回 `404 display_not_found` |
 | `visibility` | `key`、`visible`（布尔） | 切换指定托管画布显隐（同步更新 `DefaultVisibility` 并兜底构建握手窗口期）；不存在返回 `404 display_not_found` |
 | `remove` | `key` | 销毁并移除单个托管画布；不存在返回 `404 display_not_found` |
 | `clear` | 无 | 销毁全部由 SLDataAPI 托管的画布（不影响其它插件创建的画布） |
 
-> 生命周期说明：单玩家画布在目标离线时自动回收槽位；`persist_across_rounds: false` 的画布在 `WaitingForPlayers` 回合切换时自动清理；插件停用或重载时销毁全部托管画布并取消到期协程。客户端本地 HUD 开关与 `DisplayKitElements` 选项可覆盖显示。
+> 权限与生命周期说明：`/control/cassie`（`action: "status"`）、`/control/admin/outline`（`action: "list"`）与 `/control/admin/display`（`action: "list"`）在 15.0 构建下均支持只读 `endpoints_override`（`{ read: true, write: false }`），并经顶层 JSON 键值扫描防止嵌套/转义字段伪造绕过；写操作审计会自动摘要超过 200 字符的长文本。单玩家画布在目标离线或下发瞬间断连时自动回收槽位；`persist_across_rounds: false` 的画布在 `WaitingForPlayers` 回合切换时自动清理；插件停用或重载时销毁全部托管画布并取消到期协程。客户端本地 HUD 开关与 `DisplayKitElements` 选项可覆盖显示。
 
 ### 4.4 语音流与对讲机控制 / Voice Stream & Intercom Control
 

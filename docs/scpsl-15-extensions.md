@@ -1,0 +1,189 @@
+# SCP:SL 15.0 扩展接口、事件与配置说明 / SCP:SL 15.0 Extensions, Events & Configuration
+
+> 本文档说明 SLDataAPI 针对 **SCP:SL 15.0（LabAPI 1.2）** 提供的扩展字段、设施快照、低频 WebSocket 事件、别名映射与配置项。
+> 全部扩展严格保持向后兼容：**在 SCP:SL 14.x（LabAPI 1.1）构建与运行时中，既有 HTTP/WebSocket JSON 字段、端点行为与配置默认值均保持完全不变。**
+>
+> *English*: This document specifies the extensions provided by SLDataAPI for **SCP:SL 15.0 (LabAPI 1.2)** — covering additive JSON fields, facility snapshots, low-frequency WebSocket events, alias mappings, and configuration options. Backward compatibility is strict: **on SCP:SL 14.x (LabAPI 1.1), existing JSON schemas, endpoint behavior, and configuration defaults remain completely unchanged.**
+
+---
+
+## 1. 可用性边界 / Availability Matrix
+
+文中各项扩展按生效条件分为两类，请在客户端做好缺省容错：
+
+| 标注 / Tag | 含义 / Meaning | SCP:SL 14.x 行为 / 14.x Behavior |
+|---|---|---|
+| **仅 15.0 构建可用**（`SCPSL15`） | 仅在针对 SCP:SL 15.0 托管程序集（`Northwood.SCPSL.dll` / LabAPI 1.2）编译出的产物中启用 | 字段/事件/配置逻辑不生效，响应结构与 14.x 基线一致 |
+| **15.0 运行时可用**（反射探测） | 运行时经缓存反射探测 15.0 游戏类型或角色状态 | 14.x 宿主或非对应角色下返回 `null` 并从 JSON 中省略，不报错 |
+
+---
+
+## 2. 玩家与数据接口扩展 / Player & Data Endpoint Extensions
+
+### 2.1 `GET /get_sl_data`（`players[*]`）
+
+以下字段仅在 **15.0 运行时可用**（14.x 或非对应实体自动省略，不含 IP）：
+
+| 字段 / Field | 类型 / Type | 条件与说明 / Condition & Description |
+|---|---|---|
+| `on_landline` | `bool` | 玩家当前是否正在使用设施座机通话（探测 `LandlineCallManager.SyncPhoneUsers`；14.x 省略） |
+| `scp953` | `object` | 仅玩家角色为 `Scp953` 时输出精简摘要：`{ is_disguised, disguise_role?, essence, max_essence, is_hunting, pounce_state }` |
+| `vehicle` | `object` | 仅玩家角色为 `DrivableChaosCar` 时输出精简载具摘要：`{ type: "DrivableChaosCar", seat_mode: "driver_only", has_health: false, yaw, is_braking, free_flight, scale }`；同时该玩家的 `x`/`y`/`z` 自动修正为载具真实世界坐标 |
+
+### 2.2 `POST /control/player/data`
+
+| 字段 / Field | 类型 / Type | 可用范围 / Availability | 说明 / Description |
+|---|---|---|---|
+| `is_global_intercom_enabled` | `bool` | **仅 15.0 构建可用** | 是否开启全局广播台权限（`Player.IsGlobalIntercomEnabled`） |
+| `noclip_active` | `bool` | **仅 15.0 构建可用** | 是否正在穿墙飞行中（`Player.IsNoclipActive`，与既有权限字段 `noclip` 区分） |
+| `last_role` | `string` | **仅 15.0 构建可用** | 上一个角色枚举名（`Player.LastRole`，无历史角色时省略） |
+| `room_sublevel` | `string` | **仅 15.0 构建可用** | 位于多楼层房间（`MultiLevelRoomIdentifier`，如 `Hcz049` / `HczWarhead`）时的垂直子层名（`Main` / `NukeSilo` / `Hcz049Sublevel`；非多层房间省略） |
+| `on_landline` | `bool` | **15.0 运行时可用** | 玩家是否处于座机通话中（14.x 省略） |
+| `scp953` | `object` | **15.0 运行时可用** | 仅 `Scp953` 角色输出完整状态块（伪装进度与目标角色/名称、窃取昵称与单位 ID、Essence 精粹与回复状态、`FoxHunt` / `Bewitch` / `Pounce` 技能状态、`grapple_decision` 与被擒拿目标昵称/角色/PlayerId，不含 IP） |
+| `chaos_car` | `object` | **15.0 运行时可用** | 仅 `DrivableChaosCar` 角色输出完整载具状态块（`is_vehicle: true`、`seat_mode: "driver_only"`、`has_health: false`、`has_sync_frame`、`driver`、`position`、`yaw`、`is_braking`、`steering_angle`、`free_flight`、`scale`、`motor_torque`、`brake_torque`）；顶层 `position`/`room`/`zone` 同步修正为载具真实位置 |
+| `items[*].flags` | `string[]` | **仅 15.0 构建可用** | 物品属性标记（来自 `Item.TierFlags` / `InventorySystem.Items.ItemFlags`，按位拆分为字符串数组） |
+| `items[*].rarity` | `string` | **仅 15.0 构建可用** | 物品稀有度枚举名（`Item.Rarity` / `InventorySystem.Items.ItemRarity`） |
+
+```json
+// 示例：15.0 构建下 /control/player/data 中物品条目与多层子层片段（节选）
+{
+  "room": "Hcz049",
+  "room_sublevel": "Hcz049Sublevel",
+  "noclip": true,
+  "noclip_active": false,
+  "last_role": "Scientist",
+  "is_global_intercom_enabled": false,
+  "on_landline": true,
+  "items": [
+    { "type": "KeycardO5", "serial": 42, "flags": ["None"], "rarity": "Legendary" }
+  ]
+}
+```
+
+### 2.3 `POST /control/player/inventory`
+
+- **仅 15.0 构建可用**：`items[*]`（及 `action: "add"` 返回的 `added[*]`）在既有 `{ type, serial }` 基础上追加 `flags`（`string[]`）与 `rarity`（`string`）。14.x 构建仍仅输出 `{ type, serial }`。
+
+### 2.4 `POST /control/player/effects`（15.0 新状态效果别名）
+
+支持直接传入 15.0 规范效果名或以下别名（大小写不敏感；14.x 上对应效果不存在时仍按既有逻辑返回无效效果名）：
+
+| 别名 / Alias | 规范效果名 / Canonical Effect | 本地化显示（zh-CN / en） |
+|---|---|---|
+| `barbed_wire`、`wire` | `BarbedWire` | 铁丝网 / Barbed Wire |
+| `grapple`、`scp953grapple` | `Grappled` | 擒拿 / Grappled |
+| `hex`、`bewitched` | `Hexed` | 魅惑 / Hexed |
+| `mouse_lock`、`lockmouse` | `MouseLock` | 视角锁定 / Mouse Lock |
+
+*English*: On SCP:SL 15.0, `/get_sl_data` and `/control/player/data` expose additive `on_landline`, `scp953`, and `vehicle`/`chaos_car` blocks (auto-omitted on 14.x or non-matching roles; `DrivableChaosCar` positions/rooms/zones are resolved from vehicle state). 15.0 builds additionally expose `is_global_intercom_enabled`, `noclip_active`, `last_role`, `room_sublevel`, and item `flags`/`rarity`, plus aliases for the four new 15.0 status effects.
+
+---
+
+## 3. 地图、设施状态与设施控制扩展 / Map & Facility Extensions
+
+### 3.1 `POST /control/map/status`（仅 15.0 构建扩展）
+
+在保留 14.x 全部既有字段兼容的前提下，**仅 15.0 构建可用**以下扩展字段：
+
+- **`generators`**：保留既有 `total`、`engaged` 与 `list`，额外补充：
+  - 顶层分类计数：`scp079_total`、`scp079_engaged`、`emergency_total`、`emergency_engaged`；
+  - `list[*]` 单台扩展字段：`type`（如 `"Scp079Generator"` / `"EmergencyGenerator"`）、`is_emergency`、`zone`、`position: { x, y, z }`；应急发电机另附 `emergency: { warhead_countdown, forced_countdown, was_activated, post_warhead_time, post_warhead_activation_seconds }`。
+- **`intercom`**：基于 `IntercomRoom` 的只读广播台快照：
+  - `{ exists, state, in_use, remaining_time, bypass_mode, override_display_text, speaker }`；
+  - `speaker` 仅在 `state` 为 `"Starting"` 或 `"InUse"` 时填充 `{ nickname, userid, player_id }`（不含 IP），其余状态（含冷却/就绪期）恒为 `null`。
+- **`facilities_15`**：每回合缓存静态设施 + 实时动态汇总快照：
+  - `doors`：`{ total, by_type: { breakable, bulkhead, gate, checkpoint, cargo_elevator, elevator, non_interactable, dummy, other }, named_unmapped_tags: [...] }`；
+  - `linked_door_group_count` / `linked_door_groups`（`MultipleDoorController` 联动门组，如车库联动双门）；
+  - `barbed_wire_count` / `barbed_wire_hazards`（`BarbedWireHazard` 房间与坐标）；
+  - `metal_gate_count` / `metal_gate_hazards`（`MetalGateHazard` 房间与坐标）；
+  - `emergency_door_release_count`、`environmental_hazard_count`；
+  - `landline_phones`：`{ total, in_call, ringing, active_users, list: [{ name, state, room, zone, x, y, z }] }`（直接读取静态 `LandlinePhone.AllInstances` 与 `LandlineCallManager.SyncPhoneUsers` 计数）。
+
+> 说明：`/control/map/status` 的 `decontamination.server_time` 与 `scp914` 在 15.0 构建下已自动兼容 LabAPI 1.2 的 `Decontamination.ElapsedTime` 与 `Scp914Room`，对外 JSON 字段名保持不变。
+
+### 3.2 `POST /control/map/layout` 与 `POST /control/map/export`
+
+- **15.0 非网格地表房间布局**：对标记 `NotAlignedWithGrid == true` 的 15.0 地表房间（`SzExterior`、`SzGateA`、`SzGateB`、`SzCassie`、`SzGarage`），布局矩形直接使用 `WorldspaceBounds` 真实边界（避免 15 m 网格吸附失真）；网格对齐房间（含全部 14.x 房间）算法保持完全不变。
+- **仅 15.0 构建可用**以下增量字段：
+  - 房间明细（`layout.rooms[*]` 与 `export.actual_layout[*]`）：追加 `has_grid`、`not_aligned_with_grid`，以及多楼层房间（`MultiLevelRoomIdentifier`）的 `sublevels: ["Main", ...]`；
+  - `POST /control/map/export` 顶层追加 `generators`（含 `EmergencyGenerator`）与 `facilities_15`。
+
+### 3.3 `POST /control/map/facility`（新别名与 15.0 批量防护）
+
+- **房间别名（`lights` 与 15.0 门回退共用）**：双向兼容 `Outside` ↔ `SzExterior`，并新增别名：
+  - `SurfaceExterior` / `Surface` → `SzExterior` / `Outside`
+  - `SurfaceGateA` → `SzGateA`、`SurfaceGateB` → `SzGateB`
+  - `SurfaceCassie` / `Cassie` → `SzCassie`
+  - `SurfaceGarage` / `Garage` → `SzGarage`
+  - `CheckpointC` → `LczCheckpointC` / `HczCheckpointC`
+  - `Greenhouse2` / `VT01` → `LczGreenhouse2`
+- **电梯别名（`action: "elevators"`）**：除既有别名外新增：
+  - `LczC` / `LiftC` → `LczC01`、`LczC02`
+  - `Scp914` / `914` → `Scp914`
+  - `SzMiniwave` / `Miniwave` → `SzMiniwaveSpawn01`..`SzMiniwaveSpawn05`
+- **仅 15.0 构建可用安全行为**：
+  - 门操作（`action: "doors"`）：`scope=all` / `scope=all_not_list` 自动跳过 `DummyDoor` 与标记 `IgnoreRemoteAdmin` 的 `NonInteractableDoor`，响应附带 `skipped` 计数；单门查找在 `DoorName`/`NameTag` 未命中时回退匹配对象名与房间名（如 `Garage`、`SzGarage`、`HczCheckpointC`、`BulkDoor`）。
+  - 电梯操作（`action: "elevators"`）：`scope=all` 过滤已销毁/预制体电梯并自动跳过地表小波次重生演出电梯（`MiniwaveElevatorChamber` / `SzMiniwaveSpawn*`），响应附带 `skipped` 计数（显式按 `elevator_type` 指定时仍允许操作）；无楼层门（0 层）的电梯统一计入 `invalid` 跳过。
+
+*English*: On SCP:SL 15.0 builds, `/control/map/status` extends `generators` with `type`/`is_emergency`/`zone`/`position`/`emergency` and per-type totals, and adds read-only `intercom` and `facilities_15` snapshots (doors by wrapper type, linked doors, barbed wire/metal gate hazards, and `landline_phones`). `/control/map/layout` and `/control/map/export` use true `WorldspaceBounds` for non-grid surface rooms and add `has_grid`, `not_aligned_with_grid`, `sublevels`, `generators`, and `facilities_15`. Bulk door/elevator commands skip `DummyDoor`/`IgnoreRemoteAdmin` doors and `MiniwaveElevatorChamber` elevators and report `skipped`.
+
+---
+
+## 4. 语音流与对讲机控制 / Voice Stream & Intercom Control
+
+- **`on_landline`（15.0 运行时可用）**：语音 HTTP `/status` 的 `speakers[*]` 与语音 WebSocket `speaker` 帧均附带 `"on_landline": true|false`（14.x 或不可用时省略）。
+- **广播台有效频道与 SCP-939 拟声（仅 15.0 构建可用）**：
+  - `SendingVoiceMessage` 中依据 `Intercom.CheckPerms` 推导实际生效频道，人类、伪装 SCP-953、在广播台播放拟声录音的 SCP-939 及全局广播管理员发出的语音均归入 `Intercom`（频道值 `6`）；
+  - SCP-939 拟声录音使用独立 Opus 解码器槽位，与主麦克风并发时不串扰；
+  - `POST /control/admin/state` 携带 `intercom: true|false` 时，在 15.0 构建下直接切换 `Player.IsGlobalIntercomEnabled`。
+
+---
+
+## 5. WebSocket 事件扩展（`/ws/control`，仅 15.0 构建可用）
+
+以下全部事件与扩展字段均**仅在 15.0 构建下注册或附加**，遵循既有不含 IP 原则，并做逐项异常隔离与安全退订：
+
+### 5.1 既有事件扩展字段
+
+| 事件名 / Event | 15.0 构建新增字段 / 15.0-Only Fields | 说明 / Description |
+|---|---|---|
+| `player_died` | `damage_type`, `death_cause_code`, `death_cause_detail`（可选）, `death_cause` | 覆盖 `Scp953DamageHandler`（`slash`/`pounce`/`grappled`）、`TeslaDamageHandler`（`player_triggering`/`scp079`/`scp2176`/`custom`）及标准伤害处理器本地化死因 |
+| `generator_activated` | `zone`, `type`, `is_emergency`, `scp079_engaged`, `scp079_total`, `emergency_engaged`, `emergency_total` | 兼容既有 `room`/`engaged`/`total`，补充发电类型与分类计数 |
+
+### 5.2 新增低频事件（15 个）
+
+| 事件名 / Event | 来源（LabAPI 1.2） | 载荷关键字段 / Key Payload Fields |
+|---|---|---|
+| `player_leaving` | `PlayerEvents.Leaving` | `nickname`, `userid`, `player_id` |
+| `cassie_queued` | `ServerEvents.CassieQueuedAnnouncement` | `content`, `priority`, `play_background`, `glitch_scale` |
+| `cassie_played` | `ServerEvents.CassiePlayedAnnouncement` | 同上 |
+| `cassie_finished` | `ServerEvents.CassieFinishedAnnouncement` | 同上 |
+| `cassie_cancelled` | `ServerEvents.CassieCancelledAnnouncement` | 同上 |
+| `cassie_queue_cleared` | `ServerEvents.CassieClearedQueue` | `{}` |
+| `scp079_scan_started` | `Scp079Events.ScanStarted` | `nickname`, `userid`, `player_id`, `teams`, `zones` |
+| `scp079_scan_successful` | `Scp079Events.ScanSuccessful` | 同上 + `target_nickname`, `target_userid`, `target_player_id` |
+| `scp079_scan_failed` | `Scp079Events.ScanFailed` | `nickname`, `userid`, `player_id`, `teams`, `zones` |
+| `scp079_lost_signal_changed` | `Scp079Events.LostSignalChanged` | `nickname`, `userid`, `player_id`, `lost`, `lockout_duration` |
+| `scp096_attacked_player` | `Scp096Events.AttackedPlayer` | `nickname`, `userid`, `player_id`, `attack_type`, `is_tracked`, `target_*` |
+| `scp096_attacked_door` | `Scp096Events.AttackedDoor` | `nickname`, `userid`, `player_id`, `attack_type`, `door` |
+| `scp096_attacked_window` | `Scp096Events.AttackedWindow` | `nickname`, `userid`, `player_id`, `attack_type` |
+| `scp106_attacked` | `Scp106Events.Attacked` | `nickname`, `userid`, `player_id`, `is_traumatized`, `is_corroding`, `target_*` |
+| `thrown_keycard_interacted_door` | `ServerEvents.ThrownKeycardInteractedDoor` | `door`, `keycard_type`, `room`（可选）, 投掷者 `nickname`/`userid`/`player_id`（可选） |
+
+*English*: On SCP:SL 15.0 builds, `/ws/control` enriches `player_died` (with `Scp953DamageHandler` / `TeslaDamageHandler` localized death causes) and `generator_activated` (with `EmergencyGenerator` classification), and registers 15 low-frequency LabAPI 1.2 events (`player_leaving`, CASSIE lifecycle, SCP-079 scan/signal loss, SCP-096/106 attacks, and `thrown_keycard_interacted_door`) — all without IP fields.
+
+---
+
+## 6. 命中部位统计配置与规则 / Hitbox Statistics Configuration & Rules
+
+| 配置键 (`config.yml`) | 默认值 | 热重载 / Hot Reload | 可用范围 / Availability | 说明 / Description |
+|---|---|---|---|---|
+| `hitbox_fine_use_hitreg_event` | `false` | 支持 / Yes | **仅 15.0 构建可用** | 关闭时保持既有 Harmony 前置采集路径；开启时在 15.0 构建下优先订阅 LabAPI 1.2 原生事件 `PlayerEvents.HitregApplyingDamage` 并经有界短 TTL 队列对接 `PlayerEvents.Hurt`（订阅失败自动告警并回退 Harmony）。在 14.x 下保持忽略 |
+
+- **载具排除规则**：`DrivableChaosCar`（归属 `Team.OtherAlive`）与全部 `Scp*` 角色（含 `Scp953`）均自动排除于 `/get_hitbox_stats` 人体枪械命中统计之外。
+
+---
+
+## 7. 回放与录音 15.0 扩展 / Replay & Recording 15.0 Notes
+
+回合回放（`map.json`、`frames.jsonl`）与分轨语音录音（`speakers.json` v2）在 SCP:SL 15.0 下的新增字段与载具/伪装处理规则，详见 [danger-recordings-replay-plugins.md](danger-recordings-replay-plugins.md) 第 2.3 节与第 4.2–4.4 节。

@@ -27,7 +27,11 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin
     public override string Description => "SLDataAPI adapted-plugin registration sample (dntof.sample_adapted)";
     public override string Author => "DNT_OF";
     public override Version Version => new Version(1, 1, 0);
+#if SCPSL15
+    public override Version RequiredApiVersion => new Version(1, 2, 0);
+#else
     public override Version RequiredApiVersion => new Version(1, 1, 7);
+#endif
 
     public override void Enable()
     {

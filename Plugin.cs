@@ -36,7 +36,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     public override string Author => "DNT_OF";
     public override Version Version => new Version(2, 6, 5);
 #if SCPSL15
-    public override Version RequiredApiVersion => new Version(1, 2, 0);
+    public override Version RequiredApiVersion => new Version(2, 0, 0);
 #else
     public override Version RequiredApiVersion => new Version(1, 1, 7);
 #endif

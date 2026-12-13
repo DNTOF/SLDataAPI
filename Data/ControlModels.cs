@@ -413,3 +413,73 @@ public class OutlineRequest
     /// <summary>add 用：是否填充角色轮廓内部（默认 false）。</summary>
     public bool fill { get; set; }
 }
+
+/// <summary>POST /control/admin/display —— SCP:SL 15.0 DisplayKit 受控屏幕 UI 画布管理（仅 15.0 构建可用）。</summary>
+public class DisplayRequest
+{
+    /// <summary>操作：list | show | update | visibility | remove | clear。</summary>
+    public string action { get; set; } = "";
+
+    /// <summary>逻辑画布标识键（show / update / visibility / remove 必填，1..64 位 [A-Za-z0-9._:-]）。</summary>
+    public string key { get; set; } = "";
+
+    /// <summary>show 用：目标玩家标识（PlayerId / UserId / 昵称，不含 IP）；省略 / all / * 表示全局画布。</summary>
+    public string? target { get; set; }
+
+    /// <summary>show（必填）与 update（可选）：显示文本（上限 2048 字符）。</summary>
+    public string? text { get; set; }
+
+    /// <summary>visibility（必填）、show（可选默认 true）与 update（可选）：画布可见性。</summary>
+    public bool? visible { get; set; }
+
+    /// <summary>show / update 用：自动销毁时长（秒，0 或省略表示本回合内持久；上限 3600）。</summary>
+    public float? duration { get; set; }
+
+    /// <summary>show 用：是否跨回合保留（默认 false，在 WaitingForPlayers 自动清理）。</summary>
+    public bool persist_across_rounds { get; set; }
+
+    /// <summary>show 用：9 宫格屏幕锚点（top_left / top_center / top_right / middle_left / center / middle_right / bottom_left / bottom_center / bottom_right），默认 top_center。</summary>
+    public string? anchor { get; set; }
+
+    /// <summary>show 用：15.0 官方 DisplayKit 字体名（如 Default / LiberationSans / RobotoBold / RobotoMonoRegular），默认 Default。</summary>
+    public string? font { get; set; }
+
+    /// <summary>show 用：字形（Normal / Bold / Italic / BoldAndItalic），默认 Normal。</summary>
+    public string? font_style { get; set; }
+
+    /// <summary>show 用：字号（像素，默认 20，钳制 8..120）。</summary>
+    public float? font_size { get; set; }
+
+    /// <summary>show / update 用：文本颜色（#RGB / #RRGGBB / #RRGGBBAA），默认 #FFFFFF。</summary>
+    public string? color { get; set; }
+
+    /// <summary>show / update 用：卡片背景色（#RGB / #RRGGBB / #RRGGBBAA，或 none / transparent 透明），默认半透明深色。</summary>
+    public string? background_color { get; set; }
+
+    /// <summary>show 用：边框颜色（#RGB / #RRGGBB / #RRGGBBAA，或 none / transparent）。</summary>
+    public string? border_color { get; set; }
+
+    /// <summary>show 用：边框宽度（像素，默认 0，钳制 0..16）。</summary>
+    public float? border_width { get; set; }
+
+    /// <summary>show 用：圆角半径（像素，默认 6，钳制 0..64）。</summary>
+    public float? border_radius { get; set; }
+
+    /// <summary>show 用：卡片内边距（像素，默认 10，钳制 0..100）。</summary>
+    public float? padding { get; set; }
+
+    /// <summary>show 用：最大宽度百分比（默认 60，钳制 10..100）。</summary>
+    public float? max_width_percent { get; set; }
+
+    /// <summary>show / update 用：整体透明度（默认 1.0，钳制 0..1）。</summary>
+    public float? opacity { get; set; }
+
+    /// <summary>show 用：相对水平偏移百分比（默认 0，钳制 -50..50）。</summary>
+    public float? offset_x { get; set; }
+
+    /// <summary>show 用：相对垂直偏移百分比（默认 0，钳制 -50..50）。</summary>
+    public float? offset_y { get; set; }
+
+    /// <summary>show 用：UI 文档层级排序（默认 0，钳制 -1000..1000）。</summary>
+    public int? sort_order { get; set; }
+}

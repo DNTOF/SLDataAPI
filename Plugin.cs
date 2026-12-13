@@ -662,6 +662,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         UpdateChecker.Stop();
         HitboxStatsBridge.Disable();
         CommandOutputCapture.Shutdown();
+#if SCPSL15
+        DisplayKitService.Shutdown();
+#endif
 
         _enabledOnce = false;
         LogNoiseService.Stop();
@@ -698,6 +701,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ["userid"] = p.UserId ?? "",
         });
         ReportService.OnPlayersChanged(); // 举报下拉：玩家列表变化即时刷新
+#if SCPSL15
+        DisplayKitService.OnPlayerLeft(p);
+#endif
     }
 
     private void OnPlayerDeath(PlayerDeathEventArgs ev)
@@ -872,6 +878,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private void OnWaitingForPlayers()
     {
         HitboxStatsBridge.Reset();
+#if SCPSL15
+        DisplayKitService.ClearRoundScoped();
+#endif
         ReplayRecorder.EndRound(); // 兜底：若上一局经强制重启结束未触发 RoundEnded，此处后台定稿
         DataCollector.UpdateDataNow();
         MapLayoutService.Clear(); // 上一回合的地图布局失效

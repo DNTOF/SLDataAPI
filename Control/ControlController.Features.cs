@@ -381,6 +381,7 @@ public static partial class ControlController
 #if SCPSL15
             data["intercom"] = SafeValue<object>(ReadIntercomStatus);
             data["cassie"] = SafeValue<object>(ReadCassieStatus);
+            data["display_kit"] = SafeValue<object>(DisplayKitService.GetCompactStatus);
             data["facilities_15"] = SafeValue<object>(ScpSl15FacilityProbe.CollectSnapshot);
 #endif
             return (200, Json(true, "ok", data));
@@ -649,6 +650,282 @@ public static partial class ControlController
             play_background = ann.Payload.PlayBackground,
             glitch_scale = ann.GlitchScale,
         };
+
+    // ------------------------------------------------------------------
+    // /control/admin/display —— SCP:SL 15.0 DisplayKit 受控屏幕 UI 画布管理
+    // ------------------------------------------------------------------
+    private static (int, string) DisplayAction(string body)
+    {
+        var req = Parse<DisplayRequest>(body);
+        if (req == null || !DisplayKitPolicy.TryNormalizeAction(req.action, out string action))
+            return (400, Json(false, Localization.F(
+                "未知 action: {0}（支持 list / show / update / visibility / remove / clear）",
+                "Unknown action: {0} (supported: list / show / update / visibility / remove / clear)",
+                req?.action ?? ""), code: Localization.CodeInvalidArgument));
+
+        string key = "";
+        if (action is "show" or "update" or "visibility" or "remove")
+        {
+            if (!DisplayKitPolicy.TryValidateKey(req.key, out key))
+                return (400, Json(false, Localization.T(
+                    "无效或缺少 key（1..64 位，仅允许字母、数字、点、下划线、连字符与冒号）",
+                    "Missing or invalid key (1..64 chars; allowed: letters, digits, '.', '_', '-', ':')"),
+                    new { code = "invalid_display_key" }, code: "invalid_display_key"));
+        }
+
+        string? sanitizedText = null;
+        DisplayNormalizedStyle? style = null;
+        float duration = 0f;
+        bool hasDuration = false;
+        Color? updateTextColor = null;
+        bool updateBackground = false;
+        Color? updateBackgroundColor = null;
+        float? updateOpacity = null;
+        bool? updateVisible = null;
+
+        if (action == "show")
+        {
+            if (!DisplayKitPolicy.TrySanitizeText(req.text, allowEmpty: false, out string cleanText))
+                return (400, Json(false, Localization.F(
+                    "缺少有效 text 或超出长度上限（{0} 字符）",
+                    "Missing valid text or exceeds max length ({0} chars)",
+                    DisplayKitPolicy.MaxTextLength),
+                    new { code = "invalid_display_text", max_length = DisplayKitPolicy.MaxTextLength },
+                    code: "invalid_display_text"));
+            sanitizedText = cleanText;
+
+            if (!DisplayKitPolicy.TryNormalizeDuration(req.duration, out duration))
+                return (400, Json(false, Localization.F(
+                    "无效 duration（需为非负有限秒数，上限 {0}）",
+                    "Invalid duration (must be a non-negative finite number of seconds, max {0})",
+                    DisplayKitPolicy.MaxDurationSeconds), code: Localization.CodeInvalidArgument));
+
+            if (!DisplayKitPolicy.TryNormalizeStyle(
+                    req.anchor,
+                    req.font,
+                    req.font_style,
+                    req.font_size,
+                    req.color,
+                    req.background_color,
+                    req.border_color,
+                    req.border_width,
+                    req.border_radius,
+                    req.padding,
+                    req.max_width_percent,
+                    req.opacity,
+                    req.offset_x,
+                    req.offset_y,
+                    req.sort_order,
+                    out DisplayNormalizedStyle normalizedStyle,
+                    out string errField))
+            {
+                return (400, Json(false, Localization.F(
+                    "无效的 DisplayKit 样式参数: {0}",
+                    "Invalid DisplayKit style parameter: {0}", errField),
+                    new { code = "invalid_display_style", field = errField },
+                    code: "invalid_display_style"));
+            }
+            style = normalizedStyle;
+        }
+        else if (action == "update")
+        {
+            bool anyChange = false;
+            if (req.text != null)
+            {
+                if (!DisplayKitPolicy.TrySanitizeText(req.text, allowEmpty: false, out string cleanText))
+                    return (400, Json(false, Localization.F(
+                        "无效 text 或超出长度上限（{0} 字符）",
+                        "Invalid text or exceeds max length ({0} chars)",
+                        DisplayKitPolicy.MaxTextLength),
+                        new { code = "invalid_display_text", max_length = DisplayKitPolicy.MaxTextLength },
+                        code: "invalid_display_text"));
+                sanitizedText = cleanText;
+                anyChange = true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(req.color))
+            {
+                if (!DisplayKitPolicy.TryParseDisplayColor(req.color, allowTransparent: false, out _, out float tr, out float tg, out float tb, out float ta))
+                    return (400, Json(false, Localization.F("无效颜色: {0}", "Invalid color: {0}", req.color),
+                        new { code = "invalid_color" }, code: "invalid_color"));
+                updateTextColor = new Color(tr, tg, tb, ta);
+                anyChange = true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(req.background_color))
+            {
+                if (!DisplayKitPolicy.TryParseDisplayColor(req.background_color, allowTransparent: true, out bool transparent, out float br, out float bg, out float bb, out float ba))
+                    return (400, Json(false, Localization.F("无效背景色: {0}", "Invalid background color: {0}", req.background_color),
+                        new { code = "invalid_color" }, code: "invalid_color"));
+                updateBackground = true;
+                updateBackgroundColor = transparent ? (Color?)null : new Color(br, bg, bb, ba);
+                anyChange = true;
+            }
+
+            if (req.opacity.HasValue)
+            {
+                float op = req.opacity.Value;
+                if (float.IsNaN(op) || float.IsInfinity(op))
+                    return (400, Json(false, Localization.T("无效 opacity", "Invalid opacity"), code: Localization.CodeInvalidArgument));
+                updateOpacity = Math.Max(DisplayKitPolicy.MinOpacity, Math.Min(DisplayKitPolicy.MaxOpacity, op));
+                anyChange = true;
+            }
+
+            if (req.visible.HasValue)
+            {
+                updateVisible = req.visible.Value;
+                anyChange = true;
+            }
+
+            if (req.duration.HasValue)
+            {
+                if (!DisplayKitPolicy.TryNormalizeDuration(req.duration, out duration))
+                    return (400, Json(false, Localization.F(
+                        "无效 duration（需为非负有限秒数，上限 {0}）",
+                        "Invalid duration (must be a non-negative finite number of seconds, max {0})",
+                        DisplayKitPolicy.MaxDurationSeconds), code: Localization.CodeInvalidArgument));
+                hasDuration = true;
+                anyChange = true;
+            }
+
+            if (!anyChange)
+                return (400, Json(false, Localization.T(
+                    "action=update 至少需要提供 text / color / background_color / opacity / visible / duration 之一",
+                    "action=update requires at least one of text / color / background_color / opacity / visible / duration"),
+                    code: Localization.CodeInvalidArgument));
+        }
+        else if (action == "visibility")
+        {
+            if (!req.visible.HasValue)
+                return (400, Json(false, Localization.T(
+                    "action=visibility 需要布尔字段 visible",
+                    "action=visibility requires boolean field visible"),
+                    code: Localization.CodeInvalidArgument));
+        }
+
+        var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
+        {
+            if (action == "list")
+                return (200, Json(true, "ok", DisplayKitService.GetListStatus()));
+
+            if (action == "clear")
+            {
+                int cleared = DisplayKitService.ClearAll();
+                return (200, Json(true, Localization.F(
+                    "已清除 {0} 个托管 DisplayKit 画布",
+                    "Cleared {0} managed DisplayKit canvas(es)", cleared),
+                    new
+                    {
+                        cleared,
+                        status = DisplayKitService.GetCompactStatus(),
+                    }));
+            }
+
+            if (action == "remove")
+            {
+                if (!DisplayKitService.TryRemove(key, out int removedId))
+                    return (404, Json(false, Localization.F("未找到托管画布: {0}", "Managed canvas not found: {0}", key),
+                        new { code = "display_not_found", key }, code: "display_not_found"));
+
+                return (200, Json(true, Localization.F("已移除托管画布: {0}", "Removed managed canvas: {0}", key),
+                    new
+                    {
+                        key,
+                        canvas_id = removedId,
+                        removed = true,
+                    }));
+            }
+
+            if (action == "visibility")
+            {
+                if (!DisplayKitService.TrySetVisibility(key, req.visible!.Value, out DisplayKitEntryInfo? visInfo))
+                    return (404, Json(false, Localization.F("未找到托管画布: {0}", "Managed canvas not found: {0}", key),
+                        new { code = "display_not_found", key }, code: "display_not_found"));
+
+                return (200, Json(true, req.visible.Value
+                    ? Localization.F("已显示画布: {0}", "Shown canvas: {0}", key)
+                    : Localization.F("已隐藏画布: {0}", "Hidden canvas: {0}", key),
+                    visInfo!));
+            }
+
+            if (action == "update")
+            {
+                if (!DisplayKitService.TryUpdate(
+                        key,
+                        sanitizedText,
+                        updateTextColor,
+                        updateBackground,
+                        updateBackgroundColor,
+                        updateOpacity,
+                        updateVisible,
+                        hasDuration ? duration : (float?)null,
+                        out DisplayKitEntryInfo? updInfo))
+                {
+                    return (404, Json(false, Localization.F("未找到托管画布: {0}", "Managed canvas not found: {0}", key),
+                        new { code = "display_not_found", key }, code: "display_not_found"));
+                }
+
+                return (200, Json(true, Localization.F("已更新托管画布: {0}", "Updated managed canvas: {0}", key), updInfo!));
+            }
+
+            // action == "show"
+            if (!DisplayKitService.IsAvailable)
+                return (503, Json(false, Localization.T(
+                    "DisplayKit 运行时尚未就绪（DisplayKitManager 不可用或服务器未处于活动状态）",
+                    "DisplayKit runtime is not ready (DisplayKitManager unavailable or server inactive)"),
+                    new { code = "display_kit_unavailable" }, code: "display_kit_unavailable"));
+
+            Player? targetPlayer = null;
+            if (!DisplayKitPolicy.IsGlobalTarget(req.target))
+            {
+                targetPlayer = Player.Get(req.target!) ?? FindPlayerWithoutIp(req.target!);
+                if (targetPlayer == null)
+                    return (404, Json(false, Localization.F("未找到玩家: {0}", "Player not found: {0}", req.target),
+                        code: Localization.CodeNotFound));
+
+                if (!DisplayKitService.IsSupportedTargetPlayer(targetPlayer))
+                    return (409, Json(false, Localization.T(
+                        "目标玩家不支持单播 DisplayKit 画布（仅支持真实已连接客户端，不支持 Host / NPC / 假人）",
+                        "Target player does not support unicast DisplayKit canvases (requires a connected human client; Host / NPC / Dummy unsupported)"),
+                        new { code = "display_unsupported_target" }, code: "display_unsupported_target"));
+            }
+
+            bool initialVisible = req.visible ?? true;
+            if (!DisplayKitService.TryShow(
+                    key,
+                    sanitizedText!,
+                    targetPlayer,
+                    style!,
+                    duration,
+                    initialVisible,
+                    req.persist_across_rounds,
+                    out DisplayKitEntryInfo? shownInfo,
+                    out bool replaced,
+                    out bool limitReached))
+            {
+                if (limitReached)
+                    return (409, Json(false, Localization.F(
+                        "托管 DisplayKit 画布数已达上限（{0}）",
+                        "Managed DisplayKit canvas limit reached ({0})", DisplayKitPolicy.MaxManagedCanvases),
+                        new { code = "display_limit_reached", max = DisplayKitPolicy.MaxManagedCanvases },
+                        code: "display_limit_reached"));
+
+                return (500, Json(false, Localization.T("创建 DisplayKit 画布失败", "Failed to create DisplayKit canvas"),
+                    code: Localization.CodeInternalError));
+            }
+
+            return (200, Json(true, replaced
+                ? Localization.F("已替换托管画布: {0}", "Replaced managed canvas: {0}", key)
+                : Localization.F("已创建托管画布: {0}", "Created managed canvas: {0}", key),
+                new
+                {
+                    replaced,
+                    entry = shownInfo,
+                }));
+        }, out var err);
+
+        return err != null ? (400, Json(false, err.Message)) : (status, json);
+    }
 #endif
 
     /// <summary>

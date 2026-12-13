@@ -93,13 +93,16 @@
   - `speaker` 仅在 `state` 为 `"Starting"` 或 `"InUse"` 时填充 `{ nickname, userid, player_id }`（不含 IP），其余状态（含冷却/就绪期）恒为 `null`。
 - **`cassie`**：基于 `Announcer.IsSpeaking` 与 `CassieAnnouncementDispatcher` 的播报队列只读快照：
   - `{ is_speaking, queue_count, current: { content, priority, play_background, glitch_scale } | null, queued: [...] }`（`queued` 预览上限 20 条，`queue_count` 为实际总排队数）。
+- **`display_kit`**：基于 `DisplayKitManager` 与 SLDataAPI 托管画布表的精简只读状态摘要：
+  - `{ available, managed_count, max_managed: 16, server_total_canvases }`（不含其它插件的画布明细）。
 - **`facilities_15`**：每回合缓存静态设施 + 实时动态汇总快照：
   - `doors`：`{ total, by_type: { breakable, bulkhead, gate, checkpoint, cargo_elevator, elevator, non_interactable, dummy, other }, named_unmapped_tags: [...] }`；
   - `linked_door_group_count` / `linked_door_groups`（`MultipleDoorController` 联动门组，如车库联动双门）；
   - `barbed_wire_count` / `barbed_wire_hazards`（`BarbedWireHazard` 房间与坐标）；
   - `metal_gate_count` / `metal_gate_hazards`（`MetalGateHazard` 房间与坐标）；
   - `emergency_door_release_count`、`environmental_hazard_count`；
-  - `landline_phones`：`{ total, in_call, ringing, active_users, list: [{ name, state, room, zone, x, y, z }] }`（直接读取静态 `LandlinePhone.AllInstances` 与 `LandlineCallManager.SyncPhoneUsers` 计数）。
+  - `landline_phones`：`{ total, in_call, ringing, active_users, list: [{ name, state, room, zone, x, y, z }] }`（直接读取静态 `LandlinePhone.AllInstances` 与 `LandlineCallManager.SyncPhoneUsers` 计数）；
+  - `admin_toys`：`{ total, by_type: { text, primitive, light, interactable, speaker, waypoint, camera, shooting_target, capybara, other } }`（基于 `AdminToy.List` 统计当前场景中非预制体且未销毁的 AdminToys 分布）。
 
 > 说明：`/control/map/status` 的 `decontamination.server_time` 与 `scp914` 在 15.0 构建下已自动兼容 LabAPI 1.2 的 `Decontamination.ElapsedTime` 与 `Scp914Room`，对外 JSON 字段名保持不变。
 
@@ -131,7 +134,7 @@
 
 ---
 
-## 4. CASSIE 队列、玩家描边与语音控制 / CASSIE Queue, Player Outlines & Voice Control
+## 4. CASSIE 队列、玩家描边、DisplayKit 与语音控制 / CASSIE Queue, Outlines, DisplayKit & Voice Control
 
 ### 4.1 `POST /control/cassie`（仅 15.0 构建扩展）
 
@@ -145,16 +148,31 @@
 
 ### 4.2 `POST /control/admin/outline`（仅 15.0 构建可用）
 
-归属既有 `/control/admin/` 权限前缀（`admin` 默认可用、`duty` 默认拒绝；`add`/`remove`/`clear` 记入控制审计，`list` 只读；14.x 构建未注册该路径）。基于 LabAPI 1.2 `Player.TryAddOutline` / `TryRemoveOutline` / `RemoveAllOutlines`，仅适用于存活的第一人称角色（`IFpcRole`，否则返回 `409 outline_unsupported_role`）：
+归属既有 `/control/admin/` 权限前缀（`admin` 默认可用、`duty` 默认拒绝；`add`/`remove`/`clear` 记入控制审计，`list` 只读；14.x 构建未注册该路径）。基于 LabAPI 1.2 `Player.TryAddOutline` / `TryRemoveOutline` / `RemoveAllOutlines` 及 15.0 `Effects.Outlines` 可见性子类，仅适用于存活的第一人称角色（`IFpcRole`，否则返回 `409 outline_unsupported_role`）：
 
 | `action` | 必填 / 可选参数 | 说明 / Description |
 |---|---|---|
-| `list` | `target` | 返回该玩家当前激活描边清单 `{ nickname, userid, player_id, count, max: 16, outlines: [{ outline_id, priority, color, thickness, stencil_shrink, see_through_walls, fill }] }`（不含 IP） |
-| `add` | `target`；可选 `color`（默认 `#FFFF00`，支持 `#RGB`/`#RRGGBB`/`#RRGGBBAA`）、`thickness`（`0.1..10.0`，默认 `2.0`）、`stencil_shrink`（`0..1`，默认 `0`）、`priority`（`-100..100`，默认 `0`）、`see_through_walls`、`fill` | 单人上限 `16` 条（超限 `409 outline_limit_reached`）；因游戏底层按 `Priority` 排序去重，同玩家若已存在同优先级描边将返回 `409 outline_priority_conflict`；成功返回服务器分配的 `outline_id` |
+| `list` | `target` | 返回该玩家当前激活描边清单 `{ nickname, userid, player_id, count, max: 16, outlines: [{ outline_id, priority, color, thickness, stencil_shrink, see_through_walls, fill, visibility, visible_team?, excluded_roles?, visible_roles?, viewer_count? }] }`（不含 IP） |
+| `add` | `target`；可选 `color`（默认 `#FFFF00`，支持 `#RGB`/`#RRGGBB`/`#RRGGBBAA`）、`thickness`（`0.1..10.0`，默认 `2.0`）、`stencil_shrink`（`0..1`，默认 `0`）、`priority`（`-100..100`，默认 `0`）、`see_through_walls`、`fill`；可选按观众过滤：`visibility`（`all` 默认 \| `team` \| `roles` \| `viewers`）、`visible_team` + `excluded_roles`（`team` 模式）、`visible_roles`（`roles` 模式）、`viewers`（`viewers` 模式，玩家标识列表且不含 IP，上限 `64`） | 单人上限 `16` 条（超限 `409 outline_limit_reached`）；因游戏底层按 `Priority` 排序去重，同玩家若已存在同优先级描边将返回 `409 outline_priority_conflict`；按 `visibility` 自动实例化 `OutlineEffect` / `TeamBasedOutlineEffect` / `RoleBasedOutlineEffect` / `SelectionBasedOutlineEffect`，成功返回服务器分配的 `outline_id` 与可见性摘要 |
 | `remove` | `target`、`outline_id`（非负整数） | 按 ID 移除单条描边；不存在返回 `404 outline_not_found` |
 | `clear` | `target` | 清空目标玩家全部描边 |
 
-### 4.3 语音流与对讲机控制 / Voice Stream & Intercom Control
+### 4.3 `POST /control/admin/display`（仅 15.0 构建可用）
+
+归属既有 `/control/admin/` 权限前缀（`admin` 默认可用、`duty` 默认拒绝；`show`/`update`/`visibility`/`remove`/`clear` 记入控制审计，`list` 只读；14.x 构建未注册该路径）。基于 SCP:SL 15.0 原生 `DisplayKit`（Unity UIElements 网络同步屏幕画布），由 SLDataAPI 按逻辑 `key` 独立托管（上限 `16` 个，绝不触碰其它插件的画布）：
+
+| `action` | 必填 / 可选参数 | 说明 / Description |
+|---|---|---|
+| `list` | 无 | 返回 `{ available, managed_count, max_managed: 16, server_total_canvases, entries: [...] }`（不含 IP） |
+| `show` | `key`（1..64 位 `[A-Za-z0-9._:-]`）、`text`（≤ 2048 字符）；可选 `target`（省略 / `all` / `*` 表示全局，否则单播真实已连接玩家，Host/NPC/假人返回 `409 display_unsupported_target`）、`visible`（默认 `true`）、`duration`（秒，`0` 表示本回合内持久，上限 `3600`）、`persist_across_rounds`（默认 `false`）、`anchor`（9 宫格：`top_left`/`top_center`/`top_right`/`middle_left`/`center`/`middle_right`/`bottom_left`/`bottom_center`/`bottom_right`，默认 `top_center`）、`font`（15.0 全部 22 个官方 `FontType`，默认 `Default`）、`font_style`（`Normal`/`Bold`/`Italic`/`BoldAndItalic`）、`font_size`（`8..120`，默认 `20`）、`color`（默认 `#FFFFFF`）、`background_color`（默认半透明深色，支持 `none`/`transparent`）、`border_color`、`border_width`（`0..16`）、`border_radius`（`0..64`，默认 `6`）、`padding`（`0..100`，默认 `10`）、`max_width_percent`（`10..100`，默认 `60`）、`opacity`（`0..1`，默认 `1`）、`offset_x`/`offset_y`（`-50..50`）、`sort_order`（`-1000..1000`） | 创建或覆盖同 `key` 画布；新键超限返回 `409 display_limit_reached`；`DisplayKitManager` 未就绪返回 `503 display_kit_unavailable` |
+| `update` | `key`；至少提供 `text` / `color` / `background_color` / `opacity` / `visible` / `duration` 之一 | 原地增量更新已有画布（经 `UpdateCanvasMessage` 零闪烁同步）；不存在返回 `404 display_not_found` |
+| `visibility` | `key`、`visible`（布尔） | 切换指定托管画布显隐（同步更新 `DefaultVisibility` 并兜底构建握手窗口期）；不存在返回 `404 display_not_found` |
+| `remove` | `key` | 销毁并移除单个托管画布；不存在返回 `404 display_not_found` |
+| `clear` | 无 | 销毁全部由 SLDataAPI 托管的画布（不影响其它插件创建的画布） |
+
+> 生命周期说明：单玩家画布在目标离线时自动回收槽位；`persist_across_rounds: false` 的画布在 `WaitingForPlayers` 回合切换时自动清理；插件停用或重载时销毁全部托管画布并取消到期协程。客户端本地 HUD 开关与 `DisplayKitElements` 选项可覆盖显示。
+
+### 4.4 语音流与对讲机控制 / Voice Stream & Intercom Control
 
 - **`on_landline`（15.0 运行时可用）**：语音 HTTP `/status` 的 `speakers[*]` 与语音 WebSocket `speaker` 帧均附带 `"on_landline": true|false`（14.x 或不可用时省略）。
 - **广播台有效频道与 SCP-939 拟声（仅 15.0 构建可用）**：

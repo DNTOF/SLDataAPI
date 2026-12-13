@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## [v2.6.5-preview_MEGAPATCH] - 2026-12-13
 
-### 2.6.5p（2.6.5-preview）— SCP:SL 15.0 预览适配与探测
+### 2.6.5p（2.6.5-preview，代号 MEGAPATCH）— SCP:SL 15.0 预览适配与探测
 
-本预发布版本（`2.6.5p` / `2.6.5-preview`，程序集版本 `2.6.5.0`）面向 SCP:SL 15.0 public-beta（拆包程序集与 LabAPI 1.2）做预览适配与探测，已完成 14.2.8 / 15.0 双目标编译与纯逻辑单元测试验证，保持对 SCP:SL 14.x / LabAPI 1.1.7 的向后兼容；下列 15.0 运行时新特性与接口表现均属**预览适配，尚待真实 SCP:SL 15.0 专用服务器实服验证**：
+本预发布版本（`2.6.5p` / `2.6.5-preview`，程序集版本 `2.6.5.0`）面向 SCP:SL 15.0 public-beta（拆包程序集与 LabAPI 2.0.0）做预览适配与探测，已完成 14.2.8 / 15.0 双目标编译与纯逻辑单元测试验证，保持对 SCP:SL 14.x / LabAPI 1.1.7 的向后兼容；并已完成本机 SCP:SL 15.0 实服空服启动、数据面、WS 控制面与核心安全加固验证；真人进服场景（客户端画面渲染、单播、玩家描边、SCP-953、混沌装甲车、语音转发等）仍属预览验证，下列条目中标注“待 15.0 实服验证”的部分以此为准：
 
 - **15.0 拆包程序集条件编译与引用（`SLDataAPI.csproj`、`Plugin.cs`）**：按 `$(SCPSL_DIR)` 文件存在性条件引入 `Northwood.SCPSL`、`Northwood.Versioning`、`DigitalDust`、`Northwood.Centrals`、`Northwood.UnityTools` 以及仅 15.0 DisplayKit 所需的 `UnityEngine.UIElementsModule` / `UnityEngine.TextRenderingModule`（全部 `Private=false`），并在检测到 `Northwood.SCPSL.dll` 时自动定义 `SCPSL15` 编译常量；`Plugin.RequiredApiVersion` 按编译目标自动切换（15.0 构建为 `2.0.0`，14.x 构建保持 `1.1.7`），旧版 14.x 编译环境无需额外配置。
 - **跨拆包反射查找与迁移别名（`Services/ReflectionLookup.cs`、`Capture/CommandOutputCapture.cs`）**：`FindType` 自动识别并剥离旧版程序集限定名（`Assembly-CSharp` / `Assembly-CSharp-firstpass`），按 15.0 拆包与 14.x 程序集优先级跨程序集解析，内置 15 对 14.x ↔ 15.0 迁移/改名类型双向别名（涵盖 `ItemType`、`ItemCategory`、`ItemTierFlags`↔`InventorySystem.Items.ItemFlags`、`BreakableWindow`↔`MapGeneration.Spawnables.BreakableGlass`、`DecontaminationController` 内嵌枚举/阶段外提、`Scp914`↔`Scp914Room`、`ParticleDisruptorItem`↔`ParticleDisruptorFirearm`、`PocketDimension`↔`PocketDimensionRoom`、`TeslaDamageHandler`、`CentralServer`、`ItemIdentifier`、`ItemSerialGenerator`、`LastHumanTracker`），新增 `FindFirstType` 与 `FindFirstMember`；`CommandOutputCapture` 的 `CommandSender` 查找同步接入跨程序集回退。

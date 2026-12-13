@@ -382,3 +382,34 @@ public class TerminalExecRequest
     /// <summary>可选：timeout_seconds 的兼容短名（当 timeout_seconds 未指定时采用）。</summary>
     public int? timeout { get; set; }
 }
+
+/// <summary>POST /control/admin/outline —— SCP:SL 15.0 玩家描边高亮控制（仅 15.0 构建可用）。</summary>
+public class OutlineRequest
+{
+    /// <summary>目标玩家标识（PlayerId / UserId / 昵称，不按 IP 匹配）。</summary>
+    public string target { get; set; } = "";
+
+    /// <summary>操作：list | add | remove | clear。</summary>
+    public string action { get; set; } = "";
+
+    /// <summary>remove 用：由 add / list 返回的服务器描边 ID（非负整数）。</summary>
+    public int? outline_id { get; set; }
+
+    /// <summary>add 用：颜色（#RGB / #RRGGBB / #RRGGBBAA），默认 #FFFF00。</summary>
+    public string? color { get; set; }
+
+    /// <summary>add 用：线宽（默认 2.0，钳制 0.1..10.0）。</summary>
+    public float? thickness { get; set; }
+
+    /// <summary>add 用：模板收缩（默认 0.0，钳制 0.0..1.0）。</summary>
+    public float? stencil_shrink { get; set; }
+
+    /// <summary>add 用：优先级（默认 0，钳制 -100..100；同玩家不得与现有激活描边重复）。</summary>
+    public int? priority { get; set; }
+
+    /// <summary>add 用：是否穿墙可见（默认 false）。</summary>
+    public bool see_through_walls { get; set; }
+
+    /// <summary>add 用：是否填充模型内部（默认 false）。</summary>
+    public bool fill { get; set; }
+}

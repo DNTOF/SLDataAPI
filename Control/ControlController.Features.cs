@@ -479,6 +479,168 @@ public static partial class ControlController
         return ScpSl15FacilityLogic.BuildCassieStatus(speaking, curSummary, queuedList);
     }
 
+    // ------------------------------------------------------------------
+    // /control/admin/outline —— SCP:SL 15.0 玩家描边高亮控制（list | add | remove | clear）
+    // ------------------------------------------------------------------
+    private static (int, string) PlayerOutlineAction(string body)
+    {
+        var req = Parse<OutlineRequest>(body);
+        if (req == null || string.IsNullOrWhiteSpace(req.target))
+            return (400, Json(false, Localization.T("缺少 target 字段", "Missing target field"), code: Localization.CodeInvalidArgument));
+        if (!ScpSl15FacilityLogic.TryNormalizeOutlineAction(req.action, out string action))
+            return (400, Json(false, Localization.F("未知 action: {0}（支持 list / add / remove / clear）",
+                "Unknown action: {0} (supported: list / add / remove / clear)", req.action), code: Localization.CodeInvalidArgument));
+
+        float r = 1f, g = 1f, b = 0f, a = 1f;
+        float thickness = 2.0f, shrink = 0.0f;
+        int priority = 0;
+
+        if (action == "add")
+        {
+            string colorStr = string.IsNullOrWhiteSpace(req.color) ? "#FFFF00" : req.color!.Trim();
+            if (!FeatureInputRules.TryParseColor(colorStr, out r, out g, out b, out a, out bool isReset) || isReset)
+                return (400, Json(false, Localization.F("无效颜色: {0}（支持 #RGB / #RRGGBB / #RRGGBBAA）",
+                    "Invalid color: {0} (supported: #RGB / #RRGGBB / #RRGGBBAA)", req.color),
+                    new { code = "invalid_color" }, code: "invalid_color"));
+
+            if (!ScpSl15FacilityLogic.TryNormalizeOutlineParams(
+                    req.thickness, req.stencil_shrink, req.priority,
+                    out thickness, out shrink, out priority))
+                return (400, Json(false, Localization.T("无效的描边参数（thickness / stencil_shrink / priority）",
+                    "Invalid outline parameters (thickness / stencil_shrink / priority)"), code: Localization.CodeInvalidArgument));
+        }
+        else if (action == "remove")
+        {
+            if (!req.outline_id.HasValue || req.outline_id.Value < 0)
+                return (400, Json(false, Localization.T("action=remove 需要非负整数 outline_id",
+                    "action=remove requires a non-negative integer outline_id"), code: Localization.CodeInvalidArgument));
+        }
+
+        var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
+        {
+            var p = Player.Get(req.target) ?? FindPlayerWithoutIp(req.target);
+            if (p == null)
+                return (404, Json(false, Localization.F("未找到玩家: {0}", "Player not found: {0}", req.target),
+                    code: Localization.CodeNotFound));
+
+            var fpcRole = p.ReferenceHub?.roleManager?.CurrentRole as PlayerRoles.FirstPersonControl.IFpcRole;
+            var ctrl = fpcRole?.FpcModule?.CharacterModelInstance?.OutlineController;
+            if (ctrl == null)
+                return (409, Json(false, Localization.T("目标玩家当前角色不支持描边（需存活的第一人称角色）",
+                    "Target player's current role does not support outlines (requires an active first-person role)"),
+                    new { code = "outline_unsupported_role", role = p.Role.ToString() },
+                    code: "outline_unsupported_role"));
+
+            switch (action)
+            {
+                case "list":
+                {
+                    var items = new List<object>();
+                    foreach (var oe in ctrl.AllActiveOutlines)
+                    {
+                        if (oe == null) continue;
+                        var c = oe.OutlineColor;
+                        items.Add(new
+                        {
+                            outline_id = oe.OutlineId,
+                            priority = oe.Priority,
+                            color = ScpSl15FacilityLogic.FormatColorHex(c.r, c.g, c.b, c.a),
+                            thickness = Math.Round(oe.OutlineThickness, 2),
+                            stencil_shrink = Math.Round(oe.StencilShrink, 3),
+                            see_through_walls = oe.SeeThroughWalls,
+                            fill = oe.Fill,
+                        });
+                    }
+                    return (200, Json(true, "ok", new
+                    {
+                        nickname = p.Nickname ?? "",
+                        userid = p.UserId ?? "",
+                        player_id = p.PlayerId,
+                        count = items.Count,
+                        max = ScpSl15FacilityLogic.MaxOutlinesPerPlayer,
+                        outlines = items,
+                    }));
+                }
+
+                case "add":
+                {
+                    var activePriorities = new List<int>();
+                    foreach (var oe in ctrl.AllActiveOutlines)
+                    {
+                        if (oe != null)
+                            activePriorities.Add(oe.Priority);
+                    }
+
+                    if (activePriorities.Count >= ScpSl15FacilityLogic.MaxOutlinesPerPlayer)
+                        return (409, Json(false, Localization.F("目标玩家描边数已达上限（{0}）",
+                            "Target player has reached the outline limit ({0})", ScpSl15FacilityLogic.MaxOutlinesPerPlayer),
+                            new { code = "outline_limit_reached", max = ScpSl15FacilityLogic.MaxOutlinesPerPlayer },
+                            code: "outline_limit_reached"));
+
+                    if (ScpSl15FacilityLogic.HasOutlinePriorityConflict(activePriorities, priority))
+                        return (409, Json(false, Localization.F("目标玩家已存在优先级为 {0} 的描边，请更换 priority 或先移除/清空",
+                            "Target player already has an active outline with priority {0}; choose a different priority or remove/clear first", priority),
+                            new { code = "outline_priority_conflict", priority },
+                            code: "outline_priority_conflict"));
+
+                    var effect = new Effects.Outlines.OutlineEffect(
+                        priority,
+                        new Color(r, g, b, a),
+                        thickness,
+                        shrink,
+                        req.see_through_walls,
+                        req.fill,
+                        null);
+
+                    if (!p.TryAddOutline(effect))
+                        return (409, Json(false, Localization.T("添加描边失败（角色状态不可用）",
+                            "Failed to add outline (character state unavailable)"),
+                            code: Localization.CodeConflict));
+
+                    return (200, Json(true, Localization.T("已添加玩家描边", "Player outline added"), new
+                    {
+                        outline_id = effect.OutlineId,
+                        priority,
+                        color = ScpSl15FacilityLogic.FormatColorHex(r, g, b, a),
+                        thickness = Math.Round(thickness, 2),
+                        stencil_shrink = Math.Round(shrink, 3),
+                        see_through_walls = req.see_through_walls,
+                        fill = req.fill,
+                    }));
+                }
+
+                case "remove":
+                {
+                    int oid = req.outline_id!.Value;
+                    if (!p.TryRemoveOutline(oid))
+                        return (404, Json(false, Localization.F("未找到描边 ID: {0}", "Outline ID not found: {0}", oid),
+                            new { code = "outline_not_found", outline_id = oid },
+                            code: "outline_not_found"));
+
+                    return (200, Json(true, Localization.T("已移除玩家描边", "Player outline removed"), new
+                    {
+                        outline_id = oid,
+                        removed = true,
+                    }));
+                }
+
+                case "clear":
+                {
+                    p.RemoveAllOutlines();
+                    return (200, Json(true, Localization.T("已清空玩家全部描边", "Cleared all outlines on player"), new
+                    {
+                        cleared = true,
+                    }));
+                }
+
+                default:
+                    return (400, Json(false, Localization.T("未知 action", "Unknown action"), code: Localization.CodeInvalidArgument));
+            }
+        }, out var err);
+
+        return err != null ? (400, Json(false, err.Message)) : (status, json);
+    }
+
     private static CassieAnnouncementSummary ToCassieSummary(global::Cassie.CassieAnnouncement ann) =>
         new CassieAnnouncementSummary
         {

@@ -579,6 +579,110 @@ public static class ScpSl15FacilityLogic
         };
     }
 
+    public const int MaxOutlinesPerPlayer = 16;
+
+    /// <summary>校验并规整 15.0 <c>/control/admin/outline</c> 的 <c>action</c>（支持 <c>list</c>/<c>add</c>/<c>remove</c>/<c>clear</c>）。</summary>
+    public static bool TryNormalizeOutlineAction(string? rawAction, out string normalized)
+    {
+        if (string.IsNullOrWhiteSpace(rawAction))
+        {
+            normalized = "";
+            return false;
+        }
+
+        string a = rawAction!.Trim().ToLowerInvariant();
+        if (a is "list" or "add" or "remove" or "clear")
+        {
+            normalized = a;
+            return true;
+        }
+
+        normalized = "";
+        return false;
+    }
+
+    /// <summary>
+    /// 校验并钳制 15.0 玩家描边参数：
+    ///   - <c>thickness</c>（默认 2.0，钳制 0.1..10.0）；
+    ///   - <c>stencilShrink</c>（默认 0.0，钳制 0.0..1.0）；
+    ///   - <c>priority</c>（默认 0，钳制 -100..100）。
+    /// 非有限浮点返回 <c>false</c>。
+    /// </summary>
+    public static bool TryNormalizeOutlineParams(
+        float? thickness,
+        float? stencilShrink,
+        int? priority,
+        out float normalizedThickness,
+        out float normalizedShrink,
+        out int normalizedPriority)
+    {
+        normalizedThickness = 2.0f;
+        normalizedShrink = 0.0f;
+        normalizedPriority = 0;
+
+        if (thickness.HasValue)
+        {
+            float t = thickness.Value;
+            if (float.IsNaN(t) || float.IsInfinity(t))
+                return false;
+            normalizedThickness = Math.Max(0.1f, Math.Min(10.0f, t));
+        }
+
+        if (stencilShrink.HasValue)
+        {
+            float s = stencilShrink.Value;
+            if (float.IsNaN(s) || float.IsInfinity(s))
+                return false;
+            normalizedShrink = Math.Max(0.0f, Math.Min(1.0f, s));
+        }
+
+        if (priority.HasValue)
+        {
+            normalizedPriority = Math.Max(-100, Math.Min(100, priority.Value));
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 检查同优先级描边冲突：15.0 游戏底层 <c>OutlineEffectController._activeOutlines</c> 为按 <c>Priority</c>
+    /// 排序的 <c>SortedSet&lt;OutlineEffect&gt;</c>（<c>CompareTo</c> 仅比较 <c>Priority</c>），
+    /// 重复优先级会导致集合去重与列表失配；在新增前校验可彻底规避。
+    /// </summary>
+    public static bool HasOutlinePriorityConflict(IEnumerable<int>? activePriorities, int candidatePriority)
+    {
+        if (activePriorities == null)
+            return false;
+
+        foreach (int p in activePriorities)
+        {
+            if (p == candidatePriority)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>将归一化 RGBA（0..1）格式化为大写十六进制色值（不透明输出 <c>#RRGGBB</c>，半透明输出 <c>#RRGGBBAA</c>）。</summary>
+    public static string FormatColorHex(float r, float g, float b, float a)
+    {
+        byte rb = ClampColorByte(r);
+        byte gb = ClampColorByte(g);
+        byte bb = ClampColorByte(b);
+        byte ab = ClampColorByte(a);
+        return ab == 255
+            ? $"#{rb:X2}{gb:X2}{bb:X2}"
+            : $"#{rb:X2}{gb:X2}{bb:X2}{ab:X2}";
+    }
+
+    private static byte ClampColorByte(float v)
+    {
+        if (float.IsNaN(v) || float.IsInfinity(v) || v <= 0f)
+            return 0;
+        if (v >= 1f)
+            return 255;
+        return (byte)Math.Round(v * 255f, MidpointRounding.AwayFromZero);
+    }
+
     /// <summary>
     /// 按优先级从候选门列表匹配目标门（返回 <see cref="DoorCandidate.Index"/>，未命中返回 -1）：
     ///   1. <c>DoorName</c> 精确匹配（非 None）；

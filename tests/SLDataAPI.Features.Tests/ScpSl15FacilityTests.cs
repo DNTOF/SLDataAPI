@@ -440,4 +440,54 @@ public sealed class ScpSl15FacilityTests
         Assert.Null(idle.current);
         Assert.Empty(idle.queued);
     }
+
+    // ────────────── 15.0 玩家描边参数规整与优先级冲突检测（Outlines） ──────────────
+
+    [Theory]
+    [InlineData("list", true, "list")]
+    [InlineData("ADD", true, "add")]
+    [InlineData(" Remove ", true, "remove")]
+    [InlineData("clear", true, "clear")]
+    [InlineData("", false, "")]
+    [InlineData(null, false, "")]
+    [InlineData("edit", false, "")]
+    public void TryNormalizeOutlineAction_ValidatesActions(string? raw, bool expectedOk, string expected)
+    {
+        Assert.Equal(expectedOk, ScpSl15FacilityLogic.TryNormalizeOutlineAction(raw, out string norm));
+        Assert.Equal(expected, norm);
+    }
+
+    [Fact]
+    public void TryNormalizeOutlineParams_ClampsBoundsAndRejectsNonFinite()
+    {
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeOutlineParams(null, null, null, out float t0, out float s0, out int p0));
+        Assert.Equal(2.0f, t0);
+        Assert.Equal(0.0f, s0);
+        Assert.Equal(0, p0);
+
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeOutlineParams(50f, 5f, 999, out float t1, out float s1, out int p1));
+        Assert.Equal(10.0f, t1);
+        Assert.Equal(1.0f, s1);
+        Assert.Equal(100, p1);
+
+        Assert.True(ScpSl15FacilityLogic.TryNormalizeOutlineParams(0f, -1f, -999, out float t2, out float s2, out int p2));
+        Assert.Equal(0.1f, t2);
+        Assert.Equal(0.0f, s2);
+        Assert.Equal(-100, p2);
+
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeOutlineParams(float.NaN, 0f, 0, out _, out _, out _));
+        Assert.False(ScpSl15FacilityLogic.TryNormalizeOutlineParams(2f, float.PositiveInfinity, 0, out _, out _, out _));
+    }
+
+    [Fact]
+    public void OutlineHelpers_DetectPriorityConflictAndFormatHexColor()
+    {
+        Assert.False(ScpSl15FacilityLogic.HasOutlinePriorityConflict(null, 0));
+        Assert.False(ScpSl15FacilityLogic.HasOutlinePriorityConflict(new[] { 1, 2, 5 }, 0));
+        Assert.True(ScpSl15FacilityLogic.HasOutlinePriorityConflict(new[] { 1, 0, 5 }, 0));
+
+        Assert.Equal("#FF0080", ScpSl15FacilityLogic.FormatColorHex(1f, 0f, 128f / 255f, 1f));
+        Assert.Equal("#00FF0080", ScpSl15FacilityLogic.FormatColorHex(0f, 1f, 0f, 128f / 255f));
+        Assert.Equal("#00000000", ScpSl15FacilityLogic.FormatColorHex(float.NaN, -1f, float.NegativeInfinity, 0f));
+    }
 }

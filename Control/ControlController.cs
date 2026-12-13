@@ -104,6 +104,9 @@ public static partial class ControlController
                 // SERVER · Administration
                 "/control/admin/teleport" => PlayerAction(body, "teleport"),
                 "/control/admin/state" => PlayerAction(body, "state"),
+#if SCPSL15
+                "/control/admin/outline" => PlayerOutlineAction(body),
+#endif
                 // SERVER · Broadcasting / Staff Chat
                 "/control/broadcast" => BroadcastAction(body),
                 "/control/staffchat" => StaffChatAction(body),
@@ -258,6 +261,8 @@ public static partial class ControlController
 #if SCPSL15
                 case "/control/cassie":
                     return string.Equals(Parse<CassieRequest>(body)?.action?.Trim(), "status", StringComparison.OrdinalIgnoreCase);
+                case "/control/admin/outline":
+                    return string.Equals(Parse<OutlineRequest>(body)?.action?.Trim(), "list", StringComparison.OrdinalIgnoreCase);
 #endif
                 case "/control/plugins/slplayer":
                     return Parse<SlPlayerRequest>(body)?.action is "status" or "list";

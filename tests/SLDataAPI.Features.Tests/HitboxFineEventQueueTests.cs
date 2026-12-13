@@ -162,4 +162,36 @@ public class HitboxFineEventQueueTests
         queue.Clear();
         Assert.Equal(0, queue.Count);
     }
+
+    [Fact]
+    public void TryDequeue_WithExpectedCoarse_SkipsMismatchedOrphanHintsAndMatchesExactCoarse()
+    {
+        long now = 2000;
+        var queue = new HitboxFineEventQueue(ttlMs: 250, clockMs: () => now);
+
+        // 模拟第 1 颗弹丸命中 Head（被其它插件在 Hurting 取消而未触发 Hurt），第 2 颗弹丸命中 Chest 并触发 Hurt
+        var orphanHead = new HitboxFineHint("Head", 0, 0.95, 0.0);
+        var actualChest = new HitboxFineHint("Chest", 1, 0.72, 0.04);
+        var actualLimb = new HitboxFineHint("Arm.L", 5, 0.68, -0.25);
+
+        queue.Enqueue(10, 20, orphanHead, HitboxCoarse.Head);
+        queue.Enqueue(10, 20, actualChest, HitboxCoarse.Body);
+        queue.Enqueue(10, 20, actualLimb, HitboxCoarse.Limb);
+
+        // 出队期望 Body：自动跳过错区孤儿 Head，精确匹配 Chest
+        Assert.True(queue.TryDequeue(10, 20, HitboxCoarse.Body, out var gotBody));
+        Assert.Same(actualChest, gotBody);
+        Assert.Equal(1, queue.Count);
+
+        // 后续出队期望 Limb：精确匹配 Arm.L
+        Assert.True(queue.TryDequeue(10, 20, HitboxCoarse.Limb, out var gotLimb));
+        Assert.Same(actualLimb, gotLimb);
+        Assert.Equal(0, queue.Count);
+
+        // 无匹配项时排空孤儿条目并返回 false，避免脏数据残留
+        queue.Enqueue(10, 20, new HitboxFineHint("Head", 0), HitboxCoarse.Head);
+        Assert.False(queue.TryDequeue(10, 20, HitboxCoarse.Limb, out var miss));
+        Assert.Null(miss);
+        Assert.Equal(0, queue.Count);
+    }
 }

@@ -193,15 +193,17 @@ public static class VoiceService
         }
         if (samples <= 0) return;
 
-        // 15.0 广播台生效频道修正：SendingVoiceMessage 触发早于 ValidateReceive，
-        // 当玩家（含 15.0 在广播台播放拟声录音的 SCP-939、伪装 SCP-953 或全局广播管理员）
-        // 满足 Intercom.CheckPerms 时，实际播报频道为 VoiceChatChannel.Intercom；14.x 保持原值。
+        // 15.0 生效频道修正（对齐 StandardVoiceModule.ValidateReceive 优先级）：
+        // SendingVoiceMessage 触发早于 ValidateReceive；回合结算阶段（RoundSummary.SummaryActive）
+        // 除 Mimicry 外优先映射为 RoundSummary，非结算阶段满足 Intercom.CheckPerms 时映射为 Intercom；14.x 保持原值。
         byte effectiveChannel = (byte)msg.Channel;
 #if SCPSL15
         try
         {
-            bool intercomBroadcast = PlayerRoles.Voice.Intercom.CheckPerms(speaker, msg.Channel);
-            effectiveChannel = ScpSl15Compat.ResolveEffectiveVoiceChannel((byte)msg.Channel, intercomBroadcast);
+            bool roundSummaryActive = global::RoundSummary.SummaryActive;
+            bool intercomBroadcast = !roundSummaryActive && PlayerRoles.Voice.Intercom.CheckPerms(speaker, msg.Channel);
+            effectiveChannel = ScpSl15Compat.ResolveEffectiveVoiceChannel(
+                (byte)msg.Channel, intercomBroadcast, roundSummaryActive);
         }
         catch { /* 忽略 */ }
 #endif

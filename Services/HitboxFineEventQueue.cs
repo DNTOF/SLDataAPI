@@ -51,11 +51,13 @@ public sealed class HitboxFineEventQueue
     private readonly struct TimedHint
     {
         public readonly HitboxFineHint Hint;
+        public readonly HitboxCoarse? ExpectedCoarse;
         public readonly long EnqueuedMs;
 
-        public TimedHint(HitboxFineHint hint, long enqueuedMs)
+        public TimedHint(HitboxFineHint hint, HitboxCoarse? expectedCoarse, long enqueuedMs)
         {
             Hint = hint;
+            ExpectedCoarse = expectedCoarse;
             EnqueuedMs = enqueuedMs;
         }
     }
@@ -93,7 +95,14 @@ public sealed class HitboxFineEventQueue
     }
 
     /// <summary>将一次命中提示按攻击者 / 受击者 netId 入队；超期或超限时自动淘汰旧条目。</summary>
-    public void Enqueue(uint attackerNetId, uint victimNetId, HitboxFineHint? hint)
+    public void Enqueue(uint attackerNetId, uint victimNetId, HitboxFineHint? hint) =>
+        Enqueue(attackerNetId, victimNetId, hint, expectedCoarse: null);
+
+    /// <summary>
+    /// 将一次命中提示（含可选预期粗分区）按攻击者 / 受击者 netId 入队；超期或超限时自动淘汰旧条目。
+    /// 携带 <paramref name="expectedCoarse"/> 后，出队校验可跳过因 <c>Hurting</c> 取消或致死后残余弹丸留下的错区孤儿提示。
+    /// </summary>
+    public void Enqueue(uint attackerNetId, uint victimNetId, HitboxFineHint? hint, HitboxCoarse? expectedCoarse)
     {
         if (hint == null)
             return;
@@ -131,13 +140,27 @@ public sealed class HitboxFineEventQueue
                 _totalCount--;
             }
 
-            q.Enqueue(new TimedHint(hint, now));
+            q.Enqueue(new TimedHint(hint, expectedCoarse, now));
             _totalCount++;
         }
     }
 
     /// <summary>按 FIFO 顺序取出一条未过期的命中提示；不存在或均已过期时返回 false。</summary>
-    public bool TryDequeue(uint attackerNetId, uint victimNetId, out HitboxFineHint? hint)
+    public bool TryDequeue(uint attackerNetId, uint victimNetId, out HitboxFineHint? hint) =>
+        TryDequeueInternal(attackerNetId, victimNetId, expectedCoarse: null, out hint);
+
+    /// <summary>
+    /// 按 FIFO 顺序取出一条未过期且粗分区与 <paramref name="expectedCoarse"/> 匹配的命中提示；
+    /// 自动跳过队首已过期或粗分区不匹配的孤儿提示，防止被取消的命中错配到下一枪。
+    /// </summary>
+    public bool TryDequeue(uint attackerNetId, uint victimNetId, HitboxCoarse expectedCoarse, out HitboxFineHint? hint) =>
+        TryDequeueInternal(attackerNetId, victimNetId, expectedCoarse, out hint);
+
+    private bool TryDequeueInternal(
+        uint attackerNetId,
+        uint victimNetId,
+        HitboxCoarse? expectedCoarse,
+        out HitboxFineHint? hint)
     {
         hint = null;
         long now = _clockMs();
@@ -152,13 +175,16 @@ public sealed class HitboxFineEventQueue
             {
                 TimedHint item = q.Dequeue();
                 _totalCount--;
-                if (!IsExpired(item.EnqueuedMs, now))
-                {
-                    if (q.Count == 0)
-                        _queues.Remove(key);
-                    hint = item.Hint;
-                    return true;
-                }
+                if (IsExpired(item.EnqueuedMs, now))
+                    continue;
+                if (expectedCoarse.HasValue && item.ExpectedCoarse.HasValue &&
+                    item.ExpectedCoarse.Value != expectedCoarse.Value)
+                    continue;
+
+                if (q.Count == 0)
+                    _queues.Remove(key);
+                hint = item.Hint;
+                return true;
             }
 
             _queues.Remove(key);

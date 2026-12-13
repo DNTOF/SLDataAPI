@@ -247,12 +247,32 @@ public static class ScpSl15Compat
     ///     实际播报频道会被游戏提升为 <c>VoiceChatChannel.Intercom (6)</c>；
     ///   - 其余情况保持原始频道值不变。
     /// </summary>
-    public static byte ResolveEffectiveVoiceChannel(byte rawChannel, bool intercomBroadcast)
+    public static byte ResolveEffectiveVoiceChannel(byte rawChannel, bool intercomBroadcast) =>
+        ResolveEffectiveVoiceChannel(rawChannel, intercomBroadcast, roundSummaryActive: false);
+
+    /// <summary>
+    /// 计算语音包在服务端实际生效的广播频道（完整版，对齐 <c>StandardVoiceModule.ValidateReceive</c> 优先级）：
+    ///   - 回合结算阶段（<c>RoundSummary.SummaryActive</c>）优先于 <c>Intercom.CheckPerms</c>：
+    ///     除 <c>Mimicry (7)</c> 保持原频道外，其余非 <c>None</c> 频道均切换为 <c>RoundSummary (5)</c>；
+    ///   - 非结算阶段满足 <c>Intercom.CheckPerms</c> 时提升为 <c>Intercom (6)</c>；
+    ///   - 其余情况保持原始频道值不变。
+    /// </summary>
+    public static byte ResolveEffectiveVoiceChannel(byte rawChannel, bool intercomBroadcast, bool roundSummaryActive)
     {
         const byte VoiceChatChannelNone = 0;
+        const byte VoiceChatChannelRoundSummary = 5;
         const byte VoiceChatChannelIntercom = 6;
-        if (intercomBroadcast && rawChannel != VoiceChatChannelNone)
+        const byte VoiceChatChannelMimicry = 7;
+
+        if (rawChannel == VoiceChatChannelNone)
+            return VoiceChatChannelNone;
+
+        if (roundSummaryActive)
+            return rawChannel == VoiceChatChannelMimicry ? VoiceChatChannelMimicry : VoiceChatChannelRoundSummary;
+
+        if (intercomBroadcast)
             return VoiceChatChannelIntercom;
+
         return rawChannel;
     }
 

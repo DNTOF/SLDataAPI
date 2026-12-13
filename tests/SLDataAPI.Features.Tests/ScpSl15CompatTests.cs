@@ -306,6 +306,20 @@ public class ScpSl15CompatTests : IDisposable
     }
 
     [Theory]
+    [InlineData(1, true, true, 5)]   // 回合结算阶段优先于 Intercom（Proximity -> RoundSummary）
+    [InlineData(3, true, true, 5)]   // 回合结算阶段 ScpChat -> RoundSummary
+    [InlineData(7, true, true, 7)]   // 回合结算阶段 SCP-939 Mimicry 保持 Mimicry（对齐 StandardVoiceModule）
+    [InlineData(7, true, false, 6)]  // 非结算阶段 SCP-939 广播台拟声 -> Intercom
+    [InlineData(0, true, true, 0)]   // None 保持 None
+    public void ResolveEffectiveVoiceChannel_RespectsRoundSummaryPrecedenceOverIntercom(
+        byte rawChannel, bool intercomBroadcast, bool roundSummaryActive, byte expected)
+    {
+        Assert.Equal(
+            expected,
+            ScpSl15Compat.ResolveEffectiveVoiceChannel(rawChannel, intercomBroadcast, roundSummaryActive));
+    }
+
+    [Theory]
     [InlineData(null, new string[0])]
     [InlineData("", new string[0])]
     [InlineData("None", new string[0])]

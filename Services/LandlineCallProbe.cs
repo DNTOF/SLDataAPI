@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Threading;
 
@@ -27,6 +28,8 @@ public static class LandlineCallProbe
     private static int _cacheState;
     private static IDictionary? _cachedStaticDict;
     private static MemberInfo? _cachedMember;
+    private static readonly ConcurrentDictionary<Type, MethodInfo?> FallbackContainsKeyCache = new();
+    private static readonly ConcurrentDictionary<Type, PropertyInfo?> FallbackCountCache = new();
 
     /// <summary>当前运行时是否探测到座机通话管理器的 <c>SyncPhoneUsers</c> 成员。</summary>
     public static bool IsAvailable => EnsureProbed() >= 2;
@@ -81,10 +84,14 @@ public static class LandlineCallProbe
             if (syncPhoneUsersObj is IDictionary dict)
                 return dict.Contains(referenceHub);
 
-            MethodInfo? containsKey = syncPhoneUsersObj.GetType().GetMethod(
-                "ContainsKey",
-                BindingFlags.Public | BindingFlags.Instance);
-            if (containsKey != null && containsKey.GetParameters().Length == 1)
+            MethodInfo? containsKey = FallbackContainsKeyCache.GetOrAdd(
+                syncPhoneUsersObj.GetType(),
+                t =>
+                {
+                    MethodInfo? m = t.GetMethod("ContainsKey", BindingFlags.Public | BindingFlags.Instance);
+                    return m != null && m.GetParameters().Length == 1 ? m : null;
+                });
+            if (containsKey != null)
             {
                 object? res = containsKey.Invoke(syncPhoneUsersObj, new[] { referenceHub });
                 if (res is bool b)
@@ -110,9 +117,13 @@ public static class LandlineCallProbe
             if (syncPhoneUsersObj is ICollection col)
                 return col.Count;
 
-            PropertyInfo? countProp = syncPhoneUsersObj.GetType().GetProperty(
-                "Count",
-                BindingFlags.Public | BindingFlags.Instance);
+            PropertyInfo? countProp = FallbackCountCache.GetOrAdd(
+                syncPhoneUsersObj.GetType(),
+                t =>
+                {
+                    PropertyInfo? p = t.GetProperty("Count", BindingFlags.Public | BindingFlags.Instance);
+                    return p != null && p.GetIndexParameters().Length == 0 ? p : null;
+                });
             if (countProp?.GetValue(syncPhoneUsersObj) is int c)
                 return c;
         }

@@ -431,4 +431,50 @@ public class WriteDetectionTests
         Assert.False(EndpointAcl.IsAllowed(dutyReadOnlyDisplay, "/control/admin/outline",
             EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"add\",\"target\":\"1\"}", scpsl15: true)));
     }
+
+    [Fact]
+    public void WriteDetection_FailsClosedOnTrailingGarbageAndInvalidPrimitives()
+    {
+        // 尾随杂字符或拼接第二个 JSON 对象必须 fail-closed 视为写操作
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"action\":\"list\"}{\"action\":\"clear\"}",
+            scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"action\":\"list\"} trailing",
+            scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/state",
+            "{\"target\":\"1\"} garbage"));
+
+        // 未加引号的非法标识符不得被当成 action 字符串放行
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"action\":list}",
+            scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/cassie",
+            "{\"action\":status}",
+            scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"action\":true}",
+            scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"action\":123}",
+            scpsl15: true));
+
+        // 合法数字/布尔原语在 /control/admin/state 下仍精确判定，非法原语 fail-closed
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/state", "{\"target\":\"1\",\"health\":75.5}"));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/state", "{\"target\":\"1\",\"godmode\":false}"));
+        Assert.False(EndpointAcl.IsWriteOperation("/control/admin/state", "{\"target\":\"1\",\"health\":null}  \r\n"));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/state", "{\"target\":\"1\",\"other\":invalid_token}"));
+
+        // 合法尾部空白允许通过只读判定；/control/map/facility 的 intercom 动作恒为写操作
+        Assert.False(EndpointAcl.IsWriteOperation("/control/admin/display", " { \"action\" : \"list\" } \n", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/map/facility", "{\"action\":\"intercom\",\"display_text\":\"hi\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/map/facility", "{\"action\":\"intercom\",\"reset\":true}", scpsl15: false));
+    }
 }

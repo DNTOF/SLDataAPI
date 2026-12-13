@@ -78,21 +78,22 @@ public static class WsEventBridge
     {
         if (!_registered) return;
         _registered = false;
-        LabApi.Events.Handlers.PlayerEvents.Banned -= OnBanned;
-        LabApi.Events.Handlers.PlayerEvents.Kicked -= OnKicked;
-        LabApi.Events.Handlers.PlayerEvents.Escaped -= OnEscaped;
-        LabApi.Events.Handlers.PlayerEvents.ChangedRole -= OnChangedRole;
-        LabApi.Events.Handlers.PlayerEvents.ReportedPlayer -= OnReportedPlayer;
-        LabApi.Events.Handlers.PlayerEvents.ReportedCheater -= OnReportedCheater;
-        LabApi.Events.Handlers.ServerEvents.WaveRespawned -= OnWaveRespawned;
-        LabApi.Events.Handlers.ServerEvents.LczDecontaminationStarted -= OnDecontaminationStarted;
-        LabApi.Events.Handlers.ServerEvents.GeneratorActivated -= OnGeneratorActivated;
-        LabApi.Events.Handlers.ServerEvents.CassieQueuedScpTermination -= OnScpTermination;
-        LabApi.Events.Handlers.WarheadEvents.Started -= OnWarheadStarted;
-        LabApi.Events.Handlers.WarheadEvents.Stopped -= OnWarheadStopped;
-        LabApi.Events.Handlers.WarheadEvents.Detonated -= OnWarheadDetonated;
+        // LabAPI 1.2 LabEvent.Remove 内部按优先级直接索引字典，所有基础与 15.0 扩展事件均逐项异常隔离，
+        // 防止半启动失败或未订阅事件退订抛 KeyNotFoundException 阻断其余事件与插件停用清理。
+        SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.Banned -= OnBanned);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.Kicked -= OnKicked);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.Escaped -= OnEscaped);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.ChangedRole -= OnChangedRole);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.ReportedPlayer -= OnReportedPlayer);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.ReportedCheater -= OnReportedCheater);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.WaveRespawned -= OnWaveRespawned);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.LczDecontaminationStarted -= OnDecontaminationStarted);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.GeneratorActivated -= OnGeneratorActivated);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.CassieQueuedScpTermination -= OnScpTermination);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.WarheadEvents.Started -= OnWarheadStarted);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.WarheadEvents.Stopped -= OnWarheadStopped);
+        SafeUnsubscribe(() => LabApi.Events.Handlers.WarheadEvents.Detonated -= OnWarheadDetonated);
 #if SCPSL15
-        // LabAPI 1.2 LabEvent.Remove 内部按优先级直接索引字典，逐项异常隔离防止某一项退订失败阻断其余清理
         SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.Leaving -= OnPlayerLeaving);
         SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.CassieQueuedAnnouncement -= OnCassieQueued);
         SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.CassiePlayedAnnouncement -= OnCassiePlayed);
@@ -309,6 +310,12 @@ public static class WsEventBridge
             ["reason"] = reason,
         });
 
+    private static void SafeUnsubscribe(Action action)
+    {
+        try { action(); }
+        catch { /* 停用阶段退订异常一律忽略 */ }
+    }
+
 #if SCPSL15
     // ────────────── SCP:SL 15.0 / LabAPI 1.2 扩展低频事件 ──────────────
 
@@ -319,12 +326,6 @@ public static class WsEventBridge
         {
             Log.Warn($"[SLDataAPI] 订阅 15.0 事件 {eventName} 失败（已忽略，不影响其余功能）: {ex.Message}");
         }
-    }
-
-    private static void SafeUnsubscribe(Action action)
-    {
-        try { action(); }
-        catch { /* 停用阶段退订异常一律忽略 */ }
     }
 
     private static void OnPlayerLeaving(PlayerLeavingEventArgs ev)

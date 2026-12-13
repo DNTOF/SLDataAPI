@@ -116,6 +116,11 @@ public class LandlineCallProbeTests
         Assert.False(LandlineCallProbe.EvaluateIsOnLandline(custom, hubB));
         Assert.Equal(1, LandlineCallProbe.EvaluateActiveUserCount(custom));
 
+        // 重复调用命中缓存后的反射元数据依然一致
+        custom.Add(hubB);
+        Assert.True(LandlineCallProbe.EvaluateIsOnLandline(custom, hubB));
+        Assert.Equal(2, LandlineCallProbe.EvaluateActiveUserCount(custom));
+
         var broken = new ThrowingLookupContainer();
         Assert.Null(LandlineCallProbe.EvaluateIsOnLandline(broken, hubA));
         Assert.Null(LandlineCallProbe.EvaluateActiveUserCount(broken));

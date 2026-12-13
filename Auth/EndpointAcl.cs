@@ -548,7 +548,12 @@ public static class EndpointAcl
         {
             SkipWs(json, ref i);
             if (i >= len) return false;
-            if (json[i] == '}') return true;
+            if (json[i] == '}')
+            {
+                i++;
+                SkipWs(json, ref i);
+                return i == len;
+            }
 
             if (!TryReadJsonString(json, ref i, out string key))
                 return false;
@@ -581,8 +586,10 @@ public static class EndpointAcl
                     i++;
                 if (i == start) return false;
                 string raw = json.Substring(start, i - start);
-                bool isNull = string.Equals(raw, "null", StringComparison.OrdinalIgnoreCase);
-                props[key] = new JsonTopLevelValue(isNull, isNull ? null : raw);
+                if (!IsValidJsonPrimitive(raw, out bool isNull))
+                    return false;
+                // 非字符串原语（true/false/数字/null）绝不写入 StringValue，防止未加引号标识符被误当动作字符串
+                props[key] = new JsonTopLevelValue(isNull, null);
             }
 
             SkipWs(json, ref i);
@@ -593,9 +600,32 @@ public static class EndpointAcl
                 continue;
             }
             if (json[i] == '}')
-                return true;
+            {
+                i++;
+                SkipWs(json, ref i);
+                return i == len;
+            }
             return false;
         }
+    }
+
+    private static bool IsValidJsonPrimitive(string token, out bool isNull)
+    {
+        isNull = false;
+        if (string.Equals(token, "null", StringComparison.Ordinal))
+        {
+            isNull = true;
+            return true;
+        }
+        if (string.Equals(token, "true", StringComparison.Ordinal) ||
+            string.Equals(token, "false", StringComparison.Ordinal))
+            return true;
+
+        return double.TryParse(
+            token,
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double d) && !double.IsNaN(d) && !double.IsInfinity(d);
     }
 
     private static void SkipWs(string s, ref int i)

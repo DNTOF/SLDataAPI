@@ -643,7 +643,7 @@ public static partial class ControlController
                 case "list":
                 {
                     var items = new List<object>();
-                    foreach (var oe in ctrl.AllActiveOutlines)
+                    foreach (var oe in ctrl.AllAvailableOutlines)
                     {
                         if (oe == null) continue;
                         items.Add(DescribeOutlineEffect(oe));
@@ -946,7 +946,8 @@ public static partial class ControlController
             {
                 float op = req.opacity.Value;
                 if (float.IsNaN(op) || float.IsInfinity(op))
-                    return (400, Json(false, Localization.T("无效 opacity", "Invalid opacity"), code: Localization.CodeInvalidArgument));
+                    return (400, Json(false, Localization.T("无效 opacity", "Invalid opacity"),
+                        new { code = "invalid_display_style", field = "opacity" }, code: "invalid_display_style"));
                 updateOpacity = Math.Max(DisplayKitPolicy.MinOpacity, Math.Min(DisplayKitPolicy.MaxOpacity, op));
                 anyChange = true;
             }

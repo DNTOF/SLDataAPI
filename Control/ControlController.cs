@@ -2706,10 +2706,15 @@ public static partial class ControlController
     {
         var req = Parse<MapControlRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
+#if SCPSL15
+            return (400, Json(false, Localization.T("缺少 action 字段（doors / elevators / lights / intercom）",
+                "Missing action field (doors / elevators / lights / intercom)"), code: Localization.CodeInvalidArgument));
+#else
             return (400, Json(false, Localization.T("缺少 action 字段（doors / elevators / lights）",
                 "Missing action field (doors / elevators / lights)"), code: Localization.CodeInvalidArgument));
+#endif
 
-        string action = req.action.ToLowerInvariant();
+        string action = req.action.Trim().ToLowerInvariant();
         if (action is "layout" or "seed")
             return (400, Json(false, Localization.T("layout/seed 请分别调用 /control/map/layout 与 /control/map/seed",
                 "Call /control/map/layout and /control/map/seed separately for layout/seed"),

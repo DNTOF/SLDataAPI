@@ -575,6 +575,8 @@ public static class DisplayKitService
     {
         if (entry.ExpireHandle.HasValue)
         {
+            // 递增代数使任何同帧竞态残留的旧计时回调失效，防止误删已重设 TTL 的画布
+            entry.Generation = Interlocked.Increment(ref _generationSeq);
             try { Timing.KillCoroutines(entry.ExpireHandle.Value); }
             catch { /* 忽略 */ }
             entry.ExpireHandle = null;

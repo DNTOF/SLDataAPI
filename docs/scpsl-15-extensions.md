@@ -55,7 +55,8 @@
   "is_global_intercom_enabled": false,
   "on_landline": true,
   "items": [
-    { "type": "KeycardO5", "serial": 42, "flags": ["None"], "rarity": "Legendary" }
+    { "type": "KeycardO5", "serial": 42, "flags": [], "rarity": "Legendary" },
+    { "type": "GunE11SR", "serial": 43, "flags": ["Lethal", "Firearm", "Metal"], "rarity": "Standard" }
   ]
 }
 ```
@@ -135,7 +136,7 @@
     - `reset`（布尔）：设为 `true` 时立即将广播台重置为 `Ready` 状态并清零冷却；
     - `cooldown_seconds`（非负浮点，上限 `600`）：设置冷却秒数（`0` 等效立即 `Ready`）；成功返回最新 `intercom` 状态快照。
 
-*English*: On SCP:SL 15.0 builds, `/control/map/status` extends `generators` with `type`/`is_emergency`/`zone`/`position`/`emergency` and per-type totals, and adds read-only `intercom` and `facilities_15` snapshots (doors by wrapper type, linked doors, barbed wire/metal gate hazards, and `landline_phones`). `/control/map/layout` and `/control/map/export` use true `WorldspaceBounds` for non-grid surface rooms and add `has_grid`, `not_aligned_with_grid`, `sublevels`, `generators`, and `facilities_15`. Bulk door/elevator commands skip `DummyDoor`/`IgnoreRemoteAdmin` doors and `MiniwaveElevatorChamber` elevators and report `skipped`.
+*English*: On SCP:SL 15.0 builds, `/control/map/status` extends `round` with `authenticated_players`/`dummies`, extends `generators` with `type`/`is_emergency`/`zone`/`position`/`emergency` and per-type totals, and adds read-only `intercom`, `cassie`, `display_kit`, and `facilities_15` snapshots (doors by wrapper type, linked doors, barbed wire/metal gate hazards, `landline_phones`, and `admin_toys`). `/control/map/layout` and `/control/map/export` use true `WorldspaceBounds` for non-grid surface rooms and add `has_grid`, `not_aligned_with_grid`, `sublevels`, `generators`, and `facilities_15`. `/control/map/facility` skips `DummyDoor`/`IgnoreRemoteAdmin` doors and `MiniwaveElevatorChamber` elevators in bulk scopes (reporting `skipped`) and adds `action: "intercom"` for `IntercomDisplay` text override and state/cooldown control.
 
 ---
 
@@ -157,7 +158,7 @@
 
 | `action` | 必填 / 可选参数 | 说明 / Description |
 |---|---|---|
-| `list` | `target` | 返回该玩家当前激活描边清单 `{ nickname, userid, player_id, count, max: 16, outlines: [{ outline_id, priority, color, thickness, stencil_shrink, see_through_walls, fill, visibility, visible_team?, excluded_roles?, visible_roles?, viewer_count? }] }`（不含 IP） |
+| `list` | `target` | 返回该玩家当前全部已注册描边清单 `{ nickname, userid, player_id, count, max: 16, outlines: [{ outline_id, priority, color, thickness, stencil_shrink, see_through_walls, fill, visibility, visible_team?, excluded_roles?, visible_roles?, viewer_count? }] }`（不含 IP） |
 | `add` | `target`；可选 `color`（默认 `#FFFF00`，支持 `#RGB`/`#RRGGBB`/`#RRGGBBAA`）、`thickness`（`0.1..10.0`，默认 `2.0`）、`stencil_shrink`（`0..1`，默认 `0`）、`priority`（`-100..100`，默认 `0`）、`see_through_walls`、`fill`；可选按观众过滤：`visibility`（`all` 默认 \| `team` \| `roles` \| `viewers`）、`visible_team` + `excluded_roles`（`team` 模式）、`visible_roles`（`roles` 模式）、`viewers`（`viewers` 模式，玩家标识列表且不含 IP，上限 `64`） | 单人上限 `16` 条（超限 `409 outline_limit_reached`）；因游戏底层按 `Priority` 排序去重，同玩家若已存在同优先级描边将返回 `409 outline_priority_conflict`；按 `visibility` 自动实例化 `OutlineEffect` / `TeamBasedOutlineEffect` / `RoleBasedOutlineEffect` / `SelectionBasedOutlineEffect`，成功返回服务器分配的 `outline_id` 与可见性摘要 |
 | `remove` | `target`、`outline_id`（非负整数） | 按 ID 移除单条描边；不存在返回 `404 outline_not_found` |
 | `clear` | `target` | 清空目标玩家全部描边 |
@@ -181,7 +182,7 @@
 
 - **`on_landline`（15.0 运行时可用）**：语音 HTTP `/status` 的 `speakers[*]` 与语音 WebSocket `speaker` 帧均附带 `"on_landline": true|false`（14.x 或不可用时省略）。
 - **广播台有效频道与 SCP-939 拟声（仅 15.0 构建可用）**：
-  - `SendingVoiceMessage` 中依据 `Intercom.CheckPerms` 推导实际生效频道，人类、伪装 SCP-953、在广播台播放拟声录音的 SCP-939 及全局广播管理员发出的语音均归入 `Intercom`（频道值 `6`）；
+  - `SendingVoiceMessage` 中对齐 `StandardVoiceModule.ValidateReceive` 优先级：回合结算阶段（`RoundSummary.SummaryActive`）除 `Mimicry` 外优先归入 `RoundSummary`（频道值 `5`），非结算阶段依据 `Intercom.CheckPerms` 将人类、伪装 SCP-953、在广播台播放拟声录音的 SCP-939 及全局广播管理员发出的语音归入 `Intercom`（频道值 `6`）；
   - SCP-939 拟声录音使用独立 Opus 解码器槽位，与主麦克风并发时不串扰；
   - `POST /control/admin/state` 携带 `intercom: true|false` 时，在 15.0 构建下直接切换 `Player.IsGlobalIntercomEnabled`。
 

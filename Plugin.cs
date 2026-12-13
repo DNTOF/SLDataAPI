@@ -635,7 +635,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             _voiceEventSubscribed = false;
             SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage -= OnSendingVoiceMessage);
         }
-        WsEventBridge.Unregister();
+        SafeUnsubscribeEvent(WsEventBridge.Unregister);
         HolidayGate.SetTestOverride(null);
 
         VoiceService.Stop();

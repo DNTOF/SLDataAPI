@@ -336,7 +336,28 @@ public static class ReplayRecorder
                 }
                 else
                 {
+                    UnityEngine.Vector3 playerPos = UnityEngine.Vector3.zero;
+#if SCPSL15
+                    bool hasPlayerPos = false;
+#endif
+                    try
+                    {
+                        playerPos = p.Position;
+                        x = playerPos.x;
+                        zCoord = playerPos.z;
+#if SCPSL15
+                        hasPlayerPos = true;
+#endif
+                    }
+                    catch { }
+
                     try { room = p.Room; } catch { }
+#if SCPSL15
+                    if (room == null && alive && hasPlayerPos)
+                    {
+                        ScpSl15FacilityProbe.TryResolveRoomAtPosition(playerPos, out room);
+                    }
+#endif
 
                     try
                     {
@@ -349,14 +370,6 @@ public static class ReplayRecorder
                     {
                         try { zoneCode = room?.Zone.ToString() ?? ""; } catch { }
                     }
-
-                    try
-                    {
-                        var pos = p.Position;
-                        x = pos.x;
-                        zCoord = pos.z;
-                    }
-                    catch { }
 
                     try
                     {

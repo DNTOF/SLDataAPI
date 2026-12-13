@@ -6,6 +6,7 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Newtonsoft.Json;
 using SLDataAPI.Data;
 
@@ -105,6 +106,19 @@ public readonly struct ChaosCarRawFrame
         IsBraking = isBraking;
         SteeringAngle = steeringAngle;
     }
+
+    /// <summary>按位精确比较两帧原始局部姿态与控制输入是否完全一致（用于识别对象池复用残留的旧同步帧）。</summary>
+    public bool HasSameValues(ChaosCarRawFrame other) =>
+        HasValidPose == other.HasValidPose &&
+        LocalX.Equals(other.LocalX) &&
+        LocalY.Equals(other.LocalY) &&
+        LocalZ.Equals(other.LocalZ) &&
+        RotX.Equals(other.RotX) &&
+        RotY.Equals(other.RotY) &&
+        RotZ.Equals(other.RotZ) &&
+        RotW.Equals(other.RotW) &&
+        IsBraking == other.IsBraking &&
+        SteeringAngle.Equals(other.SteeringAngle);
 }
 
 /// <summary>
@@ -133,6 +147,7 @@ public static class ChaosCarStateProbe
         public readonly MemberInfo? ThirdpersonInstance;
         public readonly MemberInfo? FirstpersonInstance;
         public readonly MemberInfo? HorizontalRotation;
+        public readonly MemberInfo? UniqueLifeIdentifier;
 
         public RoleAccessors(Type t)
         {
@@ -140,7 +155,19 @@ public static class ChaosCarStateProbe
             ThirdpersonInstance = FindInstanceMember(t, "ThirdpersonInstance");
             FirstpersonInstance = FindInstanceMember(t, "FirstpersonInstance");
             HorizontalRotation = FindInstanceMember(t, "HorizontalRotation");
+            UniqueLifeIdentifier = FindInstanceMember(t, "UniqueLifeIdentifier");
         }
+    }
+
+    private sealed class PooledLifeFrameState
+    {
+        public readonly object SyncRoot = new();
+        public int LastLifeId;
+        public bool HasLastFrame;
+        public ChaosCarRawFrame LastFrame;
+        public bool HasStaleCandidate;
+        public ChaosCarRawFrame StaleCandidate;
+        public bool FreshInCurrentLife;
     }
 
     private sealed class SyncAccessors
@@ -248,6 +275,7 @@ public static class ChaosCarStateProbe
     private static readonly ConcurrentDictionary<Type, Vec3Accessors> Vec3Cache = new();
     private static readonly ConcurrentDictionary<Type, QuatAccessors> QuatCache = new();
     private static readonly ConcurrentDictionary<Type, SettingsAccessors> SettingsCache = new();
+    private static readonly ConditionalWeakTable<object, PooledLifeFrameState> LifeStateTable = new();
 
     /// <summary>判断给定对象是否属于 <c>ChaosCarRole</c> 角色类型。</summary>
     public static bool IsChaosCarRole(object? roleBase)
@@ -348,7 +376,12 @@ public static class ChaosCarStateProbe
             }
 
             // 1. 同步帧（服务端专用服接收客户端 Cmd 后仅写入 _frameToSend；宿主/客户端亦可能填充 _currentFrame）
-            ChaosCarRawFrame rawFrame = ReadRawFrame(syncSub);
+            // 15.0 ChaosCarSynchronizer.ResetObject() 未清零 _frameToSend，角色对象池复用到下一位驾驶者时
+            // 在首条客户端 Cmd 到达前会残留上任驾驶者的终态姿态；按 UniqueLifeIdentifier 识别并屏蔽残留帧，
+            // 使其回退到新实例化的 ThirdpersonInstance 初始生成点，且零修改游戏内部状态。
+            ChaosCarRawFrame rawFrame = ReadRawFrame(syncSub, out bool fromCurrentFrame);
+            int lifeId = ReadPositiveInt(roleAcc.UniqueLifeIdentifier, roleBase);
+            rawFrame = FilterStalePooledFrame(roleBase, lifeId, rawFrame, fromCurrentFrame);
 
             // 2. 载具场景实例（ThirdpersonInstance 优先，主机模式下回退 FirstpersonInstance）
             object? vehicleInst = ReadObj(roleAcc.ThirdpersonInstance, roleBase)
@@ -424,8 +457,9 @@ public static class ChaosCarStateProbe
         }
     }
 
-    private static ChaosCarRawFrame ReadRawFrame(object? syncSub)
+    private static ChaosCarRawFrame ReadRawFrame(object? syncSub, out bool fromCurrentFrame)
     {
+        fromCurrentFrame = false;
         if (syncSub == null)
             return default;
 
@@ -446,12 +480,91 @@ public static class ChaosCarStateProbe
                 if (TryExtractFrame(ReadObj(qAcc.Frame, queuedObj), out ChaosCarRawFrame queuedParsed) &&
                     queuedParsed.HasValidPose)
                 {
+                    fromCurrentFrame = true;
                     return queuedParsed;
                 }
             }
         }
 
         return parsed;
+    }
+
+    private static ChaosCarRawFrame FilterStalePooledFrame(
+        object roleBase,
+        int lifeId,
+        ChaosCarRawFrame rawFrame,
+        bool fromCurrentFrame)
+    {
+        if (lifeId <= 0)
+            return rawFrame;
+
+        PooledLifeFrameState state = LifeStateTable.GetOrCreateValue(roleBase);
+        lock (state.SyncRoot)
+        {
+            if (state.LastLifeId == 0)
+            {
+                state.LastLifeId = lifeId;
+                state.FreshInCurrentLife = true;
+                if (rawFrame.HasValidPose)
+                {
+                    state.LastFrame = rawFrame;
+                    state.HasLastFrame = true;
+                }
+                return rawFrame;
+            }
+
+            if (state.LastLifeId != lifeId)
+            {
+                state.LastLifeId = lifeId;
+                state.FreshInCurrentLife = false;
+                state.HasStaleCandidate = state.HasLastFrame;
+                state.StaleCandidate = state.LastFrame;
+            }
+
+            if (!state.FreshInCurrentLife)
+            {
+                if (fromCurrentFrame)
+                {
+                    state.FreshInCurrentLife = true;
+                    state.HasStaleCandidate = false;
+                    if (rawFrame.HasValidPose)
+                    {
+                        state.LastFrame = rawFrame;
+                        state.HasLastFrame = true;
+                    }
+                    return rawFrame;
+                }
+
+                if (rawFrame.HasValidPose && state.HasStaleCandidate && rawFrame.HasSameValues(state.StaleCandidate))
+                    return default;
+
+                if (rawFrame.HasValidPose)
+                {
+                    state.FreshInCurrentLife = true;
+                    state.HasStaleCandidate = false;
+                    state.LastFrame = rawFrame;
+                    state.HasLastFrame = true;
+                }
+                return rawFrame;
+            }
+
+            if (rawFrame.HasValidPose)
+            {
+                state.LastFrame = rawFrame;
+                state.HasLastFrame = true;
+            }
+            return rawFrame;
+        }
+    }
+
+    private static int ReadPositiveInt(MemberInfo? member, object target)
+    {
+        object? raw = ReadObj(member, target);
+        if (raw is int i)
+            return i > 0 ? i : 0;
+        if (raw != null && ScpSl15Compat.TryConvertFiniteDouble(raw, out double v) && v > 0.0 && v <= int.MaxValue)
+            return (int)Math.Round(v);
+        return 0;
     }
 
     private static bool TryExtractFrame(object? frameObj, out ChaosCarRawFrame result)

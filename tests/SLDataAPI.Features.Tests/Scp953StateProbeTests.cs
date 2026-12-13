@@ -375,4 +375,51 @@ public sealed class Scp953StateProbeTests
         Assert.Null(snap.grapple_decision);
         Assert.Null(snap.grappled_target_nickname);
     }
+
+    [Fact]
+    public void TryRead_InitialSpawnNullDisguiseProcessTarget_NormalizesFalseDisguisedFlagToRevealed()
+    {
+        // 复现 15.0 Scp953Role.TargetDisguised = !(CurDisguiseProcess.Target is Scp953RevealForm) 的生成首帧边界：
+        // CurDisguiseProcess 为默认结构体（Target == null），TargetDisguised/FullyDisguised 误返 true，
+        // 而 TargetDisguiseSafe 安全回退到 Scp953RevealForm。
+        var revealForm = new Scp953RevealForm();
+        var roleWithRevealFallback = new Scp953Role
+        {
+            TargetDisguised = true,
+            FullyDisguised = true,
+            FullyRevealed = false,
+            CurDisguiseProcess = new FakeDisguiseProcess
+            {
+                Target = null,
+                InProgress = false,
+                Progress = 1f,
+            },
+            TargetDisguiseSafe = revealForm,
+        };
+
+        Scp953StateSnapshot? snap = Scp953StateProbe.TryRead(roleWithRevealFallback);
+        Assert.NotNull(snap);
+        Assert.False(snap!.is_disguised);
+        Assert.False(snap.fully_disguised);
+        Assert.True(snap.fully_revealed);
+        Assert.Null(snap.disguise_role);
+        Assert.Null(snap.disguise_name);
+        Assert.Null(Scp953StateProbe.TryReadDisguiseRole(roleWithRevealFallback));
+
+        // 即使 TargetDisguiseSafe 也为 null（对象池刚重置尚未初始化），同样不得输出无目标的假伪装状态
+        var roleWithNullDisguise = new Scp953Role
+        {
+            TargetDisguised = true,
+            FullyDisguised = true,
+            FullyRevealed = false,
+            CurDisguiseProcess = new FakeDisguiseProcess { Target = null, InProgress = false, Progress = 1f },
+            TargetDisguiseSafe = null,
+        };
+        Scp953StateSnapshot? snap2 = Scp953StateProbe.TryRead(roleWithNullDisguise);
+        Assert.NotNull(snap2);
+        Assert.False(snap2!.is_disguised);
+        Assert.False(snap2.fully_disguised);
+        Assert.True(snap2.fully_revealed);
+        Assert.Null(snap2.disguise_role);
+    }
 }

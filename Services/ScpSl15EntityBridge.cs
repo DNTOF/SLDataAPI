@@ -108,7 +108,7 @@ public static class ScpSl15EntityBridge
 
             try
             {
-                if (Room.TryGetRoomAtPosition(worldPosition, out Room? resolvedRoom) && resolvedRoom != null)
+                if (ScpSl15FacilityProbe.TryResolveRoomAtPosition(worldPosition, out Room? resolvedRoom) && resolvedRoom != null)
                 {
                     room = resolvedRoom;
                     zone = resolvedRoom.Zone;

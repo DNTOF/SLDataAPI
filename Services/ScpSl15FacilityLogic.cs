@@ -10,6 +10,27 @@ using Newtonsoft.Json;
 
 namespace SLDataAPI.Services;
 
+/// <summary>房间世界坐标 3D 包围盒条目（纯逻辑输入，用于 15.0 非网格地表房间兜底定位）。</summary>
+public readonly struct RoomBoundsEntry
+{
+    public double MinX { get; }
+    public double MaxX { get; }
+    public double MinY { get; }
+    public double MaxY { get; }
+    public double MinZ { get; }
+    public double MaxZ { get; }
+
+    public RoomBoundsEntry(double minX, double maxX, double minY, double maxY, double minZ, double maxZ)
+    {
+        MinX = minX;
+        MaxX = maxX;
+        MinY = minY;
+        MaxY = maxY;
+        MinZ = minZ;
+        MaxZ = maxZ;
+    }
+}
+
 /// <summary>房间 2D 布局矩形（世界坐标 XZ 平面）。</summary>
 public readonly struct RoomLayoutRect
 {
@@ -272,6 +293,58 @@ public static class ScpSl15FacilityLogic
         double top = Math.Round((safeCz - depth / 2.0) / safeScale) * safeScale;
 
         return new RoomLayoutRect(left, top, width, depth);
+    }
+
+    /// <summary>
+    /// 在一组房间 3D 包围盒中选出包含世界坐标 <c>(px, py, pz)</c> 且体积最小的房间下标；无命中返回 <c>-1</c>。
+    /// 用于 15.0 地表非网格房间（<c>NotAlignedWithGrid == true</c>）射线漏检时的兜底定位：
+    /// 优先最小体积确保室内房间（如 <c>SzGarage</c>/<c>SzGateA</c>/<c>SzGateB</c>/<c>SzCassie</c>）
+    /// 不会被大范围 <c>SzExterior</c> 包围盒遮蔽，并自动忽略退化零体积或非有限包围盒。
+    /// </summary>
+    public static int SelectTightestContainingRoomIndex(
+        double px,
+        double py,
+        double pz,
+        IReadOnlyList<RoomBoundsEntry>? candidates)
+    {
+        if (candidates == null || candidates.Count == 0 ||
+            !IsFinite(px) || !IsFinite(py) || !IsFinite(pz))
+            return -1;
+
+        int bestIdx = -1;
+        double bestVol = double.PositiveInfinity;
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            RoomBoundsEntry b = candidates[i];
+            if (!IsFinite(b.MinX) || !IsFinite(b.MaxX) ||
+                !IsFinite(b.MinY) || !IsFinite(b.MaxY) ||
+                !IsFinite(b.MinZ) || !IsFinite(b.MaxZ))
+                continue;
+
+            double dx = b.MaxX - b.MinX;
+            double dy = b.MaxY - b.MinY;
+            double dz = b.MaxZ - b.MinZ;
+            if (dx <= 1e-4 || dy <= 1e-4 || dz <= 1e-4)
+                continue;
+
+            if (px < b.MinX || px > b.MaxX ||
+                py < b.MinY || py > b.MaxY ||
+                pz < b.MinZ || pz > b.MaxZ)
+                continue;
+
+            double vol = dx * dy * dz;
+            if (!IsFinite(vol) || vol <= 0.0)
+                continue;
+
+            if (vol < bestVol)
+            {
+                bestVol = vol;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
     }
 
     /// <summary>按发电机底层类型名识别是否为 15.0 地表应急发电机。</summary>
@@ -839,7 +912,9 @@ public static class ScpSl15FacilityLogic
         catch { return fallback; }
     }
 
-    private static bool IsFinitePositive(double v) => !double.IsNaN(v) && !double.IsInfinity(v) && v > 0.01;
+    private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
+
+    private static bool IsFinitePositive(double v) => IsFinite(v) && v > 0.01;
 
     private static double SanitizeFinite(double v, double fallback) =>
         double.IsNaN(v) || double.IsInfinity(v) ? fallback : v;

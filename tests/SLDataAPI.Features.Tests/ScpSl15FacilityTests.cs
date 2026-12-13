@@ -490,4 +490,33 @@ public sealed class ScpSl15FacilityTests
         Assert.Equal("#00FF0080", ScpSl15FacilityLogic.FormatColorHex(0f, 1f, 0f, 128f / 255f));
         Assert.Equal("#00000000", ScpSl15FacilityLogic.FormatColorHex(float.NaN, -1f, float.NegativeInfinity, 0f));
     }
+
+    [Fact]
+    public void SelectTightestContainingRoomIndex_PrefersInnerSurfaceBuildingOverExteriorAndSkipsDegenerate()
+    {
+        var rooms = new[]
+        {
+            // 0: 退化零体积（无 MeshRenderer）
+            new RoomBoundsEntry(10, 10, 1000, 1000, 10, 10),
+            // 1: 非有限坐标
+            new RoomBoundsEntry(double.NaN, 100, 900, 1100, -100, 100),
+            // 2: 大范围 SzExterior（包含所有地表建筑）
+            new RoomBoundsEntry(-200, 200, 950, 1100, -200, 200),
+            // 3: 室内建筑 SzGarage（完全位于 SzExterior 内部）
+            new RoomBoundsEntry(0, 30, 990, 1010, -20, 20),
+            // 4: 更小的子空间 SzCassie
+            new RoomBoundsEntry(5, 15, 995, 1005, -5, 5),
+        };
+
+        // 命中三层嵌套点：选择体积最小的 SzCassie（索引 4）
+        Assert.Equal(4, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(10, 1000, 0, rooms));
+        // 命中 SzGarage 但不在 SzCassie：选择 SzGarage（索引 3）而非 SzExterior（索引 2）
+        Assert.Equal(3, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(25, 1000, 15, rooms));
+        // 仅位于 SzExterior（例如 FreeFlight 高空 30 m 处）：选择 SzExterior（索引 2）
+        Assert.Equal(2, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(120, 1040, -80, rooms));
+        // 越界 / 非有限输入 / 空列表
+        Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(500, 1000, 0, rooms));
+        Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(double.NaN, 1000, 0, rooms));
+        Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(10, 1000, 0, null));
+    }
 }

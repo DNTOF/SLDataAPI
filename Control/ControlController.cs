@@ -2559,6 +2559,16 @@ public static partial class ControlController
                 p, includeDriver: true, out var carSnap, out var carPos, out _, out var carRoom, out var carZone);
             var effectivePos = isChaosCar ? carPos : p.Position;
             Room? effectiveRoomObj = isChaosCar ? carRoom : p.Room;
+            string? effectiveZoneOverride = isChaosCar ? carZone.ToString() : null;
+#if SCPSL15
+            if (!isChaosCar && effectiveRoomObj == null && p.IsAlive &&
+                ScpSl15FacilityProbe.TryResolveRoomAtPosition(effectivePos, out var fallbackRoom) && fallbackRoom != null)
+            {
+                effectiveRoomObj = fallbackRoom;
+                if (p.Zone == MapGeneration.FacilityZone.None)
+                    effectiveZoneOverride = fallbackRoom.Zone.ToString();
+            }
+#endif
             string effectiveRoom = effectiveRoomObj?.Name.ToString() ?? "";
             string? roomSublevel = null;
 #if SCPSL15
@@ -2585,7 +2595,7 @@ public static partial class ControlController
                 ["effect_door_permissions"] = effectDoor.ToString(),
             };
             // 扩展字段（逐项容错，读取失败为 null；不含 IP）
-            foreach (var kv in PlayerDataExtras(p, carSnap, isChaosCar ? carZone.ToString() : null, roomSublevel))
+            foreach (var kv in PlayerDataExtras(p, carSnap, effectiveZoneOverride, roomSublevel))
                 data[kv.Key] = kv.Value;
             return (200, Json(true, "ok", data));
         }, out var err);

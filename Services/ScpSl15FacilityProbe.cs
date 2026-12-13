@@ -69,7 +69,66 @@ public static class ScpSl15FacilityProbe
         }
     }
 
-    /// <summary>解析发电机所在房间（优先 <c>Generator.Room</c>，缺失时按世界坐标兜底查询，兼容地表应急发电机）。</summary>
+    /// <summary>
+    /// 按世界坐标解析所在房间：优先走游戏原生 <c>Room.TryGetRoomAtPosition</c>（14.x 及网格/射线命中路径零变化）；
+    /// 在 15.0 下，若非网格地表房间（<c>NotAlignedWithGrid == true</c>，未写入 <c>RoomsByCoords</c>）因飞行高度或缝隙导致
+    /// 15 m 垂直射线漏检，则按 <c>RoomIdentifier.WorldspaceBounds</c> 最小包含包围盒兜底（避免大范围 <c>SzExterior</c> 遮蔽室内建筑）。
+    /// 必须在 Unity 主线程调用。
+    /// </summary>
+    public static bool TryResolveRoomAtPosition(Vector3 worldPos, out Room? room)
+    {
+        room = null;
+        try
+        {
+            if (Room.TryGetRoomAtPosition(worldPos, out Room? direct) && direct != null)
+            {
+                room = direct;
+                return true;
+            }
+        }
+        catch { /* 忽略 */ }
+
+#if SCPSL15
+        try
+        {
+            var all = global::MapGeneration.RoomIdentifier.AllRoomIdentifiers;
+            if (all == null || all.Count == 0)
+                return false;
+
+            var ids = new List<global::MapGeneration.RoomIdentifier>(all.Count);
+            var boundsList = new List<RoomBoundsEntry>(all.Count);
+            foreach (var id in all)
+            {
+                if (id == null)
+                    continue;
+                try
+                {
+                    Bounds b = id.WorldspaceBounds;
+                    Vector3 min = b.min;
+                    Vector3 max = b.max;
+                    if (max.x - min.x <= 1e-4f || max.y - min.y <= 1e-4f || max.z - min.z <= 1e-4f)
+                        continue;
+                    ids.Add(id);
+                    boundsList.Add(new RoomBoundsEntry(min.x, max.x, min.y, max.y, min.z, max.z));
+                }
+                catch { /* 单个房间包围盒读取失败跳过 */ }
+            }
+
+            int bestIdx = ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(
+                worldPos.x, worldPos.y, worldPos.z, boundsList);
+            if (bestIdx >= 0)
+            {
+                room = Room.Get(ids[bestIdx]);
+                return room != null;
+            }
+        }
+        catch { /* 兜底定位失败保持 null */ }
+#endif
+
+        return false;
+    }
+
+    /// <summary>解析发电机所在房间（优先 <c>Generator.Room</c>，缺失时按世界坐标及 15.0 包围盒兜底，兼容地表应急发电机）。</summary>
     public static Room? ResolveGeneratorRoom(Generator? g)
     {
         if (g == null)
@@ -84,7 +143,7 @@ public static class ScpSl15FacilityProbe
 
         try
         {
-            if (Room.TryGetRoomAtPosition(g.Position, out Room? atPos) && atPos != null)
+            if (TryResolveRoomAtPosition(g.Position, out Room? atPos) && atPos != null)
                 return atPos;
         }
         catch { /* 忽略 */ }
@@ -255,7 +314,7 @@ public static class ScpSl15FacilityProbe
                             pos = comp.transform.position;
 
                         Room? room = null;
-                        try { Room.TryGetRoomAtPosition(pos, out room); } catch { }
+                        TryResolveRoomAtPosition(pos, out room);
 
                         entries.Add(new ScpSl15LandlinePhoneEntry
                         {
@@ -415,7 +474,7 @@ public static class ScpSl15FacilityProbe
                 {
                     Vector3 pos = comp.transform.position;
                     Room? room = null;
-                    try { Room.TryGetRoomAtPosition(pos, out room); } catch { }
+                    TryResolveRoomAtPosition(pos, out room);
 
                     list.Add(new ScpSl15HazardEntry
                     {

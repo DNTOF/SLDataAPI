@@ -603,26 +603,32 @@ public static class VoiceRecorder
 
         if (!resolvedFromCar)
         {
+            LabApi.Features.Wrappers.Room? resolvedRoom = null;
+            try { resolvedRoom = player.Room; } catch { }
+#if SCPSL15
+            if (resolvedRoom == null)
+            {
+                try
+                {
+                    if (player.IsAlive)
+                        ScpSl15FacilityProbe.TryResolveRoomAtPosition(player.Position, out resolvedRoom);
+                }
+                catch { }
+            }
+#endif
             try
             {
                 var z = player.Zone;
-                if (z == FacilityZone.None)
-                {
-                    try
-                    {
-                        var rz = player.Room?.Zone;
-                        if (rz.HasValue) z = rz.Value;
-                    }
-                    catch { }
-                }
+                if (z == FacilityZone.None && resolvedRoom != null)
+                    z = resolvedRoom.Zone;
                 zoneCode = z.ToString();
             }
             catch
             {
-                try { zoneCode = player.Room?.Zone.ToString() ?? ""; } catch { }
+                try { zoneCode = resolvedRoom?.Zone.ToString() ?? ""; } catch { }
             }
 
-            try { roomCode = player.Room?.Name.ToString() ?? ""; } catch { }
+            try { roomCode = resolvedRoom?.Name.ToString() ?? ""; } catch { }
         }
         string zoneText = Localization.ZoneText(zoneCode);
         string roomText = Localization.RoomText(roomCode);

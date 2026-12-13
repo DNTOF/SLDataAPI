@@ -65,6 +65,7 @@ public sealed class ChaosCarStateProbeTests
         public object? ThirdpersonInstance { get; set; }
         public object? FirstpersonInstance { get; set; }
         public float HorizontalRotation { get; set; }
+        public int UniqueLifeIdentifier { get; set; }
         public FakeSubroutineModule SubroutineModule { get; } = new();
     }
 
@@ -297,5 +298,95 @@ public sealed class ChaosCarStateProbeTests
         Assert.Equal(1.0, bareSnap.scale);
         Assert.Equal(1600.0, bareSnap.motor_torque);
         Assert.Equal(800.0, bareSnap.brake_torque);
+    }
+
+    [Fact]
+    public void TryRead_PooledRoleReuseWithStaleFrameToSend_FallsBackUntilNewDriverSendsCmd()
+    {
+        var sync = new ChaosCarSynchronizer();
+        var oldDriverFrame = new FakeChaosCarFrame
+        {
+            Pose = new FakePose
+            {
+                position = new FakeVec3(120f, 1002f, -45f),
+                rotation = new FakeQuat(0f, 0.70710678f, 0f, 0.70710678f),
+            },
+            IsBraking = true,
+            SteeringAngle = 22.5f,
+        };
+        sync.SetFrame(oldDriverFrame);
+
+        var role = new ChaosCarRole
+        {
+            UniqueLifeIdentifier = 101,
+            ThirdpersonInstance = new object(),
+        };
+        role.SubroutineModule.AllSubroutines = new object[] { sync, new ChaosCarSettings() };
+
+        ChaosCarStateProbe.WorldPoseResolver spawnpointFallbackResolver =
+            (object _, object? _, ChaosCarRawFrame raw, out double wx, out double wy, out double wz, out double wyaw) =>
+            {
+                if (raw.HasValidPose)
+                {
+                    wx = raw.LocalX;
+                    wy = raw.LocalY;
+                    wz = raw.LocalZ;
+                    ChaosCarStateProbe.TryComputeYawDegrees(raw.RotX, raw.RotY, raw.RotZ, raw.RotW, out wyaw);
+                    return true;
+                }
+                // 模拟新实例化的 ThirdpersonInstance 初始生成点
+                wx = 0.0;
+                wy = 995.0;
+                wz = 5.0;
+                wyaw = 180.0;
+                return true;
+            };
+
+        // 第 1 位驾驶者（life=101）：正常读取同步帧
+        ChaosCarStateSnapshot? life1 = ChaosCarStateProbe.TryRead(role, null, spawnpointFallbackResolver);
+        Assert.NotNull(life1);
+        Assert.True(life1!.has_sync_frame);
+        Assert.Equal(120.0, life1.position.x);
+        Assert.True(life1.is_braking);
+
+        // 对象池复用到第 2 位驾驶者（life=102），但 ChaosCarSynchronizer.ResetObject() 未清零 _frameToSend：
+        // 连续多 tick 均应识别为残留帧并回退到生成点，避免瞬移至上任驾驶者位置
+        role.UniqueLifeIdentifier = 102;
+        for (int i = 0; i < 3; i++)
+        {
+            ChaosCarStateSnapshot? stale = ChaosCarStateProbe.TryRead(role, null, spawnpointFallbackResolver);
+            Assert.NotNull(stale);
+            Assert.False(stale!.has_sync_frame);
+            Assert.Equal(0.0, stale.position.x);
+            Assert.Equal(995.0, stale.position.y);
+            Assert.Equal(5.0, stale.position.z);
+            Assert.Equal(180.0, stale.yaw);
+            Assert.False(stale.is_braking);
+            Assert.Equal(0.0, stale.steering_angle);
+        }
+
+        // 第 2 位驾驶者发出首条真实 Cmd：立刻恢复正常同步帧跟踪
+        sync.SetFrame(new FakeChaosCarFrame
+        {
+            Pose = new FakePose
+            {
+                position = new FakeVec3(12f, 995f, 8f),
+                rotation = new FakeQuat(0f, 0f, 0f, 1f),
+            },
+            IsBraking = false,
+            SteeringAngle = -5f,
+        });
+        ChaosCarStateSnapshot? life2Fresh = ChaosCarStateProbe.TryRead(role, null, spawnpointFallbackResolver);
+        Assert.NotNull(life2Fresh);
+        Assert.True(life2Fresh!.has_sync_frame);
+        Assert.Equal(12.0, life2Fresh.position.x);
+        Assert.Equal(-5.0, life2Fresh.steering_angle);
+
+        // 第 2 位驾驶者后续自行开回上任驾驶者的坐标：本生命期已收到新帧，不再误判为残留
+        sync.SetFrame(oldDriverFrame);
+        ChaosCarStateSnapshot? life2Revisit = ChaosCarStateProbe.TryRead(role, null, spawnpointFallbackResolver);
+        Assert.NotNull(life2Revisit);
+        Assert.True(life2Revisit!.has_sync_frame);
+        Assert.Equal(120.0, life2Revisit.position.x);
     }
 }

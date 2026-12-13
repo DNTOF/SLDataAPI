@@ -425,7 +425,16 @@ public static class Scp953StateProbe
                 DisguiseAccessors dAcc = DisguiseCache.GetOrAdd(disguiseObj.GetType(), t => new DisguiseAccessors(t));
                 snap.inventory_enabled = ReadBool(dAcc.InventoryEnabled, disguiseObj);
 
-                if (snap.is_disguised && !dAcc.IsRevealForm)
+                if (dAcc.IsRevealForm)
+                {
+                    // 15.0 Scp953Role.TargetDisguised 实现为 !(CurDisguiseProcess.Target is Scp953RevealForm)：
+                    // 刚生成首帧或对象池重置后 CurDisguiseProcess.Target 为 null 时会误返 true，
+                    // 而 TargetDisguiseSafe 已安全回退为 Scp953RevealForm，此处统一按显形形态校正，避免矛盾状态。
+                    snap.is_disguised = false;
+                    snap.fully_disguised = false;
+                    snap.fully_revealed = !snap.transitioning;
+                }
+                else if (snap.is_disguised)
                 {
                     string? targetRole = CleanOptionalString(ReadObj(dAcc.TargetRole, disguiseObj)?.ToString());
                     if (targetRole != null &&
@@ -437,6 +446,13 @@ public static class Scp953StateProbe
 
                     snap.disguise_name = CleanOptionalString(ReadObj(dAcc.DisplayName, disguiseObj)?.ToString());
                 }
+            }
+            else if (snap.is_disguised)
+            {
+                // 未能解析到任何伪装目标对象（如未初始化的默认 CurDisguiseProcess），避免输出无目标的假伪装状态
+                snap.is_disguised = false;
+                snap.fully_disguised = false;
+                snap.fully_revealed = !snap.transitioning;
             }
 
             // 5. Essence 控制器与 EssenceStat

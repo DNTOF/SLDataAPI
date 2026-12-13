@@ -662,6 +662,7 @@ public static class ScpSl15FacilityLogic
 
     public const int MaxOutlinesPerPlayer = 16;
     public const int MaxOutlineViewers = 64;
+    public const int MaxOutlineRoleList = 64;
 
     /// <summary>校验并规整 15.0 <c>/control/admin/outline</c> 的 <c>action</c>（支持 <c>list</c>/<c>add</c>/<c>remove</c>/<c>clear</c>）。</summary>
     public static bool TryNormalizeOutlineAction(string? rawAction, out string normalized)

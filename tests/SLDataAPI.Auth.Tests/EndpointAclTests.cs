@@ -349,4 +349,86 @@ public class WriteDetectionTests
         Assert.True(EndpointAcl.IsWriteOperation("/control/broadcast", "{\"message\":\"hi\"}"));
         Assert.True(EndpointAcl.IsWriteOperation("/control/staffchat", "{\"message\":\"hi\"}"));
     }
+
+    [Fact]
+    public void ScpSl15ReadOnlyActions_RespectBuildTargetAndPrevent14xBypass()
+    {
+        // 14.x 构建（scpsl15=false）：全部保守视为写操作，防止 14.x 下 /control/cassie 忽略 action 导致越权播报
+        Assert.True(EndpointAcl.IsWriteOperation("/control/cassie", "{\"action\":\"status\",\"message\":\"HI\"}", scpsl15: false));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"list\",\"target\":\"1\"}", scpsl15: false));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"list\"}", scpsl15: false));
+
+        // 15.0 构建（scpsl15=true）：只读子动作识别为读操作，写子动作与缺省/非法体识别为写操作
+        Assert.False(EndpointAcl.IsWriteOperation("/control/cassie", "{\"action\":\"status\"}", scpsl15: true));
+        Assert.False(EndpointAcl.IsWriteOperation("/control/cassie", "{\"action\":\" STATUS \"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/cassie", "{\"action\":\"send\",\"message\":\"hi\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/cassie", "{\"action\":\"clear\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/cassie", "{\"message\":\"hi\"}", scpsl15: true));
+
+        Assert.False(EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"list\",\"target\":\"1\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"add\",\"target\":\"1\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"remove\",\"target\":\"1\",\"outline_id\":1}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"clear\",\"target\":\"1\"}", scpsl15: true));
+
+        Assert.False(EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"list\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"show\",\"key\":\"k\",\"text\":\"hi\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"update\",\"key\":\"k\",\"text\":\"hi\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"visibility\",\"key\":\"k\",\"visible\":false}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"remove\",\"key\":\"k\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"clear\"}", scpsl15: true));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/display", "not-json", scpsl15: true));
+    }
+
+    [Fact]
+    public void WriteDetection_IgnoresNestedOrEscapedSpoofedActionFields()
+    {
+        // 嵌套对象内伪造 "action":"list" 不得绕过顶层写动作
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"extra\":{\"action\":\"list\"},\"action\":\"show\",\"key\":\"k\",\"text\":\"hi\"}",
+            scpsl15: true));
+
+        // 字符串值内含转义引号的伪造 "action":"list" 不得绕过顶层写动作
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"text\":\"{\\\"action\\\":\\\"list\\\"}\",\"action\":\"show\",\"key\":\"k\"}",
+            scpsl15: true));
+
+        // 重复顶层键以最后出现为准（对齐 Newtonsoft.Json）
+        Assert.True(EndpointAcl.IsWriteOperation(
+            "/control/admin/display",
+            "{\"action\":\"list\",\"action\":\"clear\"}",
+            scpsl15: true));
+
+        // 嵌套字段内的 godmode 不应误判顶层 /control/admin/state 为写操作；顶层 godmode:null 也不应误判
+        Assert.False(EndpointAcl.IsWriteOperation("/control/admin/state", "{\"target\":\"1\",\"meta\":{\"godmode\":true}}"));
+        Assert.False(EndpointAcl.IsWriteOperation("/control/admin/state", "{\"target\":\"1\",\"godmode\":null}"));
+        Assert.True(EndpointAcl.IsWriteOperation("/control/admin/state", "{\"target\":\"1\",\"intercom\":true}"));
+    }
+
+    [Fact]
+    public void AdminAndDutyAcl_CoversDisplayAndOutlineWithReadOnlyOverride()
+    {
+        var admin = EndpointAcl.MergeEffective("admin", null, null);
+        Assert.True(EndpointAcl.IsAllowed(admin, "/control/admin/display", wantWrite: true));
+        Assert.True(EndpointAcl.IsAllowed(admin, "/control/admin/outline", wantWrite: true));
+
+        var duty = EndpointAcl.MergeEffective("duty", null, null);
+        Assert.False(EndpointAcl.IsAllowed(duty, "/control/admin/display", wantWrite: false));
+        Assert.False(EndpointAcl.IsAllowed(duty, "/control/admin/outline", wantWrite: false));
+
+        var dutyReadOnlyDisplay = EndpointAcl.MergeEffective("duty", null, new Dictionary<string, object>
+        {
+            ["/control/admin/display"] = new Dictionary<string, object> { ["read"] = true, ["write"] = false },
+            ["/control/admin/outline"] = new Dictionary<string, object> { ["read"] = true, ["write"] = false },
+        });
+        Assert.True(EndpointAcl.IsAllowed(dutyReadOnlyDisplay, "/control/admin/display",
+            EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"list\"}", scpsl15: true)));
+        Assert.False(EndpointAcl.IsAllowed(dutyReadOnlyDisplay, "/control/admin/display",
+            EndpointAcl.IsWriteOperation("/control/admin/display", "{\"action\":\"show\",\"key\":\"a\",\"text\":\"x\"}", scpsl15: true)));
+        Assert.True(EndpointAcl.IsAllowed(dutyReadOnlyDisplay, "/control/admin/outline",
+            EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"list\",\"target\":\"1\"}", scpsl15: true)));
+        Assert.False(EndpointAcl.IsAllowed(dutyReadOnlyDisplay, "/control/admin/outline",
+            EndpointAcl.IsWriteOperation("/control/admin/outline", "{\"action\":\"add\",\"target\":\"1\"}", scpsl15: true)));
+    }
 }

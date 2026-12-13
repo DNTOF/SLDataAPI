@@ -1572,19 +1572,43 @@ public static partial class ControlController
     /// </summary>
     private static string AuditBody(string path, string body)
     {
-        if (string.IsNullOrWhiteSpace(body) || path != "/control/files/write_chunk")
+        if (string.IsNullOrWhiteSpace(body))
             return body;
-        try
+        if (path == "/control/files/write_chunk")
         {
-            var o = JObject.Parse(body);
-            if (o["data"] is JValue v && v.Type == JTokenType.String)
-                o["data"] = $"<base64 {((string?)v)?.Length ?? 0} chars>";
-            return o.ToString(Formatting.None);
+            try
+            {
+                var o = JObject.Parse(body);
+                if (o["data"] is JValue v && v.Type == JTokenType.String)
+                    o["data"] = $"<base64 {((string?)v)?.Length ?? 0} chars>";
+                return o.ToString(Formatting.None);
+            }
+            catch
+            {
+                return "<unparsable body>";
+            }
         }
-        catch
+#if SCPSL15
+        if (path == "/control/admin/display")
         {
-            return "<unparsable body>";
+            try
+            {
+                var o = JObject.Parse(body);
+                if (o["text"] is JValue v && v.Type == JTokenType.String)
+                {
+                    string? rawText = (string?)v;
+                    if (rawText != null && rawText.Length > 200)
+                        o["text"] = DisplayKitPolicy.SummarizeAuditText(rawText, maxPreview: 120);
+                }
+                return o.ToString(Formatting.None);
+            }
+            catch
+            {
+                return body;
+            }
         }
+#endif
+        return body;
     }
 
     // ------------------------------------------------------------------

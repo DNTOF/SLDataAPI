@@ -663,4 +663,27 @@ public static class DisplayKitPolicy
         result = Math.Max(min, Math.Min(max, v));
         return true;
     }
+
+    /// <summary>校验并钳制单个字号值（用于 <c>action=update</c> 增量更新）。</summary>
+    public static bool TryClampFontSize(float raw, out float result) =>
+        TryClampFinite(raw, DefaultFontSize, MinFontSize, MaxFontSize, out result);
+
+    /// <summary>钳制层级排序值到允许范围（<see cref="MinSortOrder"/>..<see cref="MaxSortOrder"/>）。</summary>
+    public static int ClampSortOrder(int raw) =>
+        Math.Max(MinSortOrder, Math.Min(MaxSortOrder, raw));
+
+    /// <summary>
+    /// 审计日志落盘整形：短文本原样保留；超过 <paramref name="maxPreview"/> 字符的长文本保留前缀预览并附总字符数，
+    /// 防止高频下发 2 KiB HUD 文案导致 <c>control_log.json</c> 体积膨胀。
+    /// </summary>
+    public static string SummarizeAuditText(string? text, int maxPreview = 120)
+    {
+        if (string.IsNullOrEmpty(text))
+            return "";
+        int cap = maxPreview < 16 ? 16 : maxPreview;
+        string s = text!;
+        if (s.Length <= cap)
+            return s;
+        return $"{s.Substring(0, cap)}... <truncated {s.Length} chars>";
+    }
 }

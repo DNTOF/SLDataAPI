@@ -135,7 +135,8 @@ public static class DisplayKitService
 
     /// <summary>
     /// 创建或覆盖指定 <paramref name="key"/> 的 DisplayKit 画布并下发给全局或单个真实玩家。
-    /// 若新键超出上限 <see cref="DisplayKitPolicy.MaxManagedCanvases"/> 返回 <c>limitReached = true</c>。
+    /// 若新键超出上限 <see cref="DisplayKitPolicy.MaxManagedCanvases"/> 返回 <c>limitReached = true</c>；
+    /// 若单播目标玩家在下发瞬间已断连导致未能加入观察者，返回 <c>targetLost = true</c> 并立即销毁临时画布。
     /// </summary>
     public static bool TryShow(
         string key,
@@ -147,13 +148,29 @@ public static class DisplayKitService
         bool persistAcrossRounds,
         out DisplayKitEntryInfo? info,
         out bool replaced,
-        out bool limitReached)
+        out bool limitReached,
+        out bool targetLost)
     {
         info = null;
         replaced = false;
         limitReached = false;
+        targetLost = false;
 
         ReapDisconnectedTargets();
+
+        bool isGlobal = targetPlayer == null;
+        int connId = -1;
+        if (!isGlobal)
+        {
+            connId = targetPlayer!.ReferenceHub?.connectionToClient != null
+                ? targetPlayer.ReferenceHub.connectionToClient.connectionId
+                : -1;
+            if (connId < 0 || !NetworkServer.connections.ContainsKey(connId))
+            {
+                targetLost = true;
+                return false;
+            }
+        }
 
         ManagedCanvasEntry? previous = null;
         lock (Sync)
@@ -178,92 +195,14 @@ public static class DisplayKitService
             SafeDestroy(previous);
         }
 
-        DisplayCanvas canvas = DisplayCanvas.Create();
-        canvas.SortOrder = style.SortOrder;
-        canvas.DefaultVisibility = visible ? CanvasVisibility.Visible : CanvasVisibility.Hidden;
-
-        // 全屏容器布局（等效 DisplayCanvasExtensions.CreateFullscreen，直接写底层属性以避免 C# 扩展成员依赖）
-        canvas.Flex.Shrink = 0f;
-        canvas.Flex.Grow = 1f;
-        canvas.Flex.Direction = FlexDirection.Column;
-        canvas.Size.Width = Length.Percent(100f);
-        canvas.Size.Height = Length.Percent(100f);
-
-        DisplayAnchorLayout layout = DisplayKitPolicy.GetAnchorLayout(style.Anchor);
-        canvas.Align.JustifyContent = ToJustify(layout.VerticalJustify);
-        canvas.Align.AlignItems = ToAlign(layout.HorizontalAlign);
-
-        // 内层卡片容器（承载背景、边框、内边距、最大宽度、百分比偏移与整体透明度）
-        DisplayElement card = canvas.AddElement();
-        card.Flex.Direction = FlexDirection.Column;
-        card.Size.MaxWidth = Length.Percent(style.MaxWidthPercent);
-        card.Display.Opacity = style.Opacity;
-
-        if (style.Padding > 0f)
-        {
-            Length pad = new Length(style.Padding, LengthUnit.Pixel);
-            card.Spacing.PaddingTop = pad;
-            card.Spacing.PaddingBottom = pad;
-            card.Spacing.PaddingLeft = pad;
-            card.Spacing.PaddingRight = pad;
-        }
-
-        // 外边距留出安全边距（防止贴边遮挡游戏原生 HUD）
-        Length margin = new Length(24f, LengthUnit.Pixel);
-        card.Spacing.MarginTop = margin;
-        card.Spacing.MarginBottom = margin;
-        card.Spacing.MarginLeft = margin;
-        card.Spacing.MarginRight = margin;
-
-        if (Math.Abs(style.OffsetX) > 0.001f || Math.Abs(style.OffsetY) > 0.001f)
-        {
-            card.Position.Position = Position.Relative;
-            if (Math.Abs(style.OffsetX) > 0.001f)
-                card.Position.Left = Length.Percent(style.OffsetX);
-            if (Math.Abs(style.OffsetY) > 0.001f)
-                card.Position.Top = Length.Percent(style.OffsetY);
-        }
-
-        if (style.HasBackground)
-            card.Background.Color = new Color(style.BgR, style.BgG, style.BgB, style.BgA);
-
-        if (style.BorderRadius > 0f)
-            card.Border.Radius = new Length(style.BorderRadius, LengthUnit.Pixel);
-
-        if (style.HasBorder && style.BorderWidth > 0f)
-        {
-            card.Border.Width = style.BorderWidth;
-            card.Border.Color = new Color(style.BorderR, style.BorderG, style.BorderB, style.BorderA);
-        }
-
-        // 文本节点：始终显式写入 Font（规避 15.0 beta TextData 的 StyleKeyword.Null 脏位反转缺陷）
-        DisplayText label = card.AddText(text);
-        FontType fontType = Enum.TryParse(style.FontName, true, out FontType parsedFont)
-            ? parsedFont
-            : FontType.Default;
-        label.Text.Font = fontType;
-        label.Text.FontSize = new Length(style.FontSize, LengthUnit.Pixel);
-        label.Text.Color = new Color(style.TextR, style.TextG, style.TextB, style.TextA);
-        label.Text.Wrap = WhiteSpace.Normal;
-        label.Text.Align = ToTextAnchor(layout.TextHorizontalAlign);
-
-        if (Enum.TryParse(style.FontStyleName, true, out FontStyle parsedFontStyle))
-            label.Text.FontStyle = parsedFontStyle;
-
         DateTime nowUtc = DateTime.UtcNow;
         long gen = Interlocked.Increment(ref _generationSeq);
-        bool isGlobal = targetPlayer == null;
-        int connId = !isGlobal && targetPlayer!.ReferenceHub?.connectionToClient != null
-            ? targetPlayer.ReferenceHub.connectionToClient.connectionId
-            : -1;
-
+        DisplayCanvas canvas = DisplayCanvas.Create();
         var entry = new ManagedCanvasEntry
         {
             Key = key,
             Generation = gen,
             Canvas = canvas,
-            CardElement = card,
-            TextElement = label,
             IsGlobal = isGlobal,
             TargetConnectionId = connId,
             TargetUserId = targetPlayer?.UserId,
@@ -278,24 +217,116 @@ public static class DisplayKitService
             ExpiresUtc = durationSeconds > 0f ? nowUtc.AddSeconds(durationSeconds) : null,
         };
 
-        // 若客户端尚未完成 CanvasConstructedMessage 握手期间发生可见性切换，握手完成瞬间立刻补发当前可见状态
-        entry.ConstructedHandler = conn =>
-        {
-            try
-            {
-                if (!entry.Destroyed && entry.VisibilityToggled && conn != null)
-                    entry.Canvas.SetVisibility(conn.connectionId, entry.IsVisible);
-            }
-            catch { /* 回调异常隔离，不得干扰游戏主循环 */ }
-        };
-        canvas.OnPlayerCanvasConstructed += entry.ConstructedHandler;
-
+        // 紧随 DisplayCanvas.Create() 进入全流程异常守卫：任何建树/样式/下发异常均立即 SafeDestroy，
+        // 杜绝已注册到 DisplayKitManager.ServerCanvases 与 StaticUnityMethods.OnLateUpdate 的孤儿画布泄漏。
         try
         {
+            canvas.SortOrder = style.SortOrder;
+            canvas.DefaultVisibility = visible ? CanvasVisibility.Visible : CanvasVisibility.Hidden;
+
+            // 全屏容器布局（等效 DisplayCanvasExtensions.CreateFullscreen，直接写底层属性以避免 C# 扩展成员依赖）
+            canvas.Flex.Shrink = 0f;
+            canvas.Flex.Grow = 1f;
+            canvas.Flex.Direction = FlexDirection.Column;
+            canvas.Size.Width = Length.Percent(100f);
+            canvas.Size.Height = Length.Percent(100f);
+
+            DisplayAnchorLayout layout = DisplayKitPolicy.GetAnchorLayout(style.Anchor);
+            canvas.Align.JustifyContent = ToJustify(layout.VerticalJustify);
+            canvas.Align.AlignItems = ToAlign(layout.HorizontalAlign);
+
+            // 内层卡片容器（承载背景、边框、内边距、最大宽度、百分比偏移与整体透明度）
+            DisplayElement card = canvas.AddElement();
+            entry.CardElement = card;
+            card.Flex.Direction = FlexDirection.Column;
+            card.Size.MaxWidth = Length.Percent(style.MaxWidthPercent);
+            card.Display.Opacity = style.Opacity;
+
+            if (style.Padding > 0f)
+            {
+                Length pad = new Length(style.Padding, LengthUnit.Pixel);
+                card.Spacing.PaddingTop = pad;
+                card.Spacing.PaddingBottom = pad;
+                card.Spacing.PaddingLeft = pad;
+                card.Spacing.PaddingRight = pad;
+            }
+
+            // 外边距留出安全边距（防止贴边遮挡游戏原生 HUD）
+            Length margin = new Length(24f, LengthUnit.Pixel);
+            card.Spacing.MarginTop = margin;
+            card.Spacing.MarginBottom = margin;
+            card.Spacing.MarginLeft = margin;
+            card.Spacing.MarginRight = margin;
+
+            if (Math.Abs(style.OffsetX) > 0.001f || Math.Abs(style.OffsetY) > 0.001f)
+            {
+                card.Position.Position = Position.Relative;
+                if (Math.Abs(style.OffsetX) > 0.001f)
+                    card.Position.Left = Length.Percent(style.OffsetX);
+                if (Math.Abs(style.OffsetY) > 0.001f)
+                    card.Position.Top = Length.Percent(style.OffsetY);
+            }
+
+            if (style.HasBackground)
+                card.Background.Color = new Color(style.BgR, style.BgG, style.BgB, style.BgA);
+
+            if (style.BorderRadius > 0f)
+                card.Border.Radius = new Length(style.BorderRadius, LengthUnit.Pixel);
+
+            if (style.HasBorder && style.BorderWidth > 0f)
+            {
+                card.Border.Width = style.BorderWidth;
+                card.Border.Color = new Color(style.BorderR, style.BorderG, style.BorderB, style.BorderA);
+            }
+
+            // 文本节点：始终显式写入 Font（规避 15.0 beta TextData 的 StyleKeyword.Null 脏位反转缺陷）
+            DisplayText label = card.AddText(text);
+            entry.TextElement = label;
+            FontType fontType = Enum.TryParse(style.FontName, true, out FontType parsedFont)
+                ? parsedFont
+                : FontType.Default;
+            label.Text.Font = fontType;
+            label.Text.FontSize = new Length(style.FontSize, LengthUnit.Pixel);
+            label.Text.Color = new Color(style.TextR, style.TextG, style.TextB, style.TextA);
+            label.Text.Wrap = WhiteSpace.Normal;
+            label.Text.Align = ToTextAnchor(layout.TextHorizontalAlign);
+
+            if (Enum.TryParse(style.FontStyleName, true, out FontStyle parsedFontStyle))
+                label.Text.FontStyle = parsedFontStyle;
+
+            // 客户端构造握手回调：
+            // 1) 若握手期间发生过可见性切换，立刻补发当前可见状态；
+            // 2) 15.0 beta 客户端在 CreateInstance 中先 Initialize 后设 ParentInstance，导致初次 ConstructCanvasMessage 的
+            //    非零 SortOrder 未写入 UIDocument.sortingOrder；此处重设一次触发增量同步补齐层级。
+            entry.ConstructedHandler = conn =>
+            {
+                try
+                {
+                    if (entry.Destroyed || conn == null)
+                        return;
+                    if (entry.VisibilityToggled)
+                        entry.Canvas.SetVisibility(conn.connectionId, entry.IsVisible);
+                    if (entry.SortOrder != 0)
+                        entry.Canvas.SortOrder = entry.SortOrder;
+                }
+                catch { /* 回调异常隔离，不得干扰游戏主循环 */ }
+            };
+            canvas.OnPlayerCanvasConstructed += entry.ConstructedHandler;
+
             if (isGlobal)
+            {
                 canvas.Spawn();
+            }
             else
-                canvas.Spawn(targetPlayer!.ReferenceHub);
+            {
+                canvas.Spawn(connId);
+                if (!canvas.Observers.ContainsKey(connId))
+                {
+                    SafeDestroy(entry);
+                    targetLost = true;
+                    return false;
+                }
+            }
         }
         catch
         {
@@ -314,15 +345,17 @@ public static class DisplayKitService
     }
 
     /// <summary>
-    /// 增量更新已有画布的文本与可选配色/透明度/可见性/自动销毁时长（不重建整棵节点树，零闪烁）。
+    /// 增量更新已有画布的文本与可选字号/配色/透明度/层级/可见性/自动销毁时长（不重建整棵节点树，零闪烁）。
     /// </summary>
     public static bool TryUpdate(
         string key,
         string? newText,
+        float? newFontSize,
         Color? newTextColor,
         bool updateBackground,
         Color? newBackgroundColor,
         float? newOpacity,
+        int? newSortOrder,
         bool? newVisible,
         float? newDurationSeconds,
         out DisplayKitEntryInfo? info)
@@ -343,6 +376,9 @@ public static class DisplayKitService
             entry.TextLength = newText.Length;
         }
 
+        if (newFontSize.HasValue)
+            entry.TextElement.Text.FontSize = new Length(newFontSize.Value, LengthUnit.Pixel);
+
         if (newTextColor.HasValue)
             entry.TextElement.Text.Color = newTextColor.Value;
 
@@ -355,6 +391,12 @@ public static class DisplayKitService
 
         if (newOpacity.HasValue)
             entry.CardElement.Display.Opacity = newOpacity.Value;
+
+        if (newSortOrder.HasValue)
+        {
+            entry.SortOrder = newSortOrder.Value;
+            entry.Canvas.SortOrder = newSortOrder.Value;
+        }
 
         if (newVisible.HasValue)
             ApplyVisibility(entry, newVisible.Value);

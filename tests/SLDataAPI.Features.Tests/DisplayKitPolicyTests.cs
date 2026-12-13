@@ -299,4 +299,31 @@ public class DisplayKitPolicyTests
             out _, out string errField));
         Assert.Equal(expectedField, errField);
     }
+
+    [Fact]
+    public void TryClampFontSizeAndSortOrder_ClampBoundsAndRejectNonFinite()
+    {
+        Assert.True(DisplayKitPolicy.TryClampFontSize(2f, out float minFs));
+        Assert.Equal(DisplayKitPolicy.MinFontSize, minFs);
+        Assert.True(DisplayKitPolicy.TryClampFontSize(999f, out float maxFs));
+        Assert.Equal(DisplayKitPolicy.MaxFontSize, maxFs);
+        Assert.False(DisplayKitPolicy.TryClampFontSize(float.NaN, out _));
+        Assert.False(DisplayKitPolicy.TryClampFontSize(float.NegativeInfinity, out _));
+
+        Assert.Equal(DisplayKitPolicy.MinSortOrder, DisplayKitPolicy.ClampSortOrder(-99999));
+        Assert.Equal(DisplayKitPolicy.MaxSortOrder, DisplayKitPolicy.ClampSortOrder(99999));
+        Assert.Equal(42, DisplayKitPolicy.ClampSortOrder(42));
+    }
+
+    [Fact]
+    public void SummarizeAuditText_KeepsShortAndTruncatesLong()
+    {
+        Assert.Equal("", DisplayKitPolicy.SummarizeAuditText(null));
+        Assert.Equal("hello", DisplayKitPolicy.SummarizeAuditText("hello", 120));
+
+        string longText = new string('A', 300);
+        string summarized = DisplayKitPolicy.SummarizeAuditText(longText, 120);
+        Assert.StartsWith(new string('A', 120) + "...", summarized);
+        Assert.Contains("300 chars", summarized);
+    }
 }

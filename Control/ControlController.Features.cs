@@ -533,7 +533,14 @@ public static partial class ControlController
 
                 if (req.excluded_roles != null && req.excluded_roles.Count > 0)
                 {
+                    if (req.excluded_roles.Count > ScpSl15FacilityLogic.MaxOutlineRoleList)
+                        return (400, Json(false, Localization.F("excluded_roles 数量超出上限（{0}）",
+                            "excluded_roles exceeds the limit ({0})", ScpSl15FacilityLogic.MaxOutlineRoleList),
+                            new { code = "too_many_roles", max = ScpSl15FacilityLogic.MaxOutlineRoleList },
+                            code: "too_many_roles"));
+
                     var parsedExcluded = new List<RoleTypeId>();
+                    var seenExcluded = new HashSet<RoleTypeId>();
                     foreach (string rawRole in req.excluded_roles)
                     {
                         if (string.IsNullOrWhiteSpace(rawRole) ||
@@ -544,7 +551,7 @@ public static partial class ControlController
                                 "Invalid role name in excluded_roles: {0}", rawRole ?? ""),
                                 new { code = "invalid_role" }, code: "invalid_role"));
                         }
-                        if (!parsedExcluded.Contains(roleId))
+                        if (seenExcluded.Add(roleId))
                             parsedExcluded.Add(roleId);
                     }
                     excludedRoles = parsedExcluded.ToArray();
@@ -557,7 +564,14 @@ public static partial class ControlController
                         "visibility=roles requires a non-empty visible_roles list"),
                         new { code = "invalid_role" }, code: "invalid_role"));
 
+                if (req.visible_roles.Count > ScpSl15FacilityLogic.MaxOutlineRoleList)
+                    return (400, Json(false, Localization.F("visible_roles 数量超出上限（{0}）",
+                        "visible_roles exceeds the limit ({0})", ScpSl15FacilityLogic.MaxOutlineRoleList),
+                        new { code = "too_many_roles", max = ScpSl15FacilityLogic.MaxOutlineRoleList },
+                        code: "too_many_roles"));
+
                 var parsedRoles = new List<RoleTypeId>();
+                var seenRoles = new HashSet<RoleTypeId>();
                 foreach (string rawRole in req.visible_roles)
                 {
                     if (string.IsNullOrWhiteSpace(rawRole) ||
@@ -568,7 +582,7 @@ public static partial class ControlController
                             "Invalid role name in visible_roles: {0}", rawRole ?? ""),
                             new { code = "invalid_role" }, code: "invalid_role"));
                     }
-                    if (!parsedRoles.Contains(roleId))
+                    if (seenRoles.Add(roleId))
                         parsedRoles.Add(roleId);
                 }
                 visibleRoles = parsedRoles.ToArray();
@@ -644,7 +658,7 @@ public static partial class ControlController
                 case "add":
                 {
                     var activePriorities = new List<int>();
-                    foreach (var oe in ctrl.AllActiveOutlines)
+                    foreach (var oe in ctrl.AllAvailableOutlines)
                     {
                         if (oe != null)
                             activePriorities.Add(oe.Priority);
@@ -837,10 +851,12 @@ public static partial class ControlController
         DisplayNormalizedStyle? style = null;
         float duration = 0f;
         bool hasDuration = false;
+        float? updateFontSize = null;
         Color? updateTextColor = null;
         bool updateBackground = false;
         Color? updateBackgroundColor = null;
         float? updateOpacity = null;
+        int? updateSortOrder = null;
         bool? updateVisible = null;
 
         if (action == "show")
@@ -931,6 +947,21 @@ public static partial class ControlController
                 anyChange = true;
             }
 
+            if (req.font_size.HasValue)
+            {
+                if (!DisplayKitPolicy.TryClampFontSize(req.font_size.Value, out float fs))
+                    return (400, Json(false, Localization.T("无效 font_size", "Invalid font_size"),
+                        new { code = "invalid_display_style", field = "font_size" }, code: "invalid_display_style"));
+                updateFontSize = fs;
+                anyChange = true;
+            }
+
+            if (req.sort_order.HasValue)
+            {
+                updateSortOrder = DisplayKitPolicy.ClampSortOrder(req.sort_order.Value);
+                anyChange = true;
+            }
+
             if (req.visible.HasValue)
             {
                 updateVisible = req.visible.Value;
@@ -950,8 +981,8 @@ public static partial class ControlController
 
             if (!anyChange)
                 return (400, Json(false, Localization.T(
-                    "action=update 至少需要提供 text / color / background_color / opacity / visible / duration 之一",
-                    "action=update requires at least one of text / color / background_color / opacity / visible / duration"),
+                    "action=update 至少需要提供 text / font_size / color / background_color / opacity / sort_order / visible / duration 之一",
+                    "action=update requires at least one of text / font_size / color / background_color / opacity / sort_order / visible / duration"),
                     code: Localization.CodeInvalidArgument));
         }
         else if (action == "visibility")
@@ -1013,10 +1044,12 @@ public static partial class ControlController
                 if (!DisplayKitService.TryUpdate(
                         key,
                         sanitizedText,
+                        updateFontSize,
                         updateTextColor,
                         updateBackground,
                         updateBackgroundColor,
                         updateOpacity,
+                        updateSortOrder,
                         updateVisible,
                         hasDuration ? duration : (float?)null,
                         out DisplayKitEntryInfo? updInfo))
@@ -1061,8 +1094,15 @@ public static partial class ControlController
                     req.persist_across_rounds,
                     out DisplayKitEntryInfo? shownInfo,
                     out bool replaced,
-                    out bool limitReached))
+                    out bool limitReached,
+                    out bool targetLost))
             {
+                if (targetLost)
+                    return (409, Json(false, Localization.T(
+                        "目标玩家已断开连接或不可作为 DisplayKit 观察者",
+                        "Target player disconnected or cannot observe DisplayKit canvases"),
+                        new { code = "display_unsupported_target" }, code: "display_unsupported_target"));
+
                 if (limitReached)
                     return (409, Json(false, Localization.F(
                         "托管 DisplayKit 画布数已达上限（{0}）",

@@ -559,6 +559,7 @@ public class TerminalFeatureTests : IDisposable
     [InlineData("process_exited", false, 1000)]
     [InlineData("client_closed", false, 1000)]
     [InlineData("server_shutdown", false, 1001)]
+    [InlineData("key_invalidated", false, 1008)]
     [InlineData("idle_timeout", true, 4001)]
     [InlineData("max_session_timeout", true, 4002)]
     [InlineData("output_limit", false, 4003)]

@@ -273,4 +273,33 @@ public class ConfigLiveTests
         Assert.Equal(new[] { "hitbox_fine_use_hitreg_event" }, diff.Applied.ToArray());
         Assert.Empty(diff.RestartRequired);
     }
+
+    [Fact]
+    public void TrustedProxiesAndWsControlMaxSessionsPerKey_HaveDefaults_DeepClone_AndApplyLive()
+    {
+        var before = new Config();
+        Assert.NotNull(before.TrustedProxies);
+        Assert.Empty(before.TrustedProxies);
+        Assert.Equal(8, before.WsControlMaxSessionsPerKey);
+        Assert.Equal("trusted_proxies", ConfigReloadDiff.ToYamlKey(nameof(Config.TrustedProxies)));
+        Assert.Equal("ws_control_max_sessions_per_key", ConfigReloadDiff.ToYamlKey(nameof(Config.WsControlMaxSessionsPerKey)));
+        Assert.DoesNotContain("trusted_proxies", ConfigReloadDiff.RestartOnly);
+        Assert.DoesNotContain("ws_control_max_sessions_per_key", ConfigReloadDiff.RestartOnly);
+
+        // 两个默认空列表实例对比无差异
+        Assert.False(ConfigReloadDiff.Compare(new Config(), new Config()).HasChanges);
+
+        // Clone 深拷贝 TrustedProxies，修改源列表不影响快照
+        before.TrustedProxies.Add("10.0.0.0/8");
+        Config cloned = ConfigReloadDiff.Clone(before);
+        Assert.NotSame(before.TrustedProxies, cloned.TrustedProxies);
+        Assert.False(ConfigReloadDiff.Compare(before, cloned).HasChanges);
+
+        var after = ConfigReloadDiff.Clone(before);
+        after.TrustedProxies.Add("127.0.0.1");
+        after.WsControlMaxSessionsPerKey = 4;
+        ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, before);
+        Assert.Equal(new[] { "trusted_proxies", "ws_control_max_sessions_per_key" }, diff.Applied.ToArray());
+        Assert.Empty(diff.RestartRequired);
+    }
 }

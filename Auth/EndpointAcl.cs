@@ -395,12 +395,20 @@ public static class EndpointAcl
     /// 纯逻辑写操作判定（显式传入 <paramref name="scpsl15"/> 以便双版本矩阵单元测试）。
     /// 在 14.x（<paramref name="scpsl15"/> 为 false）下，<c>/control/cassie</c> 不支持 <c>action=status</c>、
     /// <c>/control/admin/outline</c> 与 <c>/control/admin/display</c> 未注册，一律保守视为写操作，防止越权绕过。
+    /// 若请求体非空但无法通过严格 JSON 顶层对象扫描，所有端点一律默认按写处理（fail-closed）。
     /// </summary>
     public static bool IsWriteOperation(string path, string? body, bool scpsl15)
     {
         try
         {
             body ??= "";
+            Dictionary<string, JsonTopLevelValue>? props = null;
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                if (!TryScanTopLevelObject(body, out props))
+                    return true;
+            }
+
             switch (path)
             {
                 case "/control/map/layout":
@@ -424,49 +432,58 @@ public static class EndpointAcl
 
                 case "/control/player/inventory":
                 {
-                    string? act = ExtractJsonString(body, "action");
+                    TryExtractActionString(props, out string? act, out bool nonStringAction);
+                    if (nonStringAction) return true;
                     return !(string.IsNullOrWhiteSpace(act) ||
                              string.Equals(act!.Trim(), "list", StringComparison.OrdinalIgnoreCase));
                 }
 
                 case "/control/dummies":
-                    return !BodyActionEquals(body, "list");
+                    return !BodyActionEquals(props, "list");
 
                 case "/control/map/facility":
                     return true;
 
                 case "/control/reports":
-                    return !BodyActionEquals(body, "list");
+                    return !BodyActionEquals(props, "list");
 
                 case "/control/admin/state":
-                    return BodyHasAny(body, "godmode", "bypass", "health", "intercom");
+                    return BodyHasAny(props, "godmode", "bypass", "health", "intercom");
 
                 case "/control/admin/outline":
-                    return !scpsl15 || !BodyActionEquals(body, "list");
+                    return !scpsl15 || !BodyActionEquals(props, "list");
 
                 case "/control/admin/display":
-                    return !scpsl15 || !BodyActionEquals(body, "list");
+                    return !scpsl15 || !BodyActionEquals(props, "list");
 
                 case "/control/cassie":
-                    return !scpsl15 || !BodyActionEquals(body, "status");
+                    return !scpsl15 || !BodyActionEquals(props, "status");
 
                 case "/control/player/data":
-                    return BodyActionEquals(body, "write") ||
-                           BodyActionEquals(body, "set") ||
-                           BodyHasAny(body, "set_role", "patch");
+                {
+                    TryExtractActionString(props, out string? act, out bool nonStringAction);
+                    if (nonStringAction) return true;
+                    string? trimmed = act?.Trim();
+                    return string.Equals(trimmed, "write", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(trimmed, "set", StringComparison.OrdinalIgnoreCase) ||
+                           BodyHasAny(props, "set_role", "patch");
+                }
 
                 case "/control/round/wave":
-                    return !BodyActionEquals(body, "status");
+                    return !BodyActionEquals(props, "status");
 
                 case "/control/plugins":
                 {
-                    string? act = ExtractJsonString(body, "action");
+                    TryExtractActionString(props, out string? act, out bool nonStringAction);
+                    if (nonStringAction) return true;
                     return !string.IsNullOrWhiteSpace(act);
                 }
 
                 case "/control/plugins/slplayer":
                 {
-                    string? act = ExtractJsonString(body, "action")?.Trim();
+                    TryExtractActionString(props, out string? rawAct, out bool nonStringAction);
+                    if (nonStringAction) return true;
+                    string? act = rawAct?.Trim();
                     if (string.IsNullOrWhiteSpace(act)) return false;
                     return !string.Equals(act, "status", StringComparison.OrdinalIgnoreCase) &&
                            !string.Equals(act, "list", StringComparison.OrdinalIgnoreCase);
@@ -482,21 +499,19 @@ public static class EndpointAcl
         }
     }
 
-    private static bool BodyActionEquals(string body, string action)
+    private static bool BodyActionEquals(Dictionary<string, JsonTopLevelValue>? props, string action)
     {
-        string? a = ExtractJsonString(body, "action");
-        return a != null && string.Equals(a.Trim(), action, StringComparison.OrdinalIgnoreCase);
+        if (!TryExtractActionString(props, out string? a, out bool nonStringAction) || nonStringAction || a == null)
+            return false;
+        return string.Equals(a.Trim(), action, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
-    /// 仅扫描 JSON 顶层对象键（深度 == 1），防止嵌套对象或字符串值内夹带伪造键名绕过只读判定。
-    /// 若给定任意键在顶层出现且值非 <c>null</c> 返回 <c>true</c>；若顶层结构畸形则保守返回 <c>true</c>。
+    /// 仅检查已解析的顶层 JSON 属性：若给定任意键出现且值非 <c>null</c> 返回 <c>true</c>。
     /// </summary>
-    private static bool BodyHasAny(string body, params string[] fields)
+    private static bool BodyHasAny(Dictionary<string, JsonTopLevelValue>? props, params string[] fields)
     {
-        if (string.IsNullOrWhiteSpace(body)) return false;
-        if (!TryScanTopLevelObject(body, out var props))
-            return true;
+        if (props == null) return false;
 
         foreach (var f in fields)
         {
@@ -506,16 +521,30 @@ public static class EndpointAcl
         return false;
     }
 
-    private static string? ExtractJsonString(string body, string field)
+    /// <summary>
+    /// 提取顶层 <c>action</c> 字符串。
+    /// 若 <c>action</c> 存在且为非 <c>null</c> 的非字符串值（数字/布尔/对象/数组），将 <paramref name="nonStringAction"/> 置为 true，
+    /// 调用方据此 fail-closed 按写处理，防止非常规类型绕过缺省只读端点。
+    /// </summary>
+    private static bool TryExtractActionString(
+        Dictionary<string, JsonTopLevelValue>? props,
+        out string? action,
+        out bool nonStringAction)
     {
-        if (string.IsNullOrWhiteSpace(body)) return null;
-        if (!TryScanTopLevelObject(body, out var props))
-            return null;
+        action = null;
+        nonStringAction = false;
+        if (props == null) return false;
+        if (!props.TryGetValue("action", out var val) || val.IsNull)
+            return false;
 
-        if (!props.TryGetValue(field, out var val) || val.IsNull)
-            return null;
+        if (val.StringValue == null)
+        {
+            nonStringAction = true;
+            return false;
+        }
 
-        return val.StringValue;
+        action = val.StringValue;
+        return true;
     }
 
     private readonly struct JsonTopLevelValue
@@ -530,8 +559,11 @@ public static class EndpointAcl
         }
     }
 
+    private const int MaxJsonScanDepth = 64;
+
     /// <summary>
-    /// 零外部依赖的轻量 JSON 顶层对象键值扫描器（仅提取顶层属性，跳过嵌套对象/数组与转义字符串）；
+    /// 零外部依赖的严格 RFC 8259 JSON 顶层对象键值扫描器（仅提取顶层属性，递归严格校验嵌套对象/数组与转义字符串）；
+    /// 任何非标准语法（单引号、无引号键、注释、尾随逗号、尾随 NUL/杂字符、非对象根）均返回 false；
     /// 同名键若重复出现以最后一次为准（与 Newtonsoft.Json 解析器行为一致）。
     /// </summary>
     private static bool TryScanTopLevelObject(string json, out Dictionary<string, JsonTopLevelValue> props)
@@ -544,16 +576,19 @@ public static class EndpointAcl
             return false;
         i++; // skip '{'
 
+        SkipWs(json, ref i);
+        if (i >= len) return false;
+        if (json[i] == '}')
+        {
+            i++;
+            SkipWs(json, ref i);
+            return i == len;
+        }
+
         while (true)
         {
             SkipWs(json, ref i);
             if (i >= len) return false;
-            if (json[i] == '}')
-            {
-                i++;
-                SkipWs(json, ref i);
-                return i == len;
-            }
 
             if (!TryReadJsonString(json, ref i, out string key))
                 return false;
@@ -575,18 +610,13 @@ public static class EndpointAcl
             }
             else if (c == '{' || c == '[')
             {
-                if (!SkipJsonContainer(json, ref i))
+                if (!SkipJsonValue(json, ref i, depth: 1))
                     return false;
                 props[key] = new JsonTopLevelValue(isNull: false, null);
             }
             else
             {
-                int start = i;
-                while (i < len && json[i] is not (',' or '}' or ' ' or '\r' or '\n' or '\t'))
-                    i++;
-                if (i == start) return false;
-                string raw = json.Substring(start, i - start);
-                if (!IsValidJsonPrimitive(raw, out bool isNull))
+                if (!TrySkipJsonPrimitive(json, ref i, out bool isNull))
                     return false;
                 // 非字符串原语（true/false/数字/null）绝不写入 StringValue，防止未加引号标识符被误当动作字符串
                 props[key] = new JsonTopLevelValue(isNull, null);
@@ -597,6 +627,7 @@ public static class EndpointAcl
             if (json[i] == ',')
             {
                 i++;
+                // 严格禁止尾随逗号（逗号后必须紧跟下一个键）
                 continue;
             }
             if (json[i] == '}')
@@ -607,6 +638,18 @@ public static class EndpointAcl
             }
             return false;
         }
+    }
+
+    private static bool TrySkipJsonPrimitive(string json, ref int i, out bool isNull)
+    {
+        isNull = false;
+        int len = json.Length;
+        int start = i;
+        while (i < len && json[i] is not (',' or '}' or ']' or ' ' or '\r' or '\n' or '\t'))
+            i++;
+        if (i == start) return false;
+        string raw = json.Substring(start, i - start);
+        return IsValidJsonPrimitive(raw, out isNull);
     }
 
     private static bool IsValidJsonPrimitive(string token, out bool isNull)
@@ -630,8 +673,14 @@ public static class EndpointAcl
 
     private static void SkipWs(string s, ref int i)
     {
-        while (i < s.Length && char.IsWhiteSpace(s[i]))
-            i++;
+        while (i < s.Length)
+        {
+            char c = s[i];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                i++;
+            else
+                break;
+        }
     }
 
     private static bool TryReadJsonString(string s, ref int i, out string value)
@@ -649,6 +698,8 @@ public static class EndpointAcl
                 value = sb.ToString();
                 return true;
             }
+            if (c < 0x20)
+                return false;
             if (c == '\\')
             {
                 if (i >= s.Length) return false;
@@ -673,8 +724,7 @@ public static class EndpointAcl
                         i += 4;
                         break;
                     default:
-                        sb.Append(esc);
-                        break;
+                        return false;
                 }
             }
             else
@@ -685,32 +735,81 @@ public static class EndpointAcl
         return false;
     }
 
-    private static bool SkipJsonContainer(string s, ref int i)
+    private static bool SkipJsonValue(string s, ref int i, int depth)
     {
-        if (i >= s.Length || (s[i] != '{' && s[i] != '['))
+        if (depth > MaxJsonScanDepth)
             return false;
-        int depth = 0;
-        while (i < s.Length)
+
+        SkipWs(s, ref i);
+        if (i >= s.Length) return false;
+
+        char c = s[i];
+        if (c == '"')
+            return TryReadJsonString(s, ref i, out _);
+
+        if (c == '{')
         {
-            char c = s[i];
-            if (c == '"')
-            {
-                if (!TryReadJsonString(s, ref i, out _))
-                    return false;
-                continue;
-            }
-            if (c == '{' || c == '[')
-                depth++;
-            else if (c == '}' || c == ']')
-            {
-                depth--;
-                i++;
-                if (depth == 0)
-                    return true;
-                continue;
-            }
             i++;
+            SkipWs(s, ref i);
+            if (i >= s.Length) return false;
+            if (s[i] == '}')
+            {
+                i++;
+                return true;
+            }
+            while (true)
+            {
+                SkipWs(s, ref i);
+                if (!TryReadJsonString(s, ref i, out _)) return false;
+                SkipWs(s, ref i);
+                if (i >= s.Length || s[i] != ':') return false;
+                i++;
+                if (!SkipJsonValue(s, ref i, depth + 1)) return false;
+                SkipWs(s, ref i);
+                if (i >= s.Length) return false;
+                if (s[i] == ',')
+                {
+                    i++;
+                    continue;
+                }
+                if (s[i] == '}')
+                {
+                    i++;
+                    return true;
+                }
+                return false;
+            }
         }
-        return false;
+
+        if (c == '[')
+        {
+            i++;
+            SkipWs(s, ref i);
+            if (i >= s.Length) return false;
+            if (s[i] == ']')
+            {
+                i++;
+                return true;
+            }
+            while (true)
+            {
+                if (!SkipJsonValue(s, ref i, depth + 1)) return false;
+                SkipWs(s, ref i);
+                if (i >= s.Length) return false;
+                if (s[i] == ',')
+                {
+                    i++;
+                    continue;
+                }
+                if (s[i] == ']')
+                {
+                    i++;
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        return TrySkipJsonPrimitive(s, ref i, out _);
     }
 }

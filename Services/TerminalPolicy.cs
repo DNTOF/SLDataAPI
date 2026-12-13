@@ -6,6 +6,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Threading;
+using SLDataAPI.Auth;
 
 namespace SLDataAPI.Services;
 
@@ -109,6 +110,7 @@ public static class TerminalPolicy
     public const string ReasonOutputLimit = "output_limit";
     public const string ReasonClientClosed = "client_closed";
     public const string ReasonServerShutdown = "server_shutdown";
+    public const string ReasonKeyInvalidated = "key_invalidated";
 
     /// <summary>把 exec 失败的错误码映射为审计日志 reason。</summary>
     public static string AuditReasonForFailure(string? errorCode) =>
@@ -122,6 +124,7 @@ public static class TerminalPolicy
             ReasonMaxSessionTimeout => Localization.T("终端会话已达最大存活时长并自动断开", "Terminal session disconnected after reaching maximum session lifetime"),
             ReasonOutputLimit => Localization.T("终端会话输出已达字节上限并自动断开", "Terminal session disconnected after reaching output byte limit"),
             ReasonServerShutdown => Localization.T("插件停用，终端会话已关闭", "Plugin disabled; terminal session closed"),
+            ReasonKeyInvalidated => Localization.T("API Key 已失效或权限变更，终端会话已强制断开", "API key invalidated or permissions changed; terminal session closed"),
             ReasonClientClosed => Localization.T("终端会话已由客户端关闭", "Terminal session closed by client"),
             _ => Localization.T("终端子进程已退出", "Terminal shell process exited"),
         };
@@ -129,13 +132,14 @@ public static class TerminalPolicy
     /// <summary>按会话结束原因与超时标记计算 WebSocket Close 状态码。</summary>
     /// <remarks>
     /// 固定映射（close reason 文本 = exit 帧的 reason 字符串）：
-    /// process_exited / client_closed → 1000；server_shutdown → 1001；
+    /// process_exited / client_closed → 1000；server_shutdown → 1001；key_invalidated → 1008；
     /// idle_timeout → 4001；max_session_timeout → 4002；output_limit → 4003；未知 → 1000。
     /// </remarks>
     public static int GetSessionWsCloseCode(string? reason, bool timedOut) =>
         reason switch
         {
             ReasonServerShutdown => 1001,
+            ReasonKeyInvalidated => ApiKeySessionPolicy.InvalidatedWsCloseCode,
             ReasonIdleTimeout => 4001,
             ReasonMaxSessionTimeout => 4002,
             ReasonOutputLimit => 4003,

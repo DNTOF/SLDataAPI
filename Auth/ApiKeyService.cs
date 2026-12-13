@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using SLDataAPI.Services;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
@@ -21,21 +22,9 @@ public sealed class ApiKeyRecord
     public string Template { get; set; } = "duty";
     public string Fingerprint { get; set; } = "";
     public string CreatedAt { get; set; } = "";
+    public string? ExpiresAt { get; set; }
     public string Note { get; set; } = "";
     public Dictionary<string, object>? EndpointsOverride { get; set; }
-}
-
-/// <summary>内存中已合并权限的 Key 视图。</summary>
-public sealed class ApiKeyPrincipal
-{
-    public string Id { get; set; } = "";
-    public string Template { get; set; } = "";
-    public bool IsRoot => RootKeyPolicy.IsRootTemplate(Template);
-    public IReadOnlyDictionary<string, EndpointGrant> Grants { get; set; } =
-        new Dictionary<string, EndpointGrant>();
-
-    public bool Allows(string path, bool wantWrite) =>
-        IsRoot ? !string.IsNullOrEmpty(path) : EndpointAcl.IsAllowed(Grants, path, wantWrite);
 }
 
 /// <summary>
@@ -44,13 +33,25 @@ public sealed class ApiKeyPrincipal
 /// </summary>
 public static class ApiKeyService
 {
+    private const int ExpirySweepIntervalMs = 5_000;
+
     private static readonly object Gate = new();
+    private static readonly ApiKeyStateStore Store = new();
     private static string _path = "";
     private static List<ApiKeyRecord> _keys = new();
     private static Dictionary<string, object> _templates = new();
     private static Dictionary<string, bool> _catalog = EndpointAcl.DefaultCatalog.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-    private static Dictionary<string, ApiKeyPrincipal> _byFingerprint =
-        new(StringComparer.OrdinalIgnoreCase);
+    private static Timer? _expiryTimer;
+
+    /// <summary>单调递增的密钥表版本号（吊销、过期、更新、创建、重载均递增）。</summary>
+    public static long Generation => Store.Generation;
+
+    /// <summary>API Key 集合发生变更（吊销、过期、更新、创建、重载）时触发（锁外派发，逐订阅者异常隔离）。</summary>
+    public static event Action<ApiKeyChangeEventArgs>? KeysChanged
+    {
+        add => Store.KeysChanged += value;
+        remove => Store.KeysChanged -= value;
+    }
 
     public static string ConfigPath => _path;
     /// <summary>apikey.config 所在目录；一次性明文 txt 也写在这里。</summary>
@@ -60,7 +61,7 @@ public static class ApiKeyService
     /// <summary>是否已存在 root Key 记录（供危险区状态探测使用）。</summary>
     public static bool RootKeyExists { get { lock (Gate) return _keys.Any(k => RootKeyPolicy.IsRootRecord(k.Id, k.Template)); } }
 
-    /// <summary>由 Plugin.Enable 调用：配置目录下加载/创建 apikey.config。</summary>
+    /// <summary>由 Plugin.Enable 调用：配置目录下加载/创建 apikey.config 并启动过期定时巡检。</summary>
     public static void Init(string configDir)
     {
         if (string.IsNullOrWhiteSpace(configDir))
@@ -71,6 +72,7 @@ public static class ApiKeyService
         try { Directory.CreateDirectory(configDir); } catch { /* 写入失败会在日志可见 */ }
         PathPermissionHardener.TryHardenDirectory(configDir);
 
+        ApiKeyChangeEventArgs ev;
         lock (Gate)
         {
             _path = Path.Combine(configDir, "apikey.config");
@@ -83,18 +85,52 @@ public static class ApiKeyService
             {
                 PathPermissionHardener.TryHardenSensitiveFile(_path);
             }
-            ReloadUnlocked();
+            ev = ReloadUnlocked(ApiKeyChangeReason.Initialized);
+            EnsureExpiryTimerUnlocked();
         }
+        Store.NotifyChanged(ev);
+    }
+
+    /// <summary>插件停用时停止过期巡检计时器。</summary>
+    public static void Shutdown()
+    {
+        Timer? timer;
+        lock (Gate)
+        {
+            timer = _expiryTimer;
+            _expiryTimer = null;
+        }
+        try { timer?.Dispose(); } catch { /* 忽略 */ }
     }
 
     public static void Reload()
     {
         PathPermissionHardener.TryHardenDirectory(ConfigDirectory);
+        ApiKeyChangeEventArgs ev;
         lock (Gate)
         {
             PathPermissionHardener.TryHardenSensitiveFile(_path);
-            ReloadUnlocked();
+            ev = ReloadUnlocked(ApiKeyChangeReason.Reloaded);
         }
+        Store.NotifyChanged(ev);
+    }
+
+    /// <summary>按精确指纹实时获取当前未过期且活跃的 Key 主体（供 WS 会话实时复验使用）。</summary>
+    public static bool TryGetActivePrincipal(string? fingerprint, out ApiKeyPrincipal? principal) =>
+        Store.TryGetActivePrincipal(fingerprint, out principal);
+
+    /// <summary>主动扫描过期 Key；若有 Key 到期，递增 Generation 并触发 <see cref="KeysChanged"/>。</summary>
+    public static int SweepExpiredKeys() => Store.SweepExpired();
+
+    private static void EnsureExpiryTimerUnlocked()
+    {
+        if (_expiryTimer != null)
+            return;
+        _expiryTimer = new Timer(_ =>
+        {
+            try { Store.SweepExpired(); }
+            catch { /* 后台巡检异常忽略 */ }
+        }, null, ExpirySweepIntervalMs, ExpirySweepIntervalMs);
     }
 
     /// <summary>
@@ -182,21 +218,13 @@ public static class ApiKeyService
         }
 
         string fp = EndpointAcl.Fingerprint(plaintextKey ?? "");
-        ApiKeyPrincipal? hit = null;
-        lock (Gate)
-        {
-            foreach (var kv in _byFingerprint)
-            {
-                if (Control.ControlAuth.SecureEquals(kv.Key, fp))
-                    hit = kv.Value;
-            }
-        }
-
-        if (hit == null)
+        if (!Store.TryAuthenticateByFingerprint(fp, out ApiKeyPrincipal? hit, out bool expiredNow) || hit == null)
         {
             Control.ControlAuth.RegisterControlFailure(ip);
             IpBanService.RecordAuthRejection(ip);
-            error = Localization.T("API Key 无效", "Invalid API key");
+            error = expiredNow
+                ? Localization.T("API Key 已过期", "API key has expired")
+                : Localization.T("API Key 无效", "Invalid API key");
             errorCode = Localization.CodeUnauthorized;
             return false;
         }
@@ -245,6 +273,7 @@ public static class ApiKeyService
             return false;
         }
 
+        ApiKeyChangeEventArgs ev;
         lock (Gate)
         {
             if (_keys.Any(k => string.Equals(k.Id, id, StringComparison.OrdinalIgnoreCase)))
@@ -266,9 +295,10 @@ public static class ApiKeyService
             };
             _keys.Add(rec);
             SaveUnlocked();
-            RebuildIndexUnlocked();
+            ev = RebuildIndexUnlocked(ApiKeyChangeReason.Created, id);
         }
 
+        Store.NotifyChanged(ev);
         return true;
     }
 
@@ -288,6 +318,7 @@ public static class ApiKeyService
             return false;
         }
 
+        ApiKeyChangeEventArgs ev;
         lock (Gate)
         {
             if (!RootKeyPolicy.ValidateCreateRoot(BuildRootSnapshotsUnlocked(), out errorCode, out error))
@@ -304,9 +335,10 @@ public static class ApiKeyService
             };
             _keys.Add(rec);
             SaveUnlocked();
-            RebuildIndexUnlocked();
+            ev = RebuildIndexUnlocked(ApiKeyChangeReason.Created, RootKeyPolicy.RootKeyId);
         }
 
+        Store.NotifyChanged(ev);
         return true;
     }
 
@@ -323,6 +355,7 @@ public static class ApiKeyService
             return false;
         }
         id = (id ?? "").Trim();
+        ApiKeyChangeEventArgs ev;
         lock (Gate)
         {
             var existing = _keys.FirstOrDefault(k => string.Equals(k.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -337,8 +370,81 @@ public static class ApiKeyService
                 return false;
             }
             SaveUnlocked();
-            RebuildIndexUnlocked();
+            ev = RebuildIndexUnlocked(ApiKeyChangeReason.Revoked, id);
         }
+        Store.NotifyChanged(ev);
+        return true;
+    }
+
+    /// <summary>
+    /// 更新既有非 root Key 的模板、覆盖权限、过期时间或备注（仅本地上下文可用），递增 Generation 并触发 <see cref="KeysChanged"/>。
+    /// </summary>
+    public static bool TryUpdate(
+        string id,
+        string? newTemplate,
+        Dictionary<string, object>? newOverrides,
+        string? newExpiresAt,
+        string? newNote,
+        out string error,
+        out string errorCode,
+        bool replaceOverrides = false,
+        bool updateExpiresAt = false)
+    {
+        error = "";
+        errorCode = "";
+        if (RemoteCommandGuard.RejectIfRemote(out error))
+        {
+            errorCode = RemoteCommandGuard.RemoteDenyCode;
+            return false;
+        }
+
+        id = (id ?? "").Trim();
+        if (newTemplate != null)
+        {
+            string normalizedTmpl = newTemplate.Trim().ToLowerInvariant();
+            if (RootKeyPolicy.IsRootTemplate(normalizedTmpl) || normalizedTmpl is not ("duty" or "admin"))
+            {
+                errorCode = Localization.CodeInvalidArgument;
+                error = "template 仅支持 duty 或 admin";
+                return false;
+            }
+            newTemplate = normalizedTmpl;
+        }
+
+        if (updateExpiresAt && !ApiKeySessionPolicy.TryParseExpiresAtUtc(newExpiresAt, out _))
+        {
+            errorCode = Localization.CodeInvalidArgument;
+            error = "expires_at 必须是合法的 ISO-8601 UTC 时间戳或空值";
+            return false;
+        }
+
+        ApiKeyChangeEventArgs ev;
+        lock (Gate)
+        {
+            var existing = _keys.FirstOrDefault(k => string.Equals(k.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                errorCode = Localization.CodeNotFound;
+                error = $"未找到 id: {id}";
+                return false;
+            }
+            if (!RootKeyPolicy.ValidateRevoke(id, existing.Template, out errorCode, out error))
+                return false;
+
+            if (newTemplate != null)
+                existing.Template = newTemplate;
+            if (replaceOverrides)
+                existing.EndpointsOverride = newOverrides != null ? new Dictionary<string, object>(newOverrides, StringComparer.Ordinal) : null;
+            if (updateExpiresAt)
+                existing.ExpiresAt = string.IsNullOrWhiteSpace(newExpiresAt) ? null : newExpiresAt!.Trim();
+            if (newNote != null)
+                existing.Note = newNote;
+
+            SaveUnlocked();
+            ev = RebuildIndexUnlocked(ApiKeyChangeReason.Updated, existing.Id);
+        }
+
+        Store.NotifyChanged(ev);
         return true;
     }
 
@@ -422,7 +528,7 @@ public static class ApiKeyService
         PathPermissionHardener.TryHardenSensitiveFile(_path);
     }
 
-    private static void ReloadUnlocked()
+    private static ApiKeyChangeEventArgs ReloadUnlocked(ApiKeyChangeReason reason)
     {
         _keys = new List<ApiKeyRecord>();
         _templates = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -430,8 +536,7 @@ public static class ApiKeyService
 
         if (string.IsNullOrEmpty(_path) || !File.Exists(_path))
         {
-            RebuildIndexUnlocked();
-            return;
+            return RebuildIndexUnlocked(reason);
         }
 
         try
@@ -484,12 +589,14 @@ public static class ApiKeyService
                 foreach (var item in keyList)
                 {
                     if (item is not System.Collections.IDictionary d) continue;
+                    string expiresAtRaw = GetStr(d, "expires_at");
                     var rec = new ApiKeyRecord
                     {
                         Id = GetStr(d, "id"),
                         Template = GetStr(d, "template"),
                         Fingerprint = GetStr(d, "fingerprint"),
                         CreatedAt = GetStr(d, "created_at"),
+                        ExpiresAt = string.IsNullOrWhiteSpace(expiresAtRaw) ? null : expiresAtRaw.Trim(),
                         Note = GetStr(d, "note"),
                     };
                     if (TryGetMapFromDict(d, "endpoints_override", out var ov))
@@ -504,17 +611,18 @@ public static class ApiKeyService
             Log.Error($"[SLDataAPI] 解析 apikey.config 失败: {ex.Message}");
         }
 
-        RebuildIndexUnlocked();
+        ApiKeyChangeEventArgs ev = RebuildIndexUnlocked(reason);
         if (LogNoiseService.DeveloperMode)
             Log.Info($"[SLDataAPI] apikey.config 已加载：{_keys.Count} 把 Key，路径 {_path}");
+        return ev;
     }
 
     private static List<RootKeyRecordInfo> BuildRootSnapshotsUnlocked() =>
         _keys.Select(k => new RootKeyRecordInfo(k.Id, k.Template, k.Fingerprint)).ToList();
 
-    private static void RebuildIndexUnlocked()
+    private static ApiKeyChangeEventArgs RebuildIndexUnlocked(ApiKeyChangeReason reason, string? affectedKeyId = null)
     {
-        _byFingerprint = new Dictionary<string, ApiKeyPrincipal>(StringComparer.OrdinalIgnoreCase);
+        var rebuilt = new Dictionary<string, ApiKeyPrincipal>(StringComparer.OrdinalIgnoreCase);
         var evaluation = RootKeyPolicy.EvaluateLoadedRecords(BuildRootSnapshotsUnlocked());
         if (evaluation.RootIntegrityFailed && !string.IsNullOrEmpty(evaluation.ErrorMessage))
             Log.Error("[SLDataAPI] " + evaluation.ErrorMessage);
@@ -525,18 +633,28 @@ public static class ApiKeyService
                 continue;
 
             var rec = _keys[i];
+            if (!ApiKeySessionPolicy.TryParseExpiresAtUtc(rec.ExpiresAt, out DateTime? expiresAtUtc))
+            {
+                Log.Warn($"[SLDataAPI] apikey.config 中 Key \"{rec.Id}\" 的 expires_at 格式无效（\"{rec.ExpiresAt}\"），已按失效处理（fail-closed）。");
+                continue;
+            }
+
             bool isRoot = RootKeyPolicy.IsRootTemplate(rec.Template);
             var tmplEndpoints = isRoot ? null : ResolveTemplateEndpoints(rec.Template);
             var overrides = isRoot ? null : rec.EndpointsOverride;
             var grants = EndpointAcl.MergeEffective(
                 rec.Template, tmplEndpoints, overrides, _catalog);
-            _byFingerprint[rec.Fingerprint] = new ApiKeyPrincipal
+            rebuilt[rec.Fingerprint] = new ApiKeyPrincipal
             {
                 Id = rec.Id,
                 Template = rec.Template,
+                Fingerprint = rec.Fingerprint,
+                ExpiresAtUtc = expiresAtUtc,
                 Grants = grants,
             };
         }
+
+        return Store.CommitIndex(rebuilt, reason, affectedKeyId);
     }
 
     private static Dictionary<string, object>? ResolveTemplateEndpoints(string templateName)
@@ -589,6 +707,8 @@ public static class ApiKeyService
                     ["created_at"] = k.CreatedAt,
                     ["note"] = k.Note ?? "",
                 };
+                if (!string.IsNullOrWhiteSpace(k.ExpiresAt))
+                    d["expires_at"] = k.ExpiresAt!.Trim();
                 if (!RootKeyPolicy.IsRootTemplate(k.Template) &&
                     k.EndpointsOverride != null && k.EndpointsOverride.Count > 0)
                     d["endpoints_override"] = k.EndpointsOverride.ToDictionary(

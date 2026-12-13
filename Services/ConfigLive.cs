@@ -129,7 +129,7 @@ public static class ConfigReloadDiff
         return sb.ToString();
     }
 
-    /// <summary>浅拷贝可读写实例属性，供启动快照使用；不共享可变引用以外的 Config 实例。</summary>
+    /// <summary>拷贝可读写实例属性（含字符串列表深拷贝），供启动快照使用；不共享可变集合引用。</summary>
     public static Config Clone(Config source)
     {
         if (source == null) throw new ArgumentNullException(nameof(source));
@@ -138,7 +138,10 @@ public static class ConfigReloadDiff
         {
             if (!p.CanRead || !p.CanWrite || p.GetIndexParameters().Length != 0)
                 continue;
-            p.SetValue(dest, p.GetValue(source));
+            object? val = p.GetValue(source);
+            if (val is List<string> strList)
+                val = new List<string>(strList);
+            p.SetValue(dest, val);
         }
         return dest;
     }
@@ -157,13 +160,13 @@ public static class ConfigReloadDiff
 
             object? a = p.GetValue(before);
             object? b = p.GetValue(after);
-            if (Equals(a, b))
+            if (ValuesEqual(a, b))
                 continue;
 
             string key = ToYamlKey(p.Name);
             if (RestartOnly.Contains(key))
             {
-                if (startup != null && Equals(p.GetValue(startup), b))
+                if (startup != null && ValuesEqual(p.GetValue(startup), b))
                     continue;
                 result.RestartRequired.Add(key);
             }
@@ -174,5 +177,29 @@ public static class ConfigReloadDiff
         result.Applied.Sort(StringComparer.Ordinal);
         result.RestartRequired.Sort(StringComparer.Ordinal);
         return result;
+    }
+
+    private static bool ValuesEqual(object? a, object? b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+
+        if (a is IList<string> || b is IList<string>)
+        {
+            IList<string>? la = a as IList<string>;
+            IList<string>? lb = b as IList<string>;
+            int countA = la?.Count ?? 0;
+            int countB = lb?.Count ?? 0;
+            if (countA != countB)
+                return false;
+            for (int i = 0; i < countA; i++)
+            {
+                if (!string.Equals(la![i], lb![i], StringComparison.Ordinal))
+                    return false;
+            }
+            return true;
+        }
+
+        return Equals(a, b);
     }
 }

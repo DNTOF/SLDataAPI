@@ -37,6 +37,7 @@
     <Compile Include="..\..\Config.cs" Link="Config.cs" />
     <Compile Include="..\..\Auth\EndpointAcl.cs" Link="EndpointAcl.cs" />
     <Compile Include="..\..\Auth\RootKeyPolicy.cs" Link="RootKeyPolicy.cs" />
+    <Compile Include="..\..\Auth\ApiKeySessionPolicy.cs" Link="ApiKeySessionPolicy.cs" />
     <Compile Include="..\..\Auth\ControlAuditView.cs" Link="ControlAuditView.cs" />
     <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
     <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />

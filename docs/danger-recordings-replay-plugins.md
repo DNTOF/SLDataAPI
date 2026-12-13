@@ -12,7 +12,7 @@
 ### 1.1 访问边界与判定顺序 / Access Boundary & Check Order
 
 - **仅唯一 `root` API Key**：全部 `/control/danger/*` 端点绕过常规 `EndpointAcl`，`admin` / `duty` 即使配置 `endpoints_override` 也永不可达。
-- **仅 SLDataAPI 原生 TLS**：必须直接与 SLDataAPI 同端口 TLS 握手建立加密连接；不接受明文，也不接受反向代理终止 TLS（忽略 `X-Forwarded-Proto` / `Forwarded` 等任何代理头部，无放宽开关）。
+- **仅 SLDataAPI 原生 TLS**：必须直接与 SLDataAPI 同端口 TLS 握手建立加密连接；不接受明文，也不接受反向代理终止 TLS（忽略 `X-Forwarded-Proto` / `Forwarded` 等任何代理头部，无放宽开关；`trusted_proxies` 仅用于可信代理链下识别客户端真实 IP，不放宽原生 TLS 要求；`/ws/control` 单 Key 并发会话上限由 `ws_control_max_sessions_per_key` 控制，默认 8，热重载生效）。
 - **总开关 + 功能子开关**：需同时启用 `danger_zone_enabled: true` 与对应功能的独立子开关（均默认 `false`）。
 
 请求严格按以下顺序判定：

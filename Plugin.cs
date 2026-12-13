@@ -259,6 +259,11 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             Config.VoiceRecordMaxRounds,
             Config.VoiceRecordDir);
 
+        // 可信代理集合：先于 IP 封禁服务与 HTTP/语音监听启动，确保首包即按 trusted_proxies 正确识别客户端 IP 并豁免代理自身
+        TrustedProxyPolicy.SetRuntimeTrustedProxies(
+            Config.TrustedProxies,
+            invalid => Log.Warn($"配置 trusted_proxies 包含无效 IP/CIDR 条目，已忽略: {invalid}"));
+
         // API Key 与 IP 暴力破解封禁存储：先于文件守卫注册与 HTTP/语音监听启动，保证首包即生效且目录路径已就绪
         ApiKeyService.Init(reportConfigDir);
         IpBanService.Init(reportConfigDir);
@@ -549,6 +554,10 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ApplyConfigReload(Config before, Config after)
     {
+        // 热重载同步重读 apikey.config（若存在手工吊销/降权/改过期时间，立即触发 KeysChanged 并断开失效 WS 会话）
+        if (!string.IsNullOrEmpty(ApiKeyService.ConfigPath))
+            ApiKeyService.Reload();
+
         // 即使配置键无差异，热重载时也异步重扫录音目录总大小并刷新文件守卫注册
         RecordingUsageService.ScheduleScan();
 
@@ -563,6 +572,13 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         if (diff.Applied.Contains("language") && !Localization.SetLanguage(after.Language))
             Log.Warn($"配置 language 值非法: \"{after.Language}\"（仅支持 zh-CN / en），已保持原语言。");
+
+        if (diff.Applied.Contains("trusted_proxies"))
+        {
+            TrustedProxyPolicy.SetRuntimeTrustedProxies(
+                after.TrustedProxies,
+                invalid => Log.Warn($"配置 trusted_proxies 包含无效 IP/CIDR 条目，已忽略: {invalid}"));
+        }
 
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.AdaptedPluginActions;
 
@@ -656,6 +672,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         RecordingUsageService.Stop();
         Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
+        ApiKeyService.Shutdown();
+        TrustedProxyPolicy.SetRuntimeTrustedProxies(null);
         DangerAuditService.Shutdown();
         AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();

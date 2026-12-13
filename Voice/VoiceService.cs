@@ -78,6 +78,10 @@ public static class VoiceService
     private static float _lastHeartbeat;
     private static float _lastWarnLog;
     private static float _lastConnLog;
+    private static int _keyCheckPending;
+    private static long _lastObservedKeyGen;
+    private static int _lastKeySweepTick;
+    private const int KeySweepIntervalMs = 2_000;
 
     // ────────────── 生命周期 ──────────────
 
@@ -96,6 +100,10 @@ public static class VoiceService
             return;
         }
         _running = true;
+        _lastObservedKeyGen = ApiKeyService.Generation;
+        _lastKeySweepTick = Environment.TickCount;
+        Interlocked.Exchange(ref _keyCheckPending, 0);
+        ApiKeyService.KeysChanged += OnApiKeysChanged;
         _coroutine = Timing.RunCoroutine(Tick());
         LogNoiseService.Verbose($"[SLDataAPI] 语音转发已启动: ws://<服务器IP>:{port}/ws");
     }
@@ -104,6 +112,7 @@ public static class VoiceService
     {
         if (!_running) return;
         _running = false;
+        ApiKeyService.KeysChanged -= OnApiKeysChanged;
         if (_coroutine.IsRunning) Timing.KillCoroutines(_coroutine);
         try { _listener?.Stop(); } catch { /* 忽略 */ }
         _listener = null;
@@ -358,8 +367,55 @@ public static class VoiceService
         }
     }
 
+    private static void OnApiKeysChanged(ApiKeyChangeEventArgs ev)
+    {
+        // 主线程协程将在下一帧立刻执行 Key 复验与 1008 断连，避免跨线程直接操作 Clients 列表
+        Interlocked.Exchange(ref _keyCheckPending, 1);
+    }
+
+    private static void RevalidateAuthenticatedClientsIfNeeded()
+    {
+        int tick = Environment.TickCount;
+        if (unchecked(tick - _lastKeySweepTick) >= KeySweepIntervalMs)
+        {
+            _lastKeySweepTick = tick;
+            try { ApiKeyService.SweepExpiredKeys(); } catch { /* 忽略 */ }
+        }
+
+        long currentGen = ApiKeyService.Generation;
+        if (Interlocked.Exchange(ref _keyCheckPending, 0) == 0 && currentGen == _lastObservedKeyGen)
+            return;
+
+        _lastObservedKeyGen = currentGen;
+        DateTime now = DateTime.UtcNow;
+        for (int i = Clients.Count - 1; i >= 0; i--)
+        {
+            VoiceClient c = Clients[i];
+            if (!c.IsOpen || !c.Authenticated || c.Principal == null)
+                continue;
+
+            ApiKeyService.TryGetActivePrincipal(c.Principal.Fingerprint, out ApiKeyPrincipal? latest);
+            ApiKeySessionCheckResult check = ApiKeySessionPolicy.EvaluateSession(
+                c.Principal,
+                latest,
+                now,
+                requiredReadPath: "voice:/ws");
+            if (!check.IsValid)
+            {
+                LogNoiseService.Warn(c.ClientIp, "voice_key_invalidated",
+                    $"[SLDataAPI][Voice] 语音会话 Key 已失效（key={c.Principal.Id}），以 1008 断开: {check.GetCloseReasonText()}");
+                c.CloseWithCode(ApiKeySessionPolicy.InvalidatedWsCloseCode, check.GetCloseReasonText());
+                try { c.Dispose(); } catch { /* 忽略 */ }
+                Clients.RemoveAt(i);
+            }
+        }
+    }
+
     private static void TickOnce()
     {
+        // 0. 密钥变更或定时过期巡检：立刻以 1008 断开 Key 已失效的已鉴权语音监听会话
+        RevalidateAuthenticatedClientsIfNeeded();
+
         // 1. 接受新连接：pending 与已鉴权分池。未握手连接不得占满 MaxClients。
         try
         {
@@ -546,11 +602,15 @@ public static class VoiceService
         private volatile bool _rxClosed;
         private readonly object _txLock = new();
         private readonly TlsMode _tlsMode;
+        private ApiKeyPrincipal? _principal;
+        private string _clientIp = "";
 
         public bool IsTls => _transport == TransportTls;
 
         public bool IsOpen => _socket.Connected && _state >= 0;
         public bool Authenticated => _state == 1;
+        public ApiKeyPrincipal? Principal => _principal;
+        public string ClientIp => _clientIp;
 
         /// <summary>连接时间（主线程时钟）：超过 HandshakeTimeoutSec 仍未完成握手则超时。</summary>
         // 用真实时钟（不受 timeScale 影响）：服务器进入 idle mode 时 Time.time 几乎停滞，
@@ -769,8 +829,10 @@ public static class VoiceService
             string method = parts[0];
             string path = parts[1];
 
-            string clientIp = "";
-            try { clientIp = ((IPEndPoint)_socket.RemoteEndPoint).Address.ToString(); } catch { /* 忽略 */ }
+            string tcpIp = "";
+            try { tcpIp = ((IPEndPoint)_socket.RemoteEndPoint).Address.ToString(); } catch { /* 忽略 */ }
+            string? xff = ExtractCombinedHeader(header, "X-Forwarded-For");
+            string clientIp = TrustedProxyPolicy.ResolveClientIp(tcpIp, xff, Plugin.Instance?.Config.TrustedProxies);
 
             if (IpBanService.IsBanned(clientIp))
             {
@@ -825,6 +887,8 @@ public static class VoiceService
                 }
                 if (TryHandshake(header))
                 {
+                    _principal = principal;
+                    _clientIp = clientIp;
                     _state = 1;
                     string fp = _tlsMode == TlsMode.Off || TlsCertificateService.Fingerprint == null
                         ? "null" : "\"" + JsonEscape(TlsCertificateService.Fingerprint) + "\"";
@@ -1018,6 +1082,21 @@ public static class VoiceService
             return false;
         }
 
+        /// <summary>向客户端非阻塞发送指定关闭码（如 1008）的 WebSocket Close 帧并标记关闭。</summary>
+        public void CloseWithCode(int code, string reason)
+        {
+            try
+            {
+                if (PrepareSend())
+                {
+                    byte[] frame = WsFrameCodec.EncodeCloseFrame(code, reason);
+                    WriteRaw(frame);
+                }
+            }
+            catch { /* 忽略 */ }
+            _state = -1;
+        }
+
         private void SendWsFrame(int opcode, byte[] payload)
         {
             try
@@ -1098,6 +1177,27 @@ public static class VoiceService
             h *= 1099511628211UL;
         }
         return h;
+    }
+
+    /// <summary>从握手 HTTP 头中合并提取指定请求头（多行按 RFC 以 ", " 拼接，供 X-Forwarded-For 解析）。</summary>
+    private static string? ExtractCombinedHeader(string header, string name)
+    {
+        StringBuilder? sb = null;
+        foreach (var rawLine in header.Split('\n'))
+        {
+            string line = rawLine.TrimEnd('\r');
+            int idx = line.IndexOf(':');
+            if (idx <= 0) continue;
+            if (!line.Substring(0, idx).Trim().Equals(name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            string val = line.Substring(idx + 1).Trim();
+            if (val.Length == 0) continue;
+            if (sb == null)
+                sb = new StringBuilder(val);
+            else
+                sb.Append(", ").Append(val);
+        }
+        return sb?.ToString();
     }
 
     /// <summary>从握手 HTTP 头中提取指定请求头。</summary>

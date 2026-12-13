@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Original project: https://github.com/DNTOF/SLDataAPI
 
+using System.Collections.Generic;
+
 namespace SLDataAPI;
 
 /// <summary>
@@ -88,12 +90,28 @@ public class Config
     public string ControlTransport { get; set; } = "http";
 
     /// <summary>
+    /// 单个 API Key 在 <c>/ws/control</c>（含别名 <c>/control</c>）上允许同时保持的最大并发 WebSocket 会话数，默认 8
+    /// （≤0 取默认值，钳制范围 1..32）。全局连接池为 <c>root</c> 权限 Key 预留专属名额；池满时优先淘汰最旧的低权限会话
+    /// （以关闭码 1013 断开并说明原因），无可淘汰对象时拒绝新连接。热重载立即生效。
+    /// </summary>
+    public int WsControlMaxSessionsPerKey { get; set; } = 8;
+
+    /// <summary>
     /// 5 分钟滑动窗口内同一非环回 IP 的鉴权拒绝自动封禁阈值（含普通鉴权失败与 <c>auth_locked</c> 锁定期间的继续请求）。
     /// 默认 40；0 或负数 = 关闭自动封禁；上限钳制 100000。触发后立即永久封禁并落盘 <c>ip-bans.json</c>
-    /// （环回地址 127.0.0.0/8、::1、::ffff:127.x.x.x、localhost 永不封禁），仅可通过本地控制台
+    /// （环回地址 127.0.0.0/8、::1、::ffff:127.x.x.x、localhost 与命中 <see cref="TrustedProxies"/> 的地址永不封禁），
+    /// IPv4 按完整地址计数，IPv6 按 <c>/64</c> 前缀聚合计数，仅可通过本地控制台
     /// <c>sldataapi ipban unban/clear</c> 解封。热重载立即生效。
     /// </summary>
     public int AuthBanThreshold { get; set; } = 40;
+
+    /// <summary>
+    /// 可信反向代理列表（支持单个 IPv4/IPv6 或 CIDR 网段，如 <c>127.0.0.1</c>、<c>10.0.0.0/8</c>、<c>2001:db8::/32</c>；默认空列表）。
+    /// 仅当 TCP 直连来源 IP 命中本列表时，才解析 <c>X-Forwarded-For</c> 并从最右侧向左取第一个不属于可信代理的地址作为客户端 IP；
+    /// 未命中时一律忽略 <c>X-Forwarded-For</c> 并直接使用 TCP 来源 IP。命中本列表的可信代理本身永不被鉴权锁定或自动封禁。
+    /// 注意：本配置仅用于客户端 IP 识别，不放宽危险区对 SLDataAPI 原生 TLS 的要求。热重载立即生效。
+    /// </summary>
+    public List<string> TrustedProxies { get; set; } = new List<string>();
 
     /// <summary>
     /// 是否检查 GitHub Releases 上的新版本（启动 + 周期共用同一通道）。

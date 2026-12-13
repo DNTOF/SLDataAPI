@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using SLDataAPI.Auth;
 using SLDataAPI.Services;
 
 namespace SLDataAPI.Control;
@@ -209,14 +210,15 @@ public static class ControlAuth
     /// <summary>
     /// 对某个 IP 的一次鉴权尝试。失败会计入对应权限级的锁定窗口；达到锁定条件的 IP 直接拒绝，不再比较 token。
     /// highPrivilege=false 用于只读数据接口（verify_token），true 用于控制/语音（API Key）。
+    /// 命中可信代理的地址永不被锁定；IPv4 按完整地址计数，IPv6 按 /64 前缀聚合计数。
     /// </summary>
     public static bool TryAuthenticate(string ip, string providedToken, string configuredToken, out string error,
-        bool highPrivilege = true)
+        bool highPrivilege = true, TrustedProxyList? trustedProxies = null)
     {
         ip ??= "unknown";
         var table = TableFor(highPrivilege);
 
-        if (IsLocked(ip, table, out var remaining))
+        if (IsLocked(ip, table, out var remaining, trustedProxies))
         {
             error = Localization.F("该来源已因多次鉴权失败被临时锁定，请 {0} 秒后重试",
                 "This source is temporarily locked after repeated authentication failures; retry in {0} seconds",
@@ -232,7 +234,7 @@ public static class ControlAuth
 
         if (!SecureEquals(providedToken ?? string.Empty, configuredToken))
         {
-            RegisterFailure(ip, table);
+            RegisterFailure(ip, table, trustedProxies);
             error = Localization.T("token 错误或缺失", "Token is incorrect or missing");
             return false;
         }
@@ -257,12 +259,25 @@ public static class ControlAuth
             : $"（长度不符：配置 {cfgLen} / 收到 {gotLen}——配置值可能被 YAML 截断，含 # 等特殊字符必须加引号）";
     }
 
+    private static bool IsTrustedProxy(string? rawIp, TrustedProxyList? trustedProxies) =>
+        trustedProxies != null
+            ? trustedProxies.IsTrusted(rawIp)
+            : TrustedProxyPolicy.IsRuntimeTrustedProxy(rawIp);
+
+    private static string ResolveFailureKey(string? rawIp) =>
+        TrustedProxyPolicy.NormalizeRateLimitKey(rawIp);
+
     private static bool IsLocked(string ip,
-        ConcurrentDictionary<string, (int Count, DateTime WindowStart)> table, out TimeSpan remaining)
+        ConcurrentDictionary<string, (int Count, DateTime WindowStart)> table, out TimeSpan remaining,
+        TrustedProxyList? trustedProxies = null)
     {
         remaining = TimeSpan.Zero;
+        if (IsTrustedProxy(ip, trustedProxies))
+            return false;
+
         EnsureSweeper();
-        if (!table.TryGetValue(ip, out var entry))
+        string key = ResolveFailureKey(ip);
+        if (!table.TryGetValue(key, out var entry))
             return false;
 
         if (DateTime.UtcNow - entry.WindowStart > Window && entry.Count < MaxFailuresPerWindow)
@@ -277,7 +292,7 @@ public static class ControlAuth
         var lockedUntil = entry.WindowStart + Window + LockDuration;
         if (DateTime.UtcNow >= lockedUntil)
         {
-            table.TryRemove(ip, out _);
+            table.TryRemove(key, out _);
             return false;
         }
 
@@ -286,10 +301,15 @@ public static class ControlAuth
     }
 
     private static void RegisterFailure(string ip,
-        ConcurrentDictionary<string, (int Count, DateTime WindowStart)> table)
+        ConcurrentDictionary<string, (int Count, DateTime WindowStart)> table,
+        TrustedProxyList? trustedProxies = null)
     {
+        if (IsTrustedProxy(ip, trustedProxies))
+            return;
+
+        string key = ResolveFailureKey(ip);
         table.AddOrUpdate(
-            ip,
+            key,
             _ => (1, DateTime.UtcNow),
             (_, old) => DateTime.UtcNow - old.WindowStart > Window
                 ? (1, DateTime.UtcNow)
@@ -298,21 +318,21 @@ public static class ControlAuth
 
     private static void ResetFailures(string ip,
         ConcurrentDictionary<string, (int Count, DateTime WindowStart)> table) =>
-        table.TryRemove(ip, out _);
+        table.TryRemove(ResolveFailureKey(ip), out _);
 
-    /// <summary>控制/语音通道是否因失败过多被锁定（供 API Key 鉴权复用）。</summary>
-    public static bool IsControlLocked(string ip, out TimeSpan remaining) =>
-        IsLocked(ip ?? "unknown", ControlFailures, out remaining);
+    /// <summary>控制/语音通道是否因失败过多被锁定（供 API Key 鉴权复用）。可信代理永不被锁定。</summary>
+    public static bool IsControlLocked(string ip, out TimeSpan remaining, TrustedProxyList? trustedProxies = null) =>
+        IsLocked(ip ?? "unknown", ControlFailures, out remaining, trustedProxies);
 
-    /// <summary>登记一次控制面鉴权失败。</summary>
-    public static void RegisterControlFailure(string ip) =>
-        RegisterFailure(ip ?? "unknown", ControlFailures);
+    /// <summary>登记一次控制面鉴权失败（可信代理自动豁免；IPv6 按 /64 聚合）。</summary>
+    public static void RegisterControlFailure(string ip, TrustedProxyList? trustedProxies = null) =>
+        RegisterFailure(ip ?? "unknown", ControlFailures, trustedProxies);
 
     /// <summary>鉴权成功后清除控制面失败计数。</summary>
     public static void ResetControlFailures(string ip) =>
         ResetFailures(ip ?? "unknown", ControlFailures);
 
-    /// <summary>清除指定 IP（含 IPv4 映射 IPv6 变体）在数据口与控制面的全部失败计数与临时锁定状态（供控制台解封使用）。</summary>
+    /// <summary>清除指定 IP（含 IPv4 映射 IPv6 与 IPv6 /64 聚合键）在数据口与控制面的全部失败计数与临时锁定状态（供控制台解封使用）。</summary>
     public static void ClearAllFailuresForIp(string? ip)
     {
         if (string.IsNullOrWhiteSpace(ip))
@@ -321,6 +341,10 @@ public static class ControlAuth
         string trimmed = ip!.Trim();
         ReadFailures.TryRemove(trimmed, out _);
         ControlFailures.TryRemove(trimmed, out _);
+
+        string aggregatedKey = ResolveFailureKey(trimmed);
+        ReadFailures.TryRemove(aggregatedKey, out _);
+        ControlFailures.TryRemove(aggregatedKey, out _);
 
         string candidate = trimmed;
         if (candidate.StartsWith("[", StringComparison.Ordinal))

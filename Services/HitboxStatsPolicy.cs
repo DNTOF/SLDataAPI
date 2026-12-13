@@ -238,6 +238,15 @@ public static class HitboxStatsPolicy
     public static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 
     /// <summary>
+    /// 判断受击者角色名（<c>RoleTypeId.ToString()</c>）是否应排除在人类枪械命中部位统计之外。
+    /// 特别用于排除 SCP:SL 15.0 的 <c>DrivableChaosCar</c>（归属 <c>Team.OtherAlive</c>，
+    /// <c>IsHuman</c> 会返回 <c>true</c>）以及全部 <c>Scp*</c> 角色（含 15.0 新增 <c>Scp953</c>）。
+    /// </summary>
+    public static bool IsExcludedVictimRole(string? roleCode) =>
+        ScpSl15Compat.IsNonHumanVehicleRole(roleCode) ||
+        ScpSl15Compat.IsNonHumanScpRole(roleCode);
+
+    /// <summary>
     /// 按非字母数字、字母/数字边界与驼峰规则将 Hitbox 名称拆分为小写词元。
     /// 示例：<c>"Left_Arm"</c> -> <c>["left", "arm"]</c>；<c>"arm.L"</c> -> <c>["arm", "l"]</c>；
     /// <c>"legR"</c> -> <c>["leg", "r"]</c>；<c>"LArm"</c> -> <c>["l", "arm"]</c>；<c>"Spine2"</c> -> <c>["spine", "2"]</c>。

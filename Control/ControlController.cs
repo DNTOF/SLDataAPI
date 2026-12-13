@@ -104,6 +104,10 @@ public static partial class ControlController
                 // SERVER · Administration
                 "/control/admin/teleport" => PlayerAction(body, "teleport"),
                 "/control/admin/state" => PlayerAction(body, "state"),
+#if SCPSL15
+                "/control/admin/outline" => PlayerOutlineAction(body),
+                "/control/admin/display" => DisplayAction(body, actor),
+#endif
                 // SERVER · Broadcasting / Staff Chat
                 "/control/broadcast" => BroadcastAction(body),
                 "/control/staffchat" => StaffChatAction(body),
@@ -117,7 +121,7 @@ public static partial class ControlController
                 "/control/map/export" => MapExportAction(),
                 "/control/map/seed" => MapSeedAction(),
                 "/control/map/status" => MapStatusAction(),
-                "/control/cassie" => CassieAction(body),
+                "/control/cassie" => CassieAction(body, actor),
                 // 扩展
                 "/control/console/command" => RunCommand(body),
                 "/control/plugins" => PluginsAction(body),
@@ -255,6 +259,14 @@ public static partial class ControlController
                     return st != null && st.godmode == null && st.bypass == null && st.health == null && st.intercom == null;
                 case "/control/round/wave":
                     return Parse<WaveRequest>(body)?.action == "status";
+#if SCPSL15
+                case "/control/cassie":
+                    return string.Equals(Parse<CassieRequest>(body)?.action?.Trim(), "status", StringComparison.OrdinalIgnoreCase);
+                case "/control/admin/outline":
+                    return string.Equals(Parse<OutlineRequest>(body)?.action?.Trim(), "list", StringComparison.OrdinalIgnoreCase);
+                case "/control/admin/display":
+                    return string.Equals(Parse<DisplayRequest>(body)?.action?.Trim(), "list", StringComparison.OrdinalIgnoreCase);
+#endif
                 case "/control/plugins/slplayer":
                     return Parse<SlPlayerRequest>(body)?.action is "status" or "list";
                 case "/control/plugins":
@@ -380,32 +392,25 @@ public static partial class ControlController
 
         Log.Info($"[SLDataAPI][Control] 执行服务器命令: {req.command}");
 
-        // 命令执行窗口内捕获控制台输出（普通命令的响应走 AddLog 管线；
-        // 点命令的响应由 ExecuteConsoleCommand 直接返回，不经过管线）
-        CommandOutputCapture.BeginCapture();
+        // 在 Unity 主线程命令执行上下文内开启发送者/线程隔离捕获，避免排队期间无关日志混入及并发串号
         string output = "";
-        string consoleOutput;
+        string consoleOutput = "";
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        try
-        {
-            output = MainThreadExecutor.RunOnMainThread(
-                () => ExecuteConsoleCommand(req.command),
-                out var err);
-            sw.Stop();
-            if (err != null)
-            {
-                Log.Error($"[SLDataAPI][Control] 命令执行失败（{sw.ElapsedMilliseconds}ms）: {err.GetType().Name}: {err.Message}");
-                return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message), code: Localization.CodeOperationFailed));
-            }
-        }
-        finally
-        {
-            consoleOutput = CommandOutputCapture.EndCapture();
-        }
+        var (cmdOutput, cmdConsole) = MainThreadExecutor.RunOnMainThread(
+            () => ExecuteConsoleCommandWithCapture(req.command),
+            out var err);
         sw.Stop();
+        if (err != null)
+        {
+            Log.Error($"[SLDataAPI][Control] 命令执行失败（{sw.ElapsedMilliseconds}ms）: {err.GetType().Name}: {err.Message}");
+            return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message), code: Localization.CodeOperationFailed));
+        }
+
+        output = cmdOutput ?? "";
+        consoleOutput = cmdConsole ?? "";
 
         // 全链路诊断（不受 debug 开关限制——控制台回显是核心功能，问题要能一眼定位）
-        LogNoiseService.Verbose($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output?.Length ?? 0}，console 长度 {consoleOutput?.Length ?? 0}");
+        LogNoiseService.Verbose($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output.Length}，console 长度 {consoleOutput.Length}");
 
         return (200, Json(true, Localization.T("已执行", "Executed"), new { output, console = consoleOutput }));
     }
@@ -413,16 +418,16 @@ public static partial class ControlController
     private static readonly char[] SpaceSeparator = { ' ' };
 
     /// <summary>
-    /// 远程控制通道执行服务器控制台命令的唯一入口：先过管理 CLI 硬拒绝，再进入实际执行。
+    /// 远程控制通道执行服务器控制台命令的唯一入口：先过管理 CLI 硬拒绝，再在主线程隔离上下文内捕获本次执行回显。
     /// </summary>
-    private static string ExecuteConsoleCommand(string command)
+    private static (string Output, string ConsoleOutput) ExecuteConsoleCommandWithCapture(string command)
     {
         // 兜底：任何走到这里的命令都来自远程控制通道（HTTP /control/* 与 WS call 同源），
         // 管理 CLI 在此二次硬拦，并标记远程执行上下文。
         if (RemoteCommandGuard.IsManagementCommand(command))
         {
             Log.Warn($"[SLDataAPI][Control] 已拒绝远程执行 SLDataAPI 管理命令（兜底）: {command}");
-            return RemoteCommandGuard.RemoteDenyMessage;
+            return (RemoteCommandGuard.RemoteDenyMessage, "");
         }
 
         using var remoteScope = RemoteCommandGuard.RemoteExecutionScope.Enter();
@@ -436,33 +441,43 @@ public static partial class ControlController
     /// （旧版可用是 EXILED 补丁的副作用，迁移 LabAPI 后消失）。
     /// 这里直接在 QueryProcessor.DotCommandHandler 上以主机玩家身份执行，
     /// 复刻原生 ProcessGameConsoleQuery 的语义（含 LabAPI 命令事件），响应文本直接返回。
+    /// 普通命令使用独立 <see cref="global::ServerConsoleSender"/> 实例，配合 <see cref="CommandOutputCapture.BeginSession"/>
+    /// 按发送者与执行线程隔离回显，防止无关控制台输出混入。
     /// </summary>
-    private static string ExecuteConsoleCommandCore(string command)
+    private static (string Output, string ConsoleOutput) ExecuteConsoleCommandCore(string command)
     {
         string trimmed = command.TrimStart();
         if (!trimmed.StartsWith(".") || trimmed.Length <= 1)
-            return Server.RunCommand(command); // 普通命令：原有路径（AddLog/Respond 管线回显）
+        {
+            var consoleSender = new global::ServerConsoleSender();
+            using var capture = CommandOutputCapture.BeginSession(consoleSender);
+            string directOut = Server.RunCommand(command, consoleSender);
+            string captured = capture.Complete();
+            return (directOut ?? "", captured);
+        }
 
         string[] array = trimmed.Substring(1).Trim().Split(SpaceSeparator, StringSplitOptions.RemoveEmptyEntries);
         if (array.Length == 0)
-            return Localization.T("命令为空", "Command is empty");
+            return (Localization.T("命令为空", "Command is empty"), "");
 
         bool found = QueryProcessor.DotCommandHandler.TryGetCommand(array[0], out var dotCommand);
         var arguments = new ArraySegment<string>(array, 1, array.Length - 1);
 
         // 原生玩家路径以玩家身份执行（大量插件命令会取 sender.Player），专用服用主机玩家等效代替
         if (!ReferenceHub.TryGetLocalHub(out var hub) || hub == null)
-            return Localization.T("主机玩家不存在，无法以玩家身份执行点命令",
-                "The host player does not exist; cannot execute dot commands as a player");
+            return (Localization.T("主机玩家不存在，无法以玩家身份执行点命令",
+                "The host player does not exist; cannot execute dot commands as a player"), "");
         var sender = new PlayerCommandSender(hub);
+
+        using var dotCapture = CommandOutputCapture.BeginSession(sender);
 
         // 与原生路径一致：触发 LabAPI 命令事件（监听/审计命令的插件可见）
         var executing = new CommandExecutingEventArgs(sender, CommandType.Client, found, dotCommand, arguments);
         LabApi.Events.Handlers.ServerEvents.OnCommandExecuting(executing);
         if (!executing.IsAllowed)
-            return "Command execution failed! Reason: Forcefully cancelled by a plugin.";
+            return ("Command execution failed! Reason: Forcefully cancelled by a plugin.", dotCapture.Complete());
         if (!executing.CommandFound)
-            return $"Command {array[0]} does not exist!";
+            return ($"Command {array[0]} does not exist!", dotCapture.Complete());
 
         arguments = executing.Arguments;
         dotCommand = executing.Command!;
@@ -477,12 +492,12 @@ public static partial class ControlController
         catch (Exception ex)
         {
             success = false;
-            response = "Command execution failed! Error: " + ex.Message;
+            response = "Command execution failed! Error: " + ErrorMessageSanitizer.SanitizeException(ex);
         }
 
         LabApi.Events.Handlers.ServerEvents.OnCommandExecuted(
             new CommandExecutedEventArgs(sender, CommandType.Client, dotCommand, arguments, success, response));
-        return response;
+        return (response ?? "", dotCapture.Complete());
     }
 
     /// <summary>去除客户端控制台的 rich text 标签（对应原生 CloseAllRichTextTags，避免 WebUI 显示原始标签）。</summary>
@@ -581,13 +596,13 @@ public static partial class ControlController
                 }
 
                 case "msg":
-                    if (string.IsNullOrWhiteSpace(req.message))
-                        throw new InvalidOperationException(Localization.T("缺少 message 字段", "Missing message field"));
+                    if (!ControlMessageValidation.TryValidateAndSanitizeMessage(req.message, out string cleanPlayerMsg, out string playerMsgErr))
+                        throw new InvalidOperationException(playerMsgErr);
                     float dur = ControlMessageValidation.ClampDurationSeconds(req.duration_seconds);
                     if (req.msg_type == "broadcast")
-                        player.SendBroadcast(req.message, (ushort)Math.Ceiling(dur));
+                        player.SendBroadcast(cleanPlayerMsg, (ushort)Math.Ceiling(dur));
                     else
-                        player.SendHint(req.message, dur);
+                        player.SendHint(cleanPlayerMsg, dur);
                     break;
 
                 case "effect":
@@ -620,29 +635,8 @@ public static partial class ControlController
         return (200, Json(true, Localization.T("操作完成", "Operation completed")));
     }
 
-    // 效果名别名：旧 EXILED EffectType 枚举名 → base-game 效果类名（大小写不敏感匹配）
-    private static readonly Dictionary<string, string> EffectAliases =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["burning"] = "Burned",
-            ["burn"] = "Burned",
-            ["poison"] = "Poisoned",
-            ["bleed"] = "Bleeding",
-            ["blind"] = "Blinded",
-            ["cardiac"] = "CardiacArrest",
-            ["concussion"] = "Concussed",
-            ["corroding"] = "Corroding",
-            ["deaf"] = "Deafened",
-            ["flash"] = "Flashed",
-            ["invisible"] = "Invisible",
-            ["movementboost"] = "MovementBoost",
-            ["207"] = "Scp207",
-            ["268"] = "Scp268",
-            ["amnesiaitems"] = "Amnesia",
-        };
-
     /// <summary>
-    /// 按名称给玩家上效果：先直接匹配，再走别名表，最后按效果类名兜底。
+    /// 按名称给玩家上效果：先直接匹配，再走 <see cref="ScpSl15Compat.ResolveEffectCanonicalName"/> 别名表（兼容 14.x 旧别名与 15.0 新效果别名），最后按效果类名兜底。
     /// intensity 默认 1（旧行为）；0 = 关闭该效果。
     /// </summary>
     private static bool TryEnableEffect(Player player, string? name, float duration, byte intensity = 1)
@@ -659,7 +653,8 @@ public static partial class ControlController
             return true;
         }
 
-        if (EffectAliases.TryGetValue(effect, out string? canonical) &&
+        string? canonical = ScpSl15Compat.ResolveEffectCanonicalName(effect);
+        if (canonical != null &&
             player.TryGetEffect(canonical, out statusEffect))
         {
             EnsureEffectAvailable(statusEffect, intensity);
@@ -692,12 +687,24 @@ public static partial class ControlController
     }
 
     /// <summary>
-    /// 强制切换玩家语音通道（Intercom / Proximity）。
-    /// LabAPI 的 VoiceChannel 是只读的，VoiceModuleBase.CurrentChannel 的 setter
-    /// 也不是公开的，这里用反射写入（与旧 EXILED 的 VoiceChannel 赋值行为等价）。
+    /// 强制切换玩家对讲机广播权限（15.0 / LabAPI 1.2 直接走 <c>Player.IsGlobalIntercomEnabled</c>，
+    /// 避免反射写 <c>VoiceModuleBase.CurrentChannel</c> 触发 15.0 的 <c>ServerIsSending = true</c> 副作用；
+    /// 14.x 维持原有 <c>CurrentChannel</c> 反射路径不变）。
     /// </summary>
     private static void SetVoiceChannel(Player player, bool intercom)
     {
+#if SCPSL15
+        try
+        {
+            player.IsGlobalIntercomEnabled = intercom;
+            return;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(Localization.F("切换全局对讲机状态失败: {0}",
+                "Failed to toggle global intercom: {0}", ex.Message));
+        }
+#else
         var channel = intercom ? VoiceChatChannel.Intercom : VoiceChatChannel.Proximity;
         try
         {
@@ -721,6 +728,7 @@ public static partial class ControlController
             throw new InvalidOperationException(Localization.F("切换语音通道失败: {0}",
                 "Failed to switch voice channel: {0}", ex.Message));
         }
+#endif
     }
 
     // ------------------------------------------------------------------
@@ -729,7 +737,7 @@ public static partial class ControlController
     private static (int, string) BroadcastAction(string body)
     {
         var req = Parse<BroadcastRequest>(body);
-        if (!ControlMessageValidation.TryValidateMessage(req?.message, out string msgErr))
+        if (!ControlMessageValidation.TryValidateAndSanitizeMessage(req?.message, out string cleanMessage, out string msgErr))
             return (400, Json(false, msgErr));
 
         float dur = ControlMessageValidation.ClampDurationSeconds(req!.duration_seconds);
@@ -740,7 +748,7 @@ public static partial class ControlController
         {
             // LabAPI 1.1.7：Server.SendBroadcast(message, duration, flags=Normal, shouldClearPrevious)
             // 等价于 RA Broadcasting，发到全体在线玩家（Broadcast.Singleton.RpcAddElement）。
-            Server.SendBroadcast(req.message, seconds, shouldClearPrevious: clear);
+            Server.SendBroadcast(cleanMessage, seconds, shouldClearPrevious: clear);
         }, out var err);
 
         if (err != null)
@@ -758,7 +766,7 @@ public static partial class ControlController
     private static (int, string) StaffChatAction(string body)
     {
         var req = Parse<StaffChatRequest>(body);
-        if (!ControlMessageValidation.TryValidateMessage(req?.message, out string msgErr))
+        if (!ControlMessageValidation.TryValidateAndSanitizeMessage(req?.message, out string cleanMessage, out string msgErr))
             return (400, Json(false, msgErr));
 
         bool silent = req!.is_silent;
@@ -771,7 +779,7 @@ public static partial class ControlController
 
             // LabAPI 1.1.7：SendAdminChatMessage 过滤 ReadyList 中具备 AdminChat 权限的玩家，
             // 走 EncryptedChannel.AdminChat（RA Staff Chat）。isSilent=true 时不附带屏幕广播提示。
-            Server.SendAdminChatMessage(req.message, isSilent: silent);
+            Server.SendAdminChatMessage(cleanMessage, isSilent: silent);
         }, out var err);
 
         if (err != null)
@@ -795,6 +803,7 @@ public static partial class ControlController
             switch (req.action.ToLowerInvariant())
             {
                 case "restart":
+                    // 保持无参调用以兼容 14.x（3 参含 fastRestart）与 15.0 / LabAPI 1.2（2 参已移除 fastRestart）双目标编译
                     Round.Restart();
                     break;
                 case "end":
@@ -819,35 +828,158 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // /control/cassie
     // ------------------------------------------------------------------
-    private static (int, string) CassieAction(string body)
+    private static readonly CassieAdmissionGuard CassieGuard = new();
+
+    /// <summary>插件停用时清空 CASSIE 按 Key 限频计数。</summary>
+    public static void ResetCassieGuard() => CassieGuard.Reset();
+
+    /// <summary>统计游戏当前全局待播 CASSIE 队列条目数（仅在 Unity 主线程调用，兼容 14.x 与 15.0）。</summary>
+    private static int CountPendingCassieAnnouncements()
+    {
+        try
+        {
+            var preview = global::Cassie.CassieAnnouncementDispatcher.AllAnnouncementsPreview;
+            if (preview == null)
+                return 0;
+            int count = 0;
+            foreach (var ann in preview)
+            {
+                if (ann != null)
+                    count++;
+            }
+            return count;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static (int, string) CassieAction(string body, string? actor)
     {
         var req = Parse<CassieRequest>(body);
+#if SCPSL15
+        string? rawAction = req?.action;
+        if (!ScpSl15FacilityLogic.TryNormalizeCassieAction(rawAction, out string cassieAction))
+            return (400, Json(false, Localization.F("未知 action: {0}（支持 send / clear / status）",
+                "Unknown action: {0} (supported: send / clear / status)", rawAction), code: Localization.CodeInvalidArgument));
+
+        if (cassieAction == "status")
+        {
+            var snap = MainThreadExecutor.RunOnMainThread(ReadCassieStatus, out var stErr);
+            if (stErr != null)
+                return (400, Json(false, stErr.Message));
+            return (200, Json(true, "ok", snap));
+        }
+
+        if (cassieAction == "clear")
+        {
+            MainThreadExecutor.RunOnMainThread(() => LabApi.Features.Wrappers.Announcer.Clear(), out var clrErr);
+            if (clrErr != null)
+                return (400, Json(false, clrErr.Message));
+            return (200, Json(true, Localization.T("CASSIE 播报队列已清空", "CASSIE announcement queue cleared")));
+        }
+
         if (req == null || string.IsNullOrWhiteSpace(req.message))
             return (400, Json(false, Localization.T("缺少 message 字段", "Missing message field"), code: Localization.CodeInvalidArgument));
-        if (req.message.Length > 500)
-            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 500）",
-                "message is too long ({0} characters; limit 500)", req.message.Length), code: Localization.CodeInvalidArgument));
+        if (req.message.Length > CassiePolicy.MaxMessageLength)
+            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 {1}）",
+                "message is too long ({0} characters; limit {1})", req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
+        if (!CassiePolicy.TrySanitizeTranslation(req.translation, out string translation, out string transErr))
+            return (400, Json(false, transErr,
+                new { code = CassiePolicy.CodeInvalidTranslation, max_length = CassiePolicy.MaxTranslationLength },
+                code: CassiePolicy.CodeInvalidTranslation));
+        if (!ScpSl15FacilityLogic.TryNormalizeCassieParams(req.priority, req.glitch_scale, out float priority, out float glitchScale))
+            return (400, Json(false, Localization.T("无效的 priority 或 glitch_scale 数值",
+                "Invalid priority or glitch_scale value"), code: Localization.CodeInvalidArgument));
 
-        MainThreadExecutor.RunOnMainThread(() =>
+        var (cassieStatus, cassieJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
+            int pending = CountPendingCassieAnnouncements();
+            CassieAdmissionDecision admission = CassieGuard.TryAdmit(actor, pending);
+            if (!admission.Allowed)
+            {
+                return (admission.Status, Json(false, admission.Message, new
+                {
+                    code = admission.Code,
+                    pending = admission.PendingCount,
+                    max_pending = admission.MaxPending,
+                    retry_after_seconds = admission.RetryAfterSeconds,
+                }, code: admission.Code));
+            }
+
+            var subtitleMode = ScpSl15FacilityLogic.SelectCassieSubtitleMode(translation, req.isSubtitles);
+            if (subtitleMode == CassieSubtitleSelection.Custom)
+            {
+                LabApi.Features.Wrappers.Announcer.Message(
+                    req.message,
+                    translation,
+                    playBackground: req.isNoisy,
+                    priority: priority,
+                    glitchScale: glitchScale);
+            }
+            else
+            {
+                var payload = new global::Cassie.CassieTtsPayload(
+                    req.message,
+                    autoGenerateSubtitles: subtitleMode == CassieSubtitleSelection.Automatic,
+                    playBackground: req.isNoisy);
+                LabApi.Features.Wrappers.Announcer.Message(payload, priority: priority, glitchScale: glitchScale);
+            }
+
+            return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
+        }, out var err);
+
+        if (err != null)
+            return (400, Json(false, err.Message));
+
+        return (cassieStatus, cassieJson);
+#else
+        if (req == null || string.IsNullOrWhiteSpace(req.message))
+            return (400, Json(false, Localization.T("缺少 message 字段", "Missing message field"), code: Localization.CodeInvalidArgument));
+        if (req.message.Length > CassiePolicy.MaxMessageLength)
+            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 {1}）",
+                "message is too long ({0} characters; limit {1})", req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
+        if (!CassiePolicy.TrySanitizeTranslation(req.translation, out string translation, out string transErr))
+            return (400, Json(false, transErr,
+                new { code = CassiePolicy.CodeInvalidTranslation, max_length = CassiePolicy.MaxTranslationLength },
+                code: CassiePolicy.CodeInvalidTranslation));
+
+        var (cassieStatus, cassieJson) = MainThreadExecutor.RunOnMainThread(() =>
+        {
+            int pending = CountPendingCassieAnnouncements();
+            CassieAdmissionDecision admission = CassieGuard.TryAdmit(actor, pending);
+            if (!admission.Allowed)
+            {
+                return (admission.Status, Json(false, admission.Message, new
+                {
+                    code = admission.Code,
+                    pending = admission.PendingCount,
+                    max_pending = admission.MaxPending,
+                    retry_after_seconds = admission.RetryAfterSeconds,
+                }, code: admission.Code));
+            }
+
             // LabAPI 1.1.7 把 Cassie.Message(msg, isHeld, isNoisy, isSubtitles) 标记为错误级过时
             // （新版游戏 CASSIE 已改为 TTS 队列体系），这里用官方推荐的非过时重载：
             //   - 无 translation：isNoisy → playBackground；isHeld/isSubtitles 在新 API 中无对应开关（忽略）
             //   - 有 translation：message 播报原文（含 PITCH_0.5 等音效代码），translation 作为字幕文本
             //     （纯文本，不解析音效代码）——实现"英文播报 + 中文字幕"
-            string translation = (req.translation ?? "").Trim();
             LabApi.Features.Wrappers.Announcer.Message(
                 req.message,
                 translation,
                 playBackground: req.isNoisy,
                 priority: 0f,
                 glitchScale: 1f);
+
+            return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
         }, out var err);
 
         if (err != null)
             return (400, Json(false, err.Message));
 
-        return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
+        return (cassieStatus, cassieJson);
+#endif
     }
 
     // ------------------------------------------------------------------
@@ -898,26 +1030,17 @@ public static partial class ControlController
         string action = req.action.ToLowerInvariant();
 
         // fetch 走服务器命令通道（.m fetch）—— 复用命令输出捕获，
-        // YAML 解析由 SLPlayer 自己完成，这里不重复实现
+        // YAML 解析由 SLPlayer 自己完成，这里不重复实现；
+        // 发起命令前通过 OutboundUrlGuard 完成 URL 语法、全部 DNS 地址与逐跳重定向 SSRF 防护校验。
         if (action == "fetch")
         {
-            if (string.IsNullOrWhiteSpace(req.url))
-                return (400, Json(false, Localization.T("缺少 url 字段", "Missing url field"), code: Localization.CodeInvalidArgument));
-            // 防命令注入：URL 会拼进控制台命令，必须是合法 http(s) 绝对地址，
-            // 且不含任何空白/控制字符（空格、换行等可被控制台解析成多条命令或参数）
-            string url = req.url.Trim();
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-                return (400, Json(false, Localization.T("url 必须是合法的 http:// 或 https:// 绝对地址",
-                    "url must be a valid absolute http:// or https:// address"), code: Localization.CodeInvalidArgument));
-            foreach (char c in url)
+            OutboundUrlCheckResult urlCheck = OutboundUrlGuard.ValidateForSlPlayerFetch(req.url);
+            if (!urlCheck.Allowed)
             {
-                if (char.IsWhiteSpace(c) || char.IsControl(c))
-                    return (400, Json(false, Localization.T("url 不能包含空白或控制字符",
-                    "url cannot contain whitespace or control characters"), code: Localization.CodeInvalidArgument));
+                return (400, Json(false, urlCheck.Message, new { code = urlCheck.Code }, code: urlCheck.Code));
             }
 
-            return RunConsoleCommand($".m fetch {url}", Localization.T("正在拉取云端歌单...", "Fetching remote playlist..."));
+            return RunConsoleCommand($".m fetch {urlCheck.FinalUrl}", Localization.T("正在拉取云端歌单...", "Fetching remote playlist..."));
         }
 
         var (slStatus, slJson) = MainThreadExecutor.RunOnMainThread(() =>
@@ -973,23 +1096,16 @@ public static partial class ControlController
     /// <summary>通过服务器控制台执行命令并捕获输出（fetch 用）。</summary>
     private static (int, string) RunConsoleCommand(string command, string okText)
     {
-        CommandOutputCapture.BeginCapture();
-        try
-        {
-            string output = MainThreadExecutor.RunOnMainThread(
-                () => ExecuteConsoleCommand(command),
-                out var err);
+        var (output, consoleOutput) = MainThreadExecutor.RunOnMainThread(
+            () => ExecuteConsoleCommandWithCapture(command),
+            out var err);
 
-            if (err != null)
-                return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message),
-                    code: Localization.CodeOperationFailed));
+        if (err != null)
+            return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message),
+                code: Localization.CodeOperationFailed));
 
-            return (200, Json(true, okText, new { output }));
-        }
-        finally
-        {
-            CommandOutputCapture.EndCapture();
-        }
+        string effectiveOutput = !string.IsNullOrWhiteSpace(output) ? output : (consoleOutput ?? "");
+        return (200, Json(true, okText, new { output = effectiveOutput }));
     }
 
     // ------------------------------------------------------------------
@@ -1090,7 +1206,7 @@ public static partial class ControlController
                         }
                         catch (Exception ex)
                         {
-                            failed.Add(new { name = kv.Key, reason = ex.Message });
+                            failed.Add(new { name = kv.Key, reason = ErrorMessageSanitizer.SanitizeException(ex) });
                         }
                         continue;
                     }
@@ -1107,7 +1223,7 @@ public static partial class ControlController
                         }
                         else
                         {
-                            failed.Add(new { name = kv.Key, reason = errReason });
+                            failed.Add(new { name = kv.Key, reason = ErrorMessageSanitizer.SanitizeForClient(errReason) });
                         }
                         continue;
                     }
@@ -1506,19 +1622,43 @@ public static partial class ControlController
     /// </summary>
     private static string AuditBody(string path, string body)
     {
-        if (string.IsNullOrWhiteSpace(body) || path != "/control/files/write_chunk")
+        if (string.IsNullOrWhiteSpace(body))
             return body;
-        try
+        if (path == "/control/files/write_chunk")
         {
-            var o = JObject.Parse(body);
-            if (o["data"] is JValue v && v.Type == JTokenType.String)
-                o["data"] = $"<base64 {((string?)v)?.Length ?? 0} chars>";
-            return o.ToString(Formatting.None);
+            try
+            {
+                var o = JObject.Parse(body);
+                if (o["data"] is JValue v && v.Type == JTokenType.String)
+                    o["data"] = $"<base64 {((string?)v)?.Length ?? 0} chars>";
+                return o.ToString(Formatting.None);
+            }
+            catch
+            {
+                return "<unparsable body>";
+            }
         }
-        catch
+#if SCPSL15
+        if (path == "/control/admin/display")
         {
-            return "<unparsable body>";
+            try
+            {
+                var o = JObject.Parse(body);
+                if (o["text"] is JValue v && v.Type == JTokenType.String)
+                {
+                    string? rawText = (string?)v;
+                    if (rawText != null && rawText.Length > 200)
+                        o["text"] = DisplayKitPolicy.SummarizeAuditText(rawText, maxPreview: 120);
+                }
+                return o.ToString(Formatting.None);
+            }
+            catch
+            {
+                return body;
+            }
         }
+#endif
+        return body;
     }
 
     // ------------------------------------------------------------------
@@ -2492,6 +2632,32 @@ public static partial class ControlController
             var effectDoor = Interactables.Interobjects.DoorUtils.DoorPermissionFlags.None;
             foreach (var e in enabled)
                 effectDoor |= HolidayFeatures.EffectDoorPermissions(e);
+            bool isChaosCar = ScpSl15EntityBridge.TryGetChaosCarState(
+                p, includeDriver: true, out var carSnap, out var carPos, out _, out var carRoom, out var carZone);
+            var effectivePos = isChaosCar ? carPos : p.Position;
+            Room? effectiveRoomObj = isChaosCar ? carRoom : p.Room;
+            string? effectiveZoneOverride = isChaosCar ? carZone.ToString() : null;
+#if SCPSL15
+            if (!isChaosCar && effectiveRoomObj == null && p.IsAlive &&
+                ScpSl15FacilityProbe.TryResolveRoomAtPosition(effectivePos, out var fallbackRoom) && fallbackRoom != null)
+            {
+                effectiveRoomObj = fallbackRoom;
+                if (p.Zone == MapGeneration.FacilityZone.None)
+                    effectiveZoneOverride = fallbackRoom.Zone.ToString();
+            }
+#endif
+            string effectiveRoom = effectiveRoomObj?.Name.ToString() ?? "";
+            string? roomSublevel = null;
+#if SCPSL15
+            try
+            {
+                if (effectiveRoomObj?.Base is global::MapGeneration.Rooms.MultiLevelRoomIdentifier mlr &&
+                    mlr.TryGetLevel(effectivePos, out var levelName))
+                    roomSublevel = levelName.ToString();
+            }
+            catch { /* 多层房间子层读取失败时省略 */ }
+#endif
+
             var data = new Dictionary<string, object?>
             {
                 ["nickname"] = p.Nickname,
@@ -2499,14 +2665,14 @@ public static partial class ControlController
                 ["player_id"] = p.PlayerId,
                 ["role"] = p.Role.ToString(),
                 ["health"] = p.Health,
-                ["position"] = new { x = p.Position.x, y = p.Position.y, z = p.Position.z },
-                ["room"] = p.Room?.Name.ToString() ?? "",
+                ["position"] = new { x = effectivePos.x, y = effectivePos.y, z = effectivePos.z },
+                ["room"] = effectiveRoom,
                 ["effects"] = enabled.Select(HolidayFeatures.DescribeEffect).ToList(),
                 ["temporary_bypass"] = HolidayFeatures.DescribeTemporaryBypass(enabled),
                 ["effect_door_permissions"] = effectDoor.ToString(),
             };
             // 扩展字段（逐项容错，读取失败为 null；不含 IP）
-            foreach (var kv in PlayerDataExtras(p))
+            foreach (var kv in PlayerDataExtras(p, carSnap, effectiveZoneOverride, roomSublevel))
                 data[kv.Key] = kv.Value;
             return (200, Json(true, "ok", data));
         }, out var err);
@@ -2590,10 +2756,15 @@ public static partial class ControlController
     {
         var req = Parse<MapControlRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
+#if SCPSL15
+            return (400, Json(false, Localization.T("缺少 action 字段（doors / elevators / lights / intercom）",
+                "Missing action field (doors / elevators / lights / intercom)"), code: Localization.CodeInvalidArgument));
+#else
             return (400, Json(false, Localization.T("缺少 action 字段（doors / elevators / lights）",
                 "Missing action field (doors / elevators / lights)"), code: Localization.CodeInvalidArgument));
+#endif
 
-        string action = req.action.ToLowerInvariant();
+        string action = req.action.Trim().ToLowerInvariant();
         if (action is "layout" or "seed")
             return (400, Json(false, Localization.T("layout/seed 请分别调用 /control/map/layout 与 /control/map/seed",
                 "Call /control/map/layout and /control/map/seed separately for layout/seed"),
@@ -2613,6 +2784,41 @@ public static partial class ControlController
                 return (400, Json(false, Localization.T("无效 flicker_seconds", "Invalid flicker_seconds"),
                     new { code = "invalid_flicker" }, code: "invalid_flicker"));
         }
+#if SCPSL15
+        string? intercomDisplayText = null;
+        float? intercomCooldown = null;
+        if (action == "intercom")
+        {
+            if (req.display_text != null)
+            {
+                if (!ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(req.display_text, out string cleanText))
+                    return (400, Json(false, Localization.F(
+                        "无效 display_text 或超出长度上限（{0} 字符）",
+                        "Invalid display_text or exceeds max length ({0} chars)",
+                        ScpSl15FacilityLogic.MaxIntercomDisplayTextLength),
+                        new { code = "invalid_display_text", max_length = ScpSl15FacilityLogic.MaxIntercomDisplayTextLength },
+                        code: "invalid_display_text"));
+                intercomDisplayText = cleanText;
+            }
+
+            if (req.cooldown_seconds.HasValue)
+            {
+                if (!ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(req.cooldown_seconds, out float cd))
+                    return (400, Json(false, Localization.F(
+                        "无效 cooldown_seconds（需为非负有限秒数，上限 {0}）",
+                        "Invalid cooldown_seconds (must be a non-negative finite number, max {0})",
+                        ScpSl15FacilityLogic.MaxIntercomCooldownSeconds),
+                        code: Localization.CodeInvalidArgument));
+                intercomCooldown = cd;
+            }
+
+            if (intercomDisplayText == null && !req.reset && !intercomCooldown.HasValue)
+                return (400, Json(false, Localization.T(
+                    "action=intercom 至少需要提供 display_text / reset / cooldown_seconds 之一",
+                    "action=intercom requires at least one of display_text / reset / cooldown_seconds"),
+                    code: Localization.CodeInvalidArgument));
+        }
+#endif
 
         var (mapStatus, mapJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -2626,14 +2832,45 @@ public static partial class ControlController
                         : req.scope.Trim().ToLowerInvariant();
 
                     List<Door> targets;
+#if SCPSL15
+                    int skipped = 0;
+#endif
                     if (scope == "all")
                     {
+#if SCPSL15
+                        var allDoors = Door.List.Where(d => d != null && !d.IsDestroyed).ToList();
+                        targets = new List<Door>(allDoors.Count);
+                        foreach (var d in allDoors)
+                        {
+                            if (ScpSl15FacilityProbe.ShouldSkipInBulkDoorScope(d))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            targets.Add(d);
+                        }
+#else
                         targets = Door.List.ToList();
+#endif
                     }
                     else if (scope == "all_not_list")
                     {
                         // 除 DoorType 枚举能匹配到的门之外的所有门（机关门/随机门等未列出的门）
+#if SCPSL15
+                        var unmapped = Door.List.Where(d => d != null && !d.IsDestroyed && d.DoorName == DoorName.None).ToList();
+                        targets = new List<Door>(unmapped.Count);
+                        foreach (var d in unmapped)
+                        {
+                            if (ScpSl15FacilityProbe.ShouldSkipInBulkDoorScope(d))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            targets.Add(d);
+                        }
+#else
                         targets = Door.List.Where(d => d.DoorName == DoorName.None).ToList();
+#endif
                     }
                     else
                     {
@@ -2684,6 +2921,9 @@ public static partial class ControlController
                             opened,
                             closed,
                             failed,
+#if SCPSL15
+                            skipped,
+#endif
                         }));
                 }
 
@@ -2695,9 +2935,26 @@ public static partial class ControlController
                         : req.scope.Trim().ToLowerInvariant();
 
                     List<Elevator> targets;
+#if SCPSL15
+                    int skipped = 0;
+#endif
                     if (escope == "all")
                     {
+#if SCPSL15
+                        var allElevators = Elevator.List.Where(e => e != null && !e.IsDestroyed && !e.IsPrefab).ToList();
+                        targets = new List<Elevator>(allElevators.Count);
+                        foreach (var e in allElevators)
+                        {
+                            if (ScpSl15FacilityProbe.ShouldSkipInBulkElevatorScope(e))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            targets.Add(e);
+                        }
+#else
                         targets = Elevator.List.ToList();
+#endif
                     }
                     else
                     {
@@ -2705,20 +2962,26 @@ public static partial class ControlController
                             throw new InvalidOperationException(Localization.T("缺少 elevator_type 字段", "Missing elevator_type field"));
 
                         string typeKey = req.elevator_type.Trim();
-                        // 1) 当前 ElevatorGroup 枚举名直接匹配（如 Nuke01/LczA01/GateA01——单轿厢粒度）
+                        // 1) 当前 ElevatorGroup 枚举名直接匹配（如 Nuke01/LczA01/GateA01/LczC01/Scp914——单轿厢粒度）
                         bool asGroup = Enum.TryParse<ElevatorGroup>(typeKey, true, out var group);
-                        // 2) 旧名别名（Nuke/GateA/GateB/Scp049/LczA/LczB/ServerRoom——双轿厢组整组操作）
-                        bool asAlias = ElevatorAliases.TryGetValue(typeKey, out var aliasGroups);
+                        // 2) 跨版本别名（Nuke/GateA/GateB/Scp049/LczA/LczB/LczC/Scp914/ServerRoom/SzMiniwave——整组操作）
+                        bool asAlias = TryResolveElevatorAlias(typeKey, out var aliasGroups);
 
                         if (!asGroup && !asAlias)
                             throw new InvalidOperationException(Localization.F(
-                                "未知电梯类型: {0}（支持当前 ElevatorGroup 名如 Nuke01/LczA01/GateA01，或旧名 Nuke/GateA/GateB/Scp049/LczA/LczB/ServerRoom）",
-                                "Unknown elevator type: {0} (use a current ElevatorGroup name such as Nuke01/LczA01/GateA01, or a legacy name such as Nuke/GateA/GateB/Scp049/LczA/LczB/ServerRoom)",
+                                "未知电梯类型: {0}（支持当前 ElevatorGroup 名如 Nuke01/LczA01/GateA01，或别名 Nuke/GateA/GateB/Scp049/LczA/LczB/LczC/Scp914/ServerRoom）",
+                                "Unknown elevator type: {0} (use a current ElevatorGroup name such as Nuke01/LczA01/GateA01, or an alias such as Nuke/GateA/GateB/Scp049/LczA/LczB/LczC/Scp914/ServerRoom)",
                                 req.elevator_type));
 
                         targets = Elevator.List
+#if SCPSL15
+                            .Where(e => e != null && !e.IsDestroyed && !e.IsPrefab &&
+                                        ((asGroup && e.Group == group) ||
+                                         (asAlias && aliasGroups.Contains(e.Group))))
+#else
                             .Where(e => (asGroup && e.Group == group) ||
-                                        (asAlias && aliasGroups!.Contains(e.Group)))
+                                        (asAlias && aliasGroups.Contains(e.Group)))
+#endif
                             .ToList();
                         if (targets.Count == 0)
                             throw new InvalidOperationException(Localization.F("未找到电梯: {0}", "Elevator not found: {0}", req.elevator_type));
@@ -2748,6 +3011,12 @@ public static partial class ControlController
                         {
                             // 楼层数只取一次（el.Doors = 该组电梯的楼层门数，即可用层数）
                             int floorCount = el.Doors.Count();
+                            if (floorCount <= 0)
+                            {
+                                invalid++;
+                                Log.Warn($"[SLDataAPI][Control] 电梯 {el.Group} 无可用楼层门（共 0 层），已跳过");
+                                continue;
+                            }
 
                             if (sendMode)
                             {
@@ -2793,6 +3062,9 @@ public static partial class ControlController
                             moved,
                             invalid,
                             total = targets.Count,
+#if SCPSL15
+                            skipped,
+#endif
                         }));
                 }
 
@@ -2807,7 +3079,7 @@ public static partial class ControlController
                     }
                     else
                     {
-                        if (!Enum.TryParse<MapGeneration.RoomName>(req.room_type, true, out var roomName))
+                        if (!TryParseRoomName(req.room_type, out var roomName))
                             throw new InvalidOperationException(Localization.F("无效房间类型: {0}", "Invalid room type: {0}", req.room_type));
                         // ★ N-05：同名房间可能有多处（Room.Get 返回集合），统一全部处理（此前只处理第一间）
                         rooms = Room.Get(roomName).ToList();
@@ -2846,10 +3118,57 @@ public static partial class ControlController
                     }));
                 }
 
+#if SCPSL15
+                case "intercom":
+                {
+                    var icomRoom = LabApi.Features.Wrappers.IntercomRoom.Instance;
+                    if (icomRoom == null || icomRoom.IntercomBase == null)
+                        return (409, Json(false, Localization.T("当前地图未找到广播台房间（IntercomRoom）",
+                            "Intercom room not found on the current map"),
+                            new { code = "intercom_not_found" }, code: "intercom_not_found"));
+
+                    if (intercomDisplayText != null)
+                    {
+                        if (icomRoom.DisplayBase == null)
+                            return (409, Json(false, Localization.T("广播台显示屏（IntercomDisplay）尚未就绪",
+                                "Intercom display is not ready"),
+                                new { code = "intercom_display_unavailable" }, code: "intercom_display_unavailable"));
+                        icomRoom.OverrideDisplayText = intercomDisplayText;
+                    }
+
+                    if (req.reset)
+                    {
+                        icomRoom.State = PlayerRoles.Voice.IntercomState.Ready;
+                        icomRoom.StateCooldown = 0.0;
+                    }
+                    else if (intercomCooldown.HasValue)
+                    {
+                        if (intercomCooldown.Value <= 0f)
+                        {
+                            icomRoom.State = PlayerRoles.Voice.IntercomState.Ready;
+                            icomRoom.StateCooldown = 0.0;
+                        }
+                        else
+                        {
+                            icomRoom.State = PlayerRoles.Voice.IntercomState.Cooldown;
+                            icomRoom.StateCooldown = intercomCooldown.Value;
+                        }
+                    }
+
+                    return (200, Json(true, Localization.T("已更新广播台状态", "Updated intercom state"), ReadIntercomStatus()));
+                }
+#endif
+
                 default:
+#if SCPSL15
+                    return (404, Json(false, Localization.F("未知 action: {0}（支持 doors/elevators/lights/intercom）",
+                        "Unknown action: {0} (supported: doors/elevators/lights/intercom)", req.action),
+                        code: Localization.CodeNotFound));
+#else
                     return (404, Json(false, Localization.F("未知 action: {0}（支持 layout/doors/elevators/lights）",
                         "Unknown action: {0} (supported: layout/doors/elevators/lights)", req.action),
                         code: Localization.CodeNotFound));
+#endif
             }
         }, out var err);
 
@@ -2862,26 +3181,39 @@ public static partial class ControlController
     }
 
     /// <summary>
-    /// 电梯类型别名：旧/平台命名 → 当前 ElevatorGroup 集合（Exiled.API 权威映射 + 更老命名的兜底）。
-    /// ElA/ElB 属旧地图入口区电梯，现行地图已无对应组，不映射（返回明确错误）。
+    /// 电梯类型别名解析：经 <see cref="ScpSl15Compat.ResolveElevatorGroupNames"/> 映射并动态解析为
+    /// 当前运行版本实际存在的 <see cref="ElevatorGroup"/> 枚举值（14.x 与 15.0 共用，无编译期硬编码新增枚举成员）。
     /// </summary>
-    private static readonly Dictionary<string, ElevatorGroup[]> ElevatorAliases =
-        new(StringComparer.OrdinalIgnoreCase)
+    private static bool TryResolveElevatorAlias(string typeKey, out HashSet<ElevatorGroup> resolved)
+    {
+        resolved = new HashSet<ElevatorGroup>();
+        var candidateNames = ScpSl15Compat.ResolveElevatorGroupNames(typeKey);
+        for (int i = 0; i < candidateNames.Count; i++)
         {
-            ["nuke"] = new[] { ElevatorGroup.Nuke01, ElevatorGroup.Nuke02 },
-            ["scp049"] = new[] { ElevatorGroup.Scp049 },
-            ["gatea"] = new[] { ElevatorGroup.GateA01, ElevatorGroup.GateA02 },
-            ["gateb"] = new[] { ElevatorGroup.GateB },
-            ["lifta"] = new[] { ElevatorGroup.LczA01, ElevatorGroup.LczA02 },
-            ["liftb"] = new[] { ElevatorGroup.LczB01, ElevatorGroup.LczB02 },
-            ["lcza"] = new[] { ElevatorGroup.LczA01, ElevatorGroup.LczA02 },
-            ["lczb"] = new[] { ElevatorGroup.LczB01, ElevatorGroup.LczB02 },
-            ["serverroom"] = new[] { ElevatorGroup.ServerRoom },
-        };
+            if (Enum.TryParse<ElevatorGroup>(candidateNames[i], true, out var parsed))
+                resolved.Add(parsed);
+        }
+        return resolved.Count > 0;
+    }
+
+    /// <summary>
+    /// 房间枚举名解析：自动双向兼容 14.x <c>Outside</c> 与 15.0 <c>SzExterior</c>。
+    /// </summary>
+    private static bool TryParseRoomName(string? input, out MapGeneration.RoomName roomName)
+    {
+        roomName = default;
+        var candidates = ScpSl15Compat.ResolveRoomNameCandidates(input);
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (Enum.TryParse<MapGeneration.RoomName>(candidates[i], true, out roomName))
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// 解析门标识：优先 LabAPI 的 DoorName 枚举（旧 EXILED DoorType 名称大多一致），
-    /// 再按 NameTag 精确 / 包含匹配兜底。
+    /// 再按 NameTag 精确 / 包含匹配；仍未命中时按游戏对象名与 15.0 新增房间名（如 SzGarage / Garage / LczCheckpointC）兜底。
     /// </summary>
     private static Door? FindDoor(string? input)
     {
@@ -2890,17 +3222,57 @@ public static partial class ControlController
 
         string tag = input!.Trim();
 
-        if (Enum.TryParse<DoorName>(tag, true, out var doorName))
+        if (Enum.TryParse<DoorName>(tag, true, out var doorName) && doorName != DoorName.None)
         {
             var byEnum = Door.Get(doorName);
             if (byEnum != null) return byEnum;
         }
 
-        return Door.Get(tag)
+        Door? direct = Door.Get(tag)
                ?? Door.List.FirstOrDefault(d => string.Equals(d.NameTag, tag, StringComparison.OrdinalIgnoreCase))
                ?? Door.List.FirstOrDefault(d =>
                    !string.IsNullOrEmpty(d.NameTag) &&
                    d.NameTag!.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0);
+#if SCPSL15
+        if (direct != null)
+            return direct;
+
+        var doors = Door.List.Where(d => d != null && !d.IsDestroyed).ToList();
+        if (doors.Count == 0)
+            return null;
+
+        var candidates = new List<DoorCandidate>(doors.Count);
+        for (int i = 0; i < doors.Count; i++)
+        {
+            var d = doors[i];
+            string wrapperType = d.GetType().Name;
+            string objName = "";
+            try { objName = d.GameObject != null ? d.GameObject.name : ""; } catch { }
+            string roomName = "";
+            try
+            {
+                var firstRoom = d.Rooms.FirstOrDefault(r => r != null);
+                if (firstRoom != null)
+                    roomName = firstRoom.Name.ToString();
+            }
+            catch { }
+
+            candidates.Add(new DoorCandidate(
+                index: i,
+                doorName: d.DoorName.ToString(),
+                nameTag: d.NameTag,
+                objectName: objName,
+                wrapperType: wrapperType,
+                roomName: roomName,
+                isDummy: string.Equals(wrapperType, "DummyDoor", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var roomCandidates = ScpSl15Compat.ResolveRoomNameCandidates(tag);
+        int matchedIndex = ScpSl15FacilityLogic.SelectDoorCandidateIndex(tag, candidates, roomCandidates);
+        return matchedIndex >= 0 && matchedIndex < doors.Count ? doors[matchedIndex] : null;
+#else
+        return direct;
+#endif
     }
 
     // ------------------------------------------------------------------
@@ -2947,7 +3319,7 @@ public static partial class ControlController
         JsonConvert.SerializeObject(new ControlResponse
         {
             success = success,
-            message = message,
+            message = success ? message : ErrorMessageSanitizer.SanitizeForClient(message),
             data = data,
             code = success ? null : code,
         });

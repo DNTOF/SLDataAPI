@@ -21,19 +21,35 @@ public static class HolidayFeatures
     // 0 = 未探测，1 = 有 EnabledEffects（14.2.8+），2 = 没有（14.2.7 回落）
     private static int _enabledEffectsMode;
 
-    /// <summary>当前游戏版本串（如 "14.2.8"；带扩展校验时会附带构建描述）。</summary>
+    /// <summary>当前游戏版本串（如 "14.2.8" 或 "15.0.0-public-beta-early-750ba439"）。直接读取失败时经跨程序集反射兜底。</summary>
     public static string GameVersion()
     {
-        try { return GameCore.Version.VersionString ?? ""; }
-        catch { return ""; }
+        try
+        {
+            string v = ReadGameVersionDirect();
+            if (!string.IsNullOrEmpty(v))
+                return v;
+        }
+        catch { /* 跨版本拆包回退反射 */ }
+
+        return GameVersionInfo.ReadGameVersionString();
     }
 
-    /// <summary>当前生效的节日：None / Christmas / Halloween / AprilFools。</summary>
+    /// <summary>当前生效的节日：None / Christmas / Halloween / AprilFools。直接读取失败时经跨程序集反射兜底。</summary>
     public static string ActiveHoliday()
     {
-        try { return GameCore.Version.ActiveHoliday.ToString(); }
-        catch { return "None"; }
+        try { return ReadActiveHolidayDirect(); }
+        catch { /* 跨版本拆包回退反射 */ }
+
+        return GameVersionInfo.ReadActiveHoliday();
     }
+
+    // 独立方法 + 禁止内联：防止 GameCore.Version 程序集迁移导致调用方 JIT 阶段就抛异常、无法进入 catch 回退
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ReadGameVersionDirect() => GameCore.Version.VersionString ?? "";
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ReadActiveHolidayDirect() => GameCore.Version.ActiveHoliday.ToString();
 
     /// <summary>
     /// 玩家当前生效的效果。14.2.8+ 直接用 PlayerEffectsController.EnabledEffects；

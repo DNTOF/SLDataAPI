@@ -65,6 +65,7 @@ public sealed class IpBanPolicy
     private readonly string _filePath;
     private readonly Func<DateTime> _utcNow;
     private readonly Action<string>? _logWarn;
+    private readonly Func<string?, bool>? _isTrustedProxy;
     private readonly Dictionary<string, IpBanRecord> _bans = new Dictionary<string, IpBanRecord>(StringComparer.Ordinal);
     private readonly Dictionary<string, Queue<DateTime>> _attempts = new Dictionary<string, Queue<DateTime>>(StringComparer.Ordinal);
 
@@ -73,13 +74,15 @@ public sealed class IpBanPolicy
     public IpBanPolicy(
         string? persistenceFilePath = null,
         Func<DateTime>? utcNow = null,
-        Action<string>? logWarn = null)
+        Action<string>? logWarn = null,
+        Func<string?, bool>? isTrustedProxy = null)
     {
         _filePath = string.IsNullOrWhiteSpace(persistenceFilePath)
             ? ""
             : Path.GetFullPath(persistenceFilePath!.Trim());
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
         _logWarn = logWarn;
+        _isTrustedProxy = isTrustedProxy;
 
         LoadInitial();
     }
@@ -211,16 +214,29 @@ public sealed class IpBanPolicy
         };
     }
 
-    /// <summary>判断 IP 当前是否处于封禁状态（环回地址始终返回 false）。</summary>
-    public bool IsBanned(string? rawIp)
+    /// <summary>
+    /// 生成封禁与失败计数键：IPv4（含 <c>::ffff:a.b.c.d</c>）按完整地址，IPv6（含显式 <c>/64</c>）按 <c>/64</c> 前缀聚合。
+    /// </summary>
+    public static bool TryNormalizeBanKey(string? rawIp, out string normalizedKey) =>
+        TrustedProxyPolicy.TryNormalizeRateLimitKey(rawIp, out normalizedKey);
+
+    private bool IsExemptTrustedProxy(string? rawIp, TrustedProxyList? overrideTrustedProxies = null)
     {
-        if (IsLoopback(rawIp))
+        if (overrideTrustedProxies != null)
+            return overrideTrustedProxies.IsTrusted(rawIp);
+        return _isTrustedProxy != null && _isTrustedProxy(rawIp);
+    }
+
+    /// <summary>判断 IP 当前是否处于封禁状态（环回地址与可信代理始终返回 false；IPv6 按 /64 前缀匹配）。</summary>
+    public bool IsBanned(string? rawIp, TrustedProxyList? trustedProxies = null)
+    {
+        if (IsLoopback(rawIp) || IsExemptTrustedProxy(rawIp, trustedProxies))
             return false;
-        if (!TryNormalizeIp(rawIp, out string ip))
+        if (!TryNormalizeBanKey(rawIp, out string key))
             return false;
 
         lock (_gate)
-            return _bans.ContainsKey(ip);
+            return _bans.ContainsKey(key);
     }
 
     /// <summary>当前被封禁 IP 数量。</summary>
@@ -245,22 +261,22 @@ public sealed class IpBanPolicy
         }
     }
 
-    /// <summary>查询某 IP 在当前 5 分钟滑动窗口内已累计的鉴权拒绝次数（主要供测试与诊断）。</summary>
-    public int GetAttemptsInWindow(string? rawIp)
+    /// <summary>查询某 IP 在当前 5 分钟滑动窗口内已累计的鉴权拒绝次数（主要供测试与诊断；IPv6 按 /64 聚合）。</summary>
+    public int GetAttemptsInWindow(string? rawIp, TrustedProxyList? trustedProxies = null)
     {
-        if (IsLoopback(rawIp) || !TryNormalizeIp(rawIp, out string ip))
+        if (IsLoopback(rawIp) || IsExemptTrustedProxy(rawIp, trustedProxies) || !TryNormalizeBanKey(rawIp, out string key))
             return 0;
 
         DateTime now = NowUtc();
         lock (_gate)
         {
-            if (!_attempts.TryGetValue(ip, out Queue<DateTime>? q))
+            if (!_attempts.TryGetValue(key, out Queue<DateTime>? q))
                 return 0;
 
             PruneQueue(q, now);
             if (q.Count == 0)
             {
-                _attempts.Remove(ip);
+                _attempts.Remove(key);
                 return 0;
             }
             return q.Count;
@@ -270,34 +286,39 @@ public sealed class IpBanPolicy
     /// <summary>
     /// 记录一次鉴权拒绝（普通鉴权失败或 <c>auth_locked</c> 锁定期间的拒绝均调用）。
     /// 若本次触发新封禁，设置 <paramref name="newlyBanned"/>=true 并返回新生成的 <see cref="IpBanRecord"/>；
-    /// 环回地址、阈值 ≤ 0（已关闭）或无法解析的地址均不会计次或封禁。
+    /// 环回地址、可信代理、阈值 ≤ 0（已关闭）或无法解析的地址均不会计次或封禁。
+    /// IPv4 按完整地址计数，IPv6 按 <c>/64</c> 前缀聚合计数。
     /// </summary>
-    public IpBanRecord? RecordAuthRejection(string? rawIp, int configuredThreshold, out bool newlyBanned)
+    public IpBanRecord? RecordAuthRejection(
+        string? rawIp,
+        int configuredThreshold,
+        out bool newlyBanned,
+        TrustedProxyList? trustedProxies = null)
     {
         newlyBanned = false;
         int threshold = ClampThreshold(configuredThreshold);
         if (threshold <= 0)
             return null;
 
-        if (IsLoopback(rawIp))
+        if (IsLoopback(rawIp) || IsExemptTrustedProxy(rawIp, trustedProxies))
             return null;
 
-        if (!TryNormalizeIp(rawIp, out string ip))
+        if (!TryNormalizeBanKey(rawIp, out string key))
             return null;
 
         DateTime now = NowUtc();
         lock (_gate)
         {
-            if (_bans.TryGetValue(ip, out IpBanRecord? existing))
+            if (_bans.TryGetValue(key, out IpBanRecord? existing))
                 return existing;
 
-            if (!_attempts.TryGetValue(ip, out Queue<DateTime>? q))
+            if (!_attempts.TryGetValue(key, out Queue<DateTime>? q))
             {
                 if (_attempts.Count >= MaxTrackedAttemptIps)
                     SweepStaleAttemptsUnlocked(now);
 
                 q = new Queue<DateTime>(Math.Min(threshold, 64));
-                _attempts[ip] = q;
+                _attempts[key] = q;
             }
 
             PruneQueue(q, now);
@@ -307,9 +328,9 @@ public sealed class IpBanPolicy
                 return null;
 
             int attemptsInWindow = q.Count;
-            var record = new IpBanRecord(ip, now, attemptsInWindow, threshold);
-            _bans[ip] = record;
-            _attempts.Remove(ip);
+            var record = new IpBanRecord(key, now, attemptsInWindow, threshold);
+            _bans[key] = record;
+            _attempts.Remove(key);
             SaveUnlocked();
             newlyBanned = true;
             return record;
@@ -317,20 +338,20 @@ public sealed class IpBanPolicy
     }
 
     /// <summary>
-    /// 解封单个 IP，并清空该 IP 的滑动窗口失败计数。
-    /// 若该 IP 原先处于封禁列表则返回 true 并持久化；未在封禁列表则返回 false（仍会清除其窗口计数）。
+    /// 解封单个 IP（或 IPv6 /64 前缀），并清空其滑动窗口失败计数。
+    /// 若原先处于封禁列表则返回 true 并持久化；未在封禁列表则返回 false（仍会清除其窗口计数）。
     /// </summary>
     public bool Unban(string? rawIp, out string? normalizedIp)
     {
         normalizedIp = null;
-        if (!TryNormalizeIp(rawIp, out string ip))
+        if (!TryNormalizeBanKey(rawIp, out string key))
             return false;
 
-        normalizedIp = ip;
+        normalizedIp = key;
         lock (_gate)
         {
-            _attempts.Remove(ip);
-            if (!_bans.Remove(ip))
+            _attempts.Remove(key);
+            if (!_bans.Remove(key))
                 return false;
 
             SaveUnlocked();
@@ -444,7 +465,7 @@ public sealed class IpBanPolicy
                 if (string.IsNullOrWhiteSpace(rawIp) || IsLoopback(rawIp))
                     continue;
 
-                if (!TryNormalizeIp(rawIp, out string ip))
+                if (!TryNormalizeBanKey(rawIp, out string ip))
                     continue;
 
                 DateTime bannedAtUtc = NowUtc();
@@ -511,29 +532,7 @@ public sealed class IpBanPolicy
             };
 
             byte[] bytes = Utf8NoBom.GetBytes(root.ToString(Formatting.Indented));
-            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                fs.Write(bytes, 0, bytes.Length);
-                fs.Flush();
-            }
-            PathPermissionHardener.TryHardenSensitiveFile(tmpPath);
-
-            if (File.Exists(_filePath))
-            {
-                try
-                {
-                    File.Replace(tmpPath, _filePath, destinationBackupFileName: null);
-                }
-                catch (FileNotFoundException)
-                {
-                    File.Move(tmpPath, _filePath);
-                }
-            }
-            else
-            {
-                File.Move(tmpPath, _filePath);
-            }
-            PathPermissionHardener.TryHardenSensitiveFile(_filePath);
+            PathPermissionHardener.WriteSensitiveFileAtomically(_filePath, bytes);
 
             return true;
         }

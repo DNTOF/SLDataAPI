@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Auth;
@@ -41,6 +42,7 @@ public static class WsTerminalService
     private static readonly List<TerminalWsSession> Sessions = new List<TerminalWsSession>();
     private static TerminalSessionLimiter SessionLimiter => TerminalRunner.SessionLimiter;
     private static Timer? _expirySweeper;
+    private static bool _keysChangedSubscribed;
 
     public static int ActiveSessionCount => SessionLimiter.ActiveCount;
 
@@ -137,7 +139,7 @@ public static class WsTerminalService
         using (lease)
         {
             string sessionId = Guid.NewGuid().ToString("N");
-            var session = new TerminalWsSession(stream, sessionId, remoteIp, principal.Id, settings, isTls);
+            var session = new TerminalWsSession(stream, sessionId, remoteIp, principal, settings, isTls);
 
             if (!session.TryStartProcess(out string spawnErr, out string spawnCode))
             {
@@ -172,6 +174,7 @@ public static class WsTerminalService
             {
                 Sessions.Add(session);
                 EnsureExpirySweeper();
+                EnsureKeysChangedSubscribedUnlocked();
             }
 
             Log.Info($"[SLDataAPI][WsTerminal] 终端会话开启 #{(sessionId.Length > 8 ? sessionId.Substring(0, 8) : sessionId)} key={principal.Id} from {remoteIp}（{SessionLimiter.ActiveCount}/{settings.MaxSessions}）");
@@ -198,19 +201,43 @@ public static class WsTerminalService
     {
         Timer? sweeper;
         TerminalWsSession[] snapshot;
+        bool wasSubscribed;
         lock (RegistryLock)
         {
             sweeper = _expirySweeper;
             _expirySweeper = null;
+            wasSubscribed = _keysChangedSubscribed;
+            _keysChangedSubscribed = false;
             snapshot = Sessions.ToArray();
             Sessions.Clear();
         }
 
+        if (wasSubscribed)
+            ApiKeyService.KeysChanged -= OnApiKeysChanged;
         sweeper?.Dispose();
         foreach (var s in snapshot)
         {
             s.EnsureClosed(TerminalPolicy.ReasonServerShutdown, timedOut: false);
         }
+    }
+
+    private static void EnsureKeysChangedSubscribedUnlocked()
+    {
+        if (_keysChangedSubscribed)
+            return;
+        _keysChangedSubscribed = true;
+        ApiKeyService.KeysChanged += OnApiKeysChanged;
+    }
+
+    private static void OnApiKeysChanged(ApiKeyChangeEventArgs ev)
+    {
+        TerminalWsSession[] snapshot;
+        lock (RegistryLock)
+            snapshot = Sessions.ToArray();
+
+        DateTime now = DateTime.UtcNow;
+        foreach (var s in snapshot)
+            s.CheckKeyValidityAsync(now);
     }
 
     private static void EnsureExpirySweeper()
@@ -220,6 +247,7 @@ public static class WsTerminalService
 
         _expirySweeper = new Timer(_ =>
         {
+            try { ApiKeyService.SweepExpiredKeys(); } catch { /* 忽略 */ }
             TerminalWsSession[] snapshot;
             lock (RegistryLock)
             {
@@ -285,6 +313,7 @@ public static class WsTerminalService
         private readonly Stream _stream;
         private readonly string _sessionId;
         private readonly string _remoteIp;
+        private readonly ApiKeyPrincipal _principal;
         private readonly string _keyId;
         private readonly TerminalSettings _settings;
         private readonly bool _isTls;
@@ -302,14 +331,15 @@ public static class WsTerminalService
             Stream stream,
             string sessionId,
             string remoteIp,
-            string keyId,
+            ApiKeyPrincipal principal,
             TerminalSettings settings,
             bool isTls)
         {
             _stream = stream;
             _sessionId = sessionId;
             _remoteIp = remoteIp;
-            _keyId = keyId;
+            _principal = principal;
+            _keyId = principal.Id;
             _settings = settings;
             _isTls = isTls;
             _clock = new TerminalSessionClock(
@@ -348,11 +378,41 @@ public static class WsTerminalService
             if (_closeTracker.IsClosed)
                 return;
 
+            if (!IsKeyStillValid(nowUtc))
+            {
+                Log.Info($"[SLDataAPI][WsTerminal] 会话 Key 失效，以 1008 断开 session={_sessionId} key={_keyId}");
+                EnsureClosed(TerminalPolicy.ReasonKeyInvalidated, timedOut: false);
+                return;
+            }
+
             if (_clock.IsExpired(nowUtc, out string reason))
             {
                 Log.Info($"[SLDataAPI][WsTerminal] 会话到期断开 session={_sessionId} reason={reason}");
                 EnsureClosed(reason, timedOut: true);
             }
+        }
+
+        /// <summary>响应 ApiKeyService.KeysChanged：若 Key 已失效则异步终止子进程树并以 1008 断开（不阻塞事件线程）。</summary>
+        public void CheckKeyValidityAsync(DateTime nowUtc)
+        {
+            if (_closeTracker.IsClosed || IsKeyStillValid(nowUtc))
+                return;
+
+            Task.Run(() =>
+            {
+                Log.Info($"[SLDataAPI][WsTerminal] 收到 Key 变更通知，Key 已失效并以 1008 断开 session={_sessionId} key={_keyId}");
+                EnsureClosed(TerminalPolicy.ReasonKeyInvalidated, timedOut: false);
+            });
+        }
+
+        private bool IsKeyStillValid(DateTime nowUtc)
+        {
+            ApiKeyService.TryGetActivePrincipal(_principal.Fingerprint, out ApiKeyPrincipal? current);
+            return ApiKeySessionPolicy.EvaluateSession(
+                _principal,
+                current,
+                nowUtc,
+                requireRoot: true).IsValid;
         }
 
         public void Run()
@@ -504,6 +564,12 @@ public static class WsTerminalService
 
         private bool HandleClientMessage(string rawJson)
         {
+            if (!IsKeyStillValid(DateTime.UtcNow))
+            {
+                EnsureClosed(TerminalPolicy.ReasonKeyInvalidated, timedOut: false);
+                return false;
+            }
+
             JObject msg;
             try
             {
@@ -724,7 +790,7 @@ public static class WsTerminalService
             SendJson(new JObject
             {
                 ["type"] = "error",
-                ["message"] = message,
+                ["message"] = ErrorMessageSanitizer.SanitizeForClient(message),
                 ["code"] = code,
                 ["lang"] = Localization.Language,
             });

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Original project: https://github.com/DNTOF/SLDataAPI
 
+using System;
 using SLDataAPI.Control;
 using Xunit;
 
@@ -54,5 +55,53 @@ public class ControlMessageValidationTests
     public void DurationClamp_MatchesModerationMsg(float input, float expected)
     {
         Assert.Equal(expected, ControlMessageValidation.ClampDurationSeconds(input));
+    }
+
+    [Fact]
+    public void BroadcastSanitize_AllowsSafeFormattingTags_AndStripsDangerousTmpTags()
+    {
+        string raw = "<color=#FF0000><b>重要</b></color><size=9999>巨字</size><voffset=500>假UI</voffset><sprite=0><noparse>x</noparse>";
+        Assert.True(ControlMessageValidation.TryValidateAndSanitizeMessage(raw, out string clean, out string err));
+        Assert.Equal("", err);
+        Assert.Contains("<color=#FF0000><b>重要</b></color>", clean);
+        Assert.Contains("巨字", clean);
+        Assert.Contains("假UI", clean);
+        Assert.DoesNotContain("<size", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<voffset", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<sprite", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<noparse", clean, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BroadcastSanitize_StripsUnicodeCfAndDefeatsSplitTagBypass()
+    {
+        // 夹杂零宽空格 U+200B、双向覆盖 U+202E、双向隔离 U+2066..U+2069 与 BOM U+FEFF
+        string raw = "\uFEFF<si\u200Bze=9999>公告\u202E反转\u2066隔离\u2069</size>\u200F";
+        Assert.True(ControlMessageValidation.TryValidateAndSanitizeMessage(raw, out string clean, out _));
+        Assert.Equal("公告反转隔离", clean);
+        Assert.DoesNotContain("\u200B", clean, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u202E", clean, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2066", clean, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2069", clean, StringComparison.Ordinal);
+        Assert.DoesNotContain("\uFEFF", clean, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("\u200B\u200C\u200D\uFEFF")]
+    [InlineData("\u202A\u202E\u2066\u2069")]
+    [InlineData("<size=999></size>")]
+    [InlineData("<b>   </b>")]
+    public void BroadcastSanitize_RejectsInvisibleOrTagOnlyPayloads(string payload)
+    {
+        Assert.False(ControlMessageValidation.TryValidateAndSanitizeMessage(payload, out _, out string err));
+        Assert.Equal("缺少 message 字段", err);
+    }
+
+    [Fact]
+    public void BroadcastSanitize_EscapesUnclosedDangerousTagOpener()
+    {
+        Assert.True(ControlMessageValidation.TryValidateAndSanitizeMessage("警报 <size=999 文本", out string clean, out _));
+        Assert.DoesNotContain("<size", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("＜size=999", clean);
     }
 }

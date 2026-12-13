@@ -62,6 +62,7 @@ public static class ReplayRecorder
     {
         public object? LayoutObj;
         public List<object>? RoomsObj;
+        public List<object>? GeneratorsObj;
         public int Seed;
     }
 
@@ -77,6 +78,7 @@ public static class ReplayRecorder
         public ReplayFrameBuilder? Builder;
         public JToken? LayoutToken;
         public JToken? RoomsToken;
+        public JToken? GeneratorsToken;
         public int Seed;
         public long WrittenFrameCount;
         public bool Truncated;
@@ -233,6 +235,10 @@ public static class ReplayRecorder
             object? layout = MapLayoutService.GetLayout();
             List<object>? rooms = null;
             try { rooms = MapLayoutService.ExportRooms(); } catch { }
+            List<object>? generators = null;
+#if SCPSL15
+            try { generators = ScpSl15FacilityProbe.CollectGeneratorsForExport(); } catch { }
+#endif
             int seed = MapLayoutService.ReadSeed();
 
             if (layout != null || (rooms != null && rooms.Count > 0))
@@ -242,6 +248,7 @@ public static class ReplayRecorder
                 {
                     LayoutObj = layout,
                     RoomsObj = rooms,
+                    GeneratorsObj = generators,
                     Seed = seed,
                 });
             }
@@ -315,18 +322,64 @@ public static class ReplayRecorder
                 string roomCode = "";
                 string? roomObjName = null;
                 Room? room = null;
-                try { room = p.Room; } catch { }
+                double x = 0.0, zCoord = 0.0, yaw = 0.0;
+                bool isVehicle = ScpSl15EntityBridge.TryGetChaosCarState(
+                    p, includeDriver: false, out _, out var carPos, out var carYaw, out var carRoom, out var carZone, roleCode);
 
-                try
+                if (isVehicle)
                 {
-                    FacilityZone z = p.Zone;
-                    if (z == FacilityZone.None && room != null)
-                        z = room.Zone;
-                    zoneCode = z.ToString();
+                    x = carPos.x;
+                    zCoord = carPos.z;
+                    yaw = carYaw;
+                    room = carRoom;
+                    zoneCode = carZone.ToString();
                 }
-                catch
+                else
                 {
-                    try { zoneCode = room?.Zone.ToString() ?? ""; } catch { }
+                    UnityEngine.Vector3 playerPos = UnityEngine.Vector3.zero;
+#if SCPSL15
+                    bool hasPlayerPos = false;
+#endif
+                    try
+                    {
+                        playerPos = p.Position;
+                        x = playerPos.x;
+                        zCoord = playerPos.z;
+#if SCPSL15
+                        hasPlayerPos = true;
+#endif
+                    }
+                    catch { }
+
+                    try { room = p.Room; } catch { }
+#if SCPSL15
+                    if (room == null && alive && hasPlayerPos)
+                    {
+                        ScpSl15FacilityProbe.TryResolveRoomAtPosition(playerPos, out room);
+                    }
+#endif
+
+                    try
+                    {
+                        FacilityZone z = p.Zone;
+                        if (z == FacilityZone.None && room != null)
+                            z = room.Zone;
+                        zoneCode = z.ToString();
+                    }
+                    catch
+                    {
+                        try { zoneCode = room?.Zone.ToString() ?? ""; } catch { }
+                    }
+
+                    try
+                    {
+                        var cam = p.Camera;
+                        yaw = cam != null ? cam.eulerAngles.y : p.Rotation.eulerAngles.y;
+                    }
+                    catch
+                    {
+                        try { yaw = p.Rotation.eulerAngles.y; } catch { }
+                    }
                 }
 
                 if (room != null)
@@ -338,25 +391,7 @@ public static class ReplayRecorder
                     }
                 }
 
-                double x = 0.0, zCoord = 0.0;
-                try
-                {
-                    var pos = p.Position;
-                    x = pos.x;
-                    zCoord = pos.z;
-                }
-                catch { }
-
-                double yaw = 0.0;
-                try
-                {
-                    var cam = p.Camera;
-                    yaw = cam != null ? cam.eulerAngles.y : p.Rotation.eulerAngles.y;
-                }
-                catch
-                {
-                    try { yaw = p.Rotation.eulerAngles.y; } catch { }
-                }
+                string? disguiseRole = isVehicle ? null : ScpSl15EntityBridge.TryGetScp953DisguiseRole(p, roleCode);
 
                 list.Add(new ReplayPlayerSample(
                     playerId: playerId,
@@ -371,7 +406,9 @@ public static class ReplayRecorder
                     yaw: yaw,
                     alive: alive,
                     isNpc: isNpc,
-                    roomObjectName: roomObjName));
+                    roomObjectName: roomObjName,
+                    isVehicle: isVehicle,
+                    disguiseRole: disguiseRole));
             }
             catch
             {
@@ -416,6 +453,8 @@ public static class ReplayRecorder
                     catch { session.Outcome.LayoutToken = null; }
                     try { session.Outcome.RoomsToken = meta.RoomsObj != null ? JToken.FromObject(meta.RoomsObj) : new JArray(); }
                     catch { session.Outcome.RoomsToken = new JArray(); }
+                    try { session.Outcome.GeneratorsToken = meta.GeneratorsObj != null ? JToken.FromObject(meta.GeneratorsObj) : null; }
+                    catch { session.Outcome.GeneratorsToken = null; }
 
                     if (builder == null)
                     {
@@ -504,7 +543,8 @@ public static class ReplayRecorder
                 droppedTicks: droppedTicks,
                 truncated: outcome.Truncated,
                 layout: outcome.LayoutToken,
-                rooms: outcome.RoomsToken);
+                rooms: outcome.RoomsToken,
+                generators: outcome.GeneratorsToken);
 
             byte[] mapBytes = Utf8NoBom.GetBytes(mapObj.ToString(Formatting.None));
 

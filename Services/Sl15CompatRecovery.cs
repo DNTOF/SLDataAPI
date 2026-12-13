@@ -46,11 +46,41 @@ public sealed class CompatReleaseCandidate
     }
 }
 
+/// <summary>15.0 兼容恢复更新策略（遵守 <c>auto_update_install</c> 与预发布独立开关）。</summary>
+public readonly struct CompatRecoveryPolicy : IEquatable<CompatRecoveryPolicy>
+{
+    public bool AutoUpdateInstall { get; }
+    public bool AllowPreRelease { get; }
+
+    public CompatRecoveryPolicy(bool autoUpdateInstall, bool allowPreRelease)
+    {
+        AutoUpdateInstall = autoUpdateInstall;
+        AllowPreRelease = allowPreRelease;
+    }
+
+    /// <summary>默认策略：允许自动安装（对齐 <c>Config.AutoUpdateInstall</c> 默认值），但仅接受正式版（禁止预发布）。</summary>
+    public static CompatRecoveryPolicy Default => new CompatRecoveryPolicy(autoUpdateInstall: true, allowPreRelease: false);
+
+    /// <summary>从已加载的插件 <see cref="Config"/> 构造策略；为 null 时回退默认策略。</summary>
+    public static CompatRecoveryPolicy FromConfig(Config? config) =>
+        config == null
+            ? Default
+            : new CompatRecoveryPolicy(config.AutoUpdateInstall, config.AutoUpdateCompatAllowPrerelease);
+
+    public bool Equals(CompatRecoveryPolicy other) =>
+        AutoUpdateInstall == other.AutoUpdateInstall && AllowPreRelease == other.AllowPreRelease;
+
+    public override bool Equals(object? obj) => obj is CompatRecoveryPolicy other && Equals(other);
+
+    public override int GetHashCode() => (AutoUpdateInstall ? 2 : 0) | (AllowPreRelease ? 1 : 0);
+}
+
 /// <summary>15.0 兼容恢复强制更新的执行结果。</summary>
 public enum CompatUpdateOutcome
 {
     Updated,
     SkippedAlreadyTriggered,
+    SkippedInstallDisabled,
     SkippedIdentical,
     NoCompatibleRelease,
     Failed,
@@ -130,8 +160,11 @@ public static class Sl15CompatRecovery
     // 单进程仅触发一次（single-flight），跨构造函数 / LoadConfigs / Enable 共享，避免重复日志或刷 GitHub API
     private static int _triggered;
 
-    // 进程级 15.0 运行时探测缓存：0 = 未探测，1 = 否（14.x / 非 15.0），2 = 是（不兼容的 15.0 运行时）
+    // 进程级 15.0 宿主运行时探测缓存：0 = 未探测，1 = 否（14.x / 非 15.0），2 = 是（15.0 宿主运行时）
     private static int _runtime15Cache;
+
+    // 当前插件程序集自身是否面向 15.0 编译缓存：0 = 未探测，1 = 否（14.x 构建），2 = 是（15.0 原生构建）
+    private static int _buildFor15Cache;
 
     /// <summary>
     /// 判断异常是否属于程序集/类型/成员加载类兼容性失败。
@@ -194,14 +227,23 @@ public static class Sl15CompatRecovery
     }
 
     /// <summary>
-    /// 探测当前进程是否运行在不兼容的 SCP:SL 15.0 运行时上（纯反射 / AppDomain 程序集检测，
+    /// 探测当前进程是否运行在「不兼容的 SCP:SL 15.0 运行时」上：
+    /// 仅当宿主为 15.0 运行时且当前插件程序集本身并非面向 15.0 编译（未静态引用 Northwood.SCPSL / DigitalDust）时返回 true；
+    /// 15.0 原生构建运行在 15.0 服务器上返回 false（绝不误报或触发自覆盖）。
+    /// 可在 Plugin 构造函数阶段安全调用（此时 Enable 未执行、Config 与 Plugin.Instance 均为 null）。
+    /// </summary>
+    public static bool IsIncompatible15Runtime() =>
+        Is15Runtime() && !IsCurrentBuildTargeting15();
+
+    /// <summary>
+    /// 探测当前宿主服务器进程是否运行在 SCP:SL 15.0 运行时上（纯反射 / AppDomain 程序集检测，
     /// 零 Assembly-CSharp / MEC / Mirror / Northwood 静态引用，结果按进程缓存，绝不抛出）：
     /// 1) 已加载程序集短名称命中 Northwood.SCPSL 或 DigitalDust（忽略大小写）；
     /// 2) 已加载 Northwood.Versioning 且通过反射读到以 "15" 开头的游戏版本字符串；
     /// 3) 兜底跨游戏程序集反射读取 GameCore.Version.VersionString / Major。
-    /// 可在 Plugin 构造函数阶段安全调用（此时 Enable 未执行、Config 与 Plugin.Instance 均为 null）。
+    /// 无论当前插件是 14.x 构建还是 15.0 原生构建，均如实反映宿主运行时版本（供 UpdateChecker 优选 SLDataAPI-15.dll）。
     /// </summary>
-    public static bool IsIncompatible15Runtime()
+    public static bool Is15Runtime()
     {
         int cached = Volatile.Read(ref _runtime15Cache);
         if (cached != 0)
@@ -212,15 +254,39 @@ public static class Sl15CompatRecovery
         return detected;
     }
 
-    /// <summary>探测当前进程是否运行在 SCP:SL 15.0 运行时上（复用带缓存的 <see cref="IsIncompatible15Runtime"/>）。</summary>
-    public static bool Is15Runtime() => IsIncompatible15Runtime();
+    /// <summary>
+    /// 探测当前插件程序集自身是否是面向 SCP:SL 15.0 编译的原生构建（检查自身引用程序集清单，结果按进程缓存，绝不抛出）。
+    /// </summary>
+    public static bool IsCurrentBuildTargeting15()
+    {
+        int cached = Volatile.Read(ref _buildFor15Cache);
+        if (cached != 0)
+            return cached == 2;
+
+        bool targeting15 = false;
+        try
+        {
+            AssemblyName[] refs = typeof(Sl15CompatRecovery).Assembly.GetReferencedAssemblies();
+            targeting15 = IsBuildTargeting15(refs.Select(r => r?.Name));
+        }
+        catch
+        {
+            /* 读取引用失败按 14.x 构建处理，绝不抛出 */
+        }
+
+        Volatile.Write(ref _buildFor15Cache, targeting15 ? 2 : 1);
+        return targeting15;
+    }
+
+    /// <summary>纯逻辑：根据插件程序集的引用名称清单判定该构建是否原生面向 SCP:SL 15.0。</summary>
+    public static bool IsBuildTargeting15(IEnumerable<string?>? referencedAssemblyNames) =>
+        Has15RuntimeAssemblyName(referencedAssemblyNames);
 
     /// <summary>
-    /// 纯逻辑：基于注入的程序集短名称集合与可选的版本读取回调判定是否处于不兼容的 SCP:SL 15.0 运行时。
-    /// 命中 Northwood.SCPSL / DigitalDust 时直接短路返回 true，不调用反射回调；
-    /// 命中 Northwood.Versioning 时仅当其可读版本以 "15" 开头才返回 true。
+    /// 纯逻辑：基于注入的宿主程序集短名称集合与可选的版本读取回调，判定宿主服务器是否运行在 SCP:SL 15.0 运行时上
+    /// （与当前插件自身的构建目标无关，供 UpdateChecker 决策资产偏好及 2×2 兼容矩阵判定使用）。
     /// </summary>
-    public static bool EvaluateIsIncompatible15Runtime(
+    public static bool EvaluateIs15Runtime(
         IEnumerable<string?>? assemblyNames,
         Func<string?>? readVersioningVersion = null,
         Func<string?>? readFallbackVersion = null)
@@ -269,6 +335,25 @@ public static class Sl15CompatRecovery
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 纯逻辑：基于注入的宿主程序集短名称集合、可选的版本读取回调以及当前插件引用程序集清单，
+    /// 判定是否处于「不兼容的 SCP:SL 15.0 运行时」。
+    /// 若当前插件构建已静态引用 Northwood.SCPSL / DigitalDust（即 15.0 原生构建），直接返回 false；
+    /// 否则宿主命中 Northwood.SCPSL / DigitalDust 时直接短路返回 true，不调用反射回调；
+    /// 命中 Northwood.Versioning 时仅当其可读版本以 "15" 开头才返回 true。
+    /// </summary>
+    public static bool EvaluateIsIncompatible15Runtime(
+        IEnumerable<string?>? assemblyNames,
+        Func<string?>? readVersioningVersion = null,
+        Func<string?>? readFallbackVersion = null,
+        IEnumerable<string?>? pluginReferencedAssemblies = null)
+    {
+        if (IsBuildTargeting15(pluginReferencedAssemblies))
+            return false;
+
+        return EvaluateIs15Runtime(assemblyNames, readVersioningVersion, readFallbackVersion);
     }
 
     private static bool DetectIs15RuntimeCore()
@@ -421,23 +506,32 @@ public static class Sl15CompatRecovery
     }
 
     /// <summary>
-    /// 是否应触发 15.0 兼容恢复：属于兼容性加载异常，且（处于 15.0 运行时 或 异常提及 Assembly-CSharp / MEC）。
+    /// 是否应触发 15.0 兼容恢复（14.x 构建路径）：属于兼容性加载异常，且（处于 15.0 运行时 或 异常提及 Assembly-CSharp / MEC）。
     /// </summary>
-    public static bool ShouldTriggerRecovery(Exception? ex, bool is15Runtime)
+    public static bool ShouldTriggerRecovery(Exception? ex, bool is15Runtime) =>
+        ShouldTriggerRecovery(ex, is15Runtime, isCurrentBuildFor15: false);
+
+    /// <summary>
+    /// 纯逻辑：是否应触发 15.0 兼容恢复。
+    /// 当前插件已是 15.0 原生构建且运行在 15.0 宿主上时返回 false（避免把 15.0 下的常规缺成员异常误判为“旧版不兼容 15.0”）。
+    /// </summary>
+    public static bool ShouldTriggerRecovery(Exception? ex, bool is15Runtime, bool isCurrentBuildFor15)
     {
+        if (isCurrentBuildFor15)
+            return false;
         if (!IsCompatFailure(ex))
             return false;
         return is15Runtime || MentionsLegacyGameAssembly(ex);
     }
 
-    /// <summary>运行时便捷重载：自动探测是否处于 15.0 运行时。</summary>
+    /// <summary>运行时便捷重载：自动探测宿主 15.0 运行时与当前构建目标。</summary>
     public static bool ShouldTriggerRecovery(Exception? ex) =>
-        ShouldTriggerRecovery(ex, Is15Runtime());
+        ShouldTriggerRecovery(ex, Is15Runtime(), IsCurrentBuildTargeting15());
 
     /// <summary>
     /// 纯逻辑：从已解析的 latest 与 releases 列表中选出兼容恢复下载目标。
     /// 规则：
-    /// 1) 先检查 latest；若无兼容候选，再回退到 releaseList（跳过 draft，允许 prerelease）；
+    /// 1) 先检查 latest；若无兼容候选，再回退到 releaseList（跳过 draft；默认仅允许正式版，仅当 <paramref name="allowPreRelease"/> 为 true 时允许 prerelease）；
     /// 2) is15=true 时优先选 SLDataAPI-15.dll；否则仅当远程版本严格大于 currentVersion 时接受 SLDataAPI.dll
     ///    （绝不重复下载同版本 14.x 发布）；
     /// 3) is15=false 时不选 SLDataAPI-15.dll，仅当远程版本严格大于 currentVersion 时接受 SLDataAPI.dll；
@@ -447,12 +541,13 @@ public static class Sl15CompatRecovery
         JObject? latestRelease,
         JArray? releaseList,
         Version currentVersion,
-        bool is15)
+        bool is15,
+        bool allowPreRelease = false)
     {
         if (currentVersion == null)
             throw new ArgumentNullException(nameof(currentVersion));
 
-        CompatReleaseCandidate? fromLatest = TryPickFromSingleRelease(latestRelease, currentVersion, is15);
+        CompatReleaseCandidate? fromLatest = TryPickFromSingleRelease(latestRelease, currentVersion, is15, allowPreRelease);
         if (fromLatest != null)
             return fromLatest;
 
@@ -466,7 +561,7 @@ public static class Sl15CompatRecovery
             if (releaseList[i] is not JObject relObj)
                 continue;
 
-            CompatReleaseCandidate? candidate = TryPickFromSingleRelease(relObj, currentVersion, is15);
+            CompatReleaseCandidate? candidate = TryPickFromSingleRelease(relObj, currentVersion, is15, allowPreRelease);
             if (candidate == null)
                 continue;
 
@@ -485,18 +580,20 @@ public static class Sl15CompatRecovery
         string? latestJson,
         string? releaseListJson,
         Version currentVersion,
-        bool is15)
+        bool is15,
+        bool allowPreRelease = false)
     {
         JObject? latest = TryParseJObject(latestJson);
         JArray? list = TryParseJArray(releaseListJson);
-        return SelectRecoveryCandidate(latest, list, currentVersion, is15);
+        return SelectRecoveryCandidate(latest, list, currentVersion, is15, allowPreRelease);
     }
 
-    /// <summary>评估单个 Release JSON 是否可作为兼容恢复目标。</summary>
+    /// <summary>评估单个 Release JSON 是否可作为兼容恢复目标（默认仅接受正式版，<paramref name="allowPreRelease"/> 为 true 时接受预发布）。</summary>
     public static CompatReleaseCandidate? TryPickFromSingleRelease(
         JObject? release,
         Version currentVersion,
-        bool is15)
+        bool is15,
+        bool allowPreRelease = false)
     {
         if (release == null || currentVersion == null)
             return null;
@@ -509,6 +606,9 @@ public static class Sl15CompatRecovery
             return null;
 
         bool isPre = release["prerelease"]?.Value<bool>() == true || UpdateCheckLogic.IsPreReleaseTag(tag);
+        if (isPre && !allowPreRelease)
+            return null;
+
         Version? remoteVersion = UpdateCheckLogic.TryParseVersion(tag, allowPreRelease: true, out Version parsed)
             ? parsed
             : null;
@@ -539,23 +639,151 @@ public static class Sl15CompatRecovery
         return null;
     }
 
-    /// <summary>生成构造 / LoadConfigs 阶段检测到 15.0 不兼容运行时的即时告警文本。</summary>
-    public static string FormatIncompatible15StartWarning(Version? currentVersion)
+    /// <summary>
+    /// 纯逻辑：从 <c>config.yml</c> 文本解析 <c>auto_update_install</c> 与 <c>auto_update_compat_allow_prerelease</c>，
+    /// 供构造阶段 <c>Plugin.Config</c> 尚未由 LabAPI 加载时提前遵守服主配置（无 YamlDotNet 依赖）。
+    /// 未出现的键保持默认值（<c>auto_update_install=true</c>、<c>auto_update_compat_allow_prerelease=false</c>）。
+    /// </summary>
+    public static bool TryReadPolicyFromConfigYaml(string? yamlContent, out CompatRecoveryPolicy policy)
     {
-        string verText = currentVersion != null ? $"v{currentVersion}" : "未知版本";
-        return $"检测到当前服务器运行在 SCP:SL 15.0 运行时，本插件版本（{verText}）不兼容 SCP:SL 15.0；" +
-               "正在后台强制检查 GitHub 发布以获取兼容版本...";
+        bool autoInstall = true;
+        bool allowPre = false;
+        bool foundAny = false;
+
+        if (!string.IsNullOrWhiteSpace(yamlContent))
+        {
+            using var reader = new StringReader(yamlContent!);
+            string? rawLine;
+            while ((rawLine = reader.ReadLine()) != null)
+            {
+                // 仅匹配顶层键（无前导缩进，避免误读注释或嵌套键）
+                if (rawLine.Length == 0 || rawLine[0] == ' ' || rawLine[0] == '\t' || rawLine[0] == '#')
+                    continue;
+
+                int colon = rawLine.IndexOf(':');
+                if (colon <= 0)
+                    continue;
+
+                string key = rawLine.Substring(0, colon).Trim();
+                bool isInstallKey = string.Equals(key, "auto_update_install", StringComparison.OrdinalIgnoreCase);
+                bool isPreKey = string.Equals(key, "auto_update_compat_allow_prerelease", StringComparison.OrdinalIgnoreCase);
+                if (!isInstallKey && !isPreKey)
+                    continue;
+
+                string val = rawLine.Substring(colon + 1);
+                int comment = val.IndexOf('#');
+                if (comment >= 0)
+                    val = val.Substring(0, comment);
+                val = val.Trim().Trim('\'', '"').Trim();
+
+                if (bool.TryParse(val, out bool parsedBool))
+                {
+                    if (isInstallKey) autoInstall = parsedBool;
+                    else allowPre = parsedBool;
+                    foundAny = true;
+                }
+            }
+        }
+
+        policy = new CompatRecoveryPolicy(autoInstall, allowPre);
+        return foundAny;
     }
 
     /// <summary>
-    /// 纯逻辑：构造 / LoadConfigs 早期兼容恢复决策辅助（可注入运行时判定与单次门控标志，便于单测验证）。
-    /// 非 15.0 运行时立即返回 false（零日志、零回调、零副作用）；
-    /// 15.0 运行时仅在单次门控首次命中时先同步输出告警再调用 <paramref name="startBackground"/>，重复调用静默返回 false。
+    /// 纯逻辑：按优先级解析兼容自愈策略：
+    /// 1) 已加载的 <see cref="Config"/> 实例；
+    /// 2) 磁盘上的 <c>config.yml</c>（覆盖构造函数阶段 <c>Config</c> 为 null 的时间窗口）；
+    /// 3) 默认策略（<c>auto_update_install=true</c>、<c>auto_update_compat_allow_prerelease=false</c>）。
+    /// </summary>
+    public static CompatRecoveryPolicy ResolveRecoveryPolicy(
+        Func<Config?>? configProvider,
+        Func<string?>? configPathProvider = null,
+        Func<string, string?>? readFileText = null)
+    {
+        if (configProvider != null)
+        {
+            try
+            {
+                Config? cfg = configProvider();
+                if (cfg != null)
+                    return CompatRecoveryPolicy.FromConfig(cfg);
+            }
+            catch { /* 读取失败继续走磁盘回退 */ }
+        }
+
+        if (configPathProvider != null)
+        {
+            string? path = SafeInvokeProvider(configPathProvider);
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                string? yaml = null;
+                try
+                {
+                    yaml = readFileText != null
+                        ? readFileText(path!.Trim())
+                        : (File.Exists(path!.Trim()) ? File.ReadAllText(path!.Trim()) : null);
+                }
+                catch { /* 读取失败回退默认策略 */ }
+
+                if (!string.IsNullOrWhiteSpace(yaml))
+                {
+                    TryReadPolicyFromConfigYaml(yaml, out CompatRecoveryPolicy fromDisk);
+                    return fromDisk;
+                }
+            }
+        }
+
+        return CompatRecoveryPolicy.Default;
+    }
+
+    /// <summary>生成构造 / LoadConfigs 阶段检测到 15.0 不兼容运行时的即时告警文本。</summary>
+    public static string FormatIncompatible15StartWarning(
+        Version? currentVersion,
+        bool autoUpdateInstall = true,
+        bool allowPreRelease = false)
+    {
+        string verText = currentVersion != null ? $"v{currentVersion}" : "未知版本";
+        if (!autoUpdateInstall)
+        {
+            return $"检测到当前服务器运行在 SCP:SL 15.0 运行时，本插件版本（{verText}）不兼容 SCP:SL 15.0；" +
+                   "配置 auto_update_install=false，仅输出告警不自动安装，请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。";
+        }
+
+        string channelHint = allowPreRelease
+            ? "（已开启 auto_update_compat_allow_prerelease，允许预发布兼容版）"
+            : "（默认仅安装正式版；如需安装预发布兼容版请设置 auto_update_compat_allow_prerelease: true）";
+        return $"检测到当前服务器运行在 SCP:SL 15.0 运行时，本插件版本（{verText}）不兼容 SCP:SL 15.0；" +
+               $"正在后台检查 GitHub 发布以获取兼容版本{channelHint}...";
+    }
+
+    /// <summary>
+    /// 纯逻辑：构造 / LoadConfigs 早期兼容恢复决策辅助（默认按 <see cref="CompatRecoveryPolicy.Default"/> 判定）。
     /// </summary>
     public static bool TryRunCtorCompatDecision(
         bool isIncompatible15Runtime,
         ref int triggerFlag,
         Version? currentVersion,
+        Action<string>? logWarn,
+        Action? startBackground) =>
+        TryRunCtorCompatDecision(
+            isIncompatible15Runtime,
+            ref triggerFlag,
+            currentVersion,
+            CompatRecoveryPolicy.Default,
+            logWarn,
+            startBackground);
+
+    /// <summary>
+    /// 纯逻辑：构造 / LoadConfigs 早期兼容恢复决策辅助（可注入运行时判定、策略与单次门控标志，便于单测验证）。
+    /// 非 15.0 运行时立即返回 false（零日志、零回调、零副作用）；
+    /// 15.0 运行时首次命中时输出告警：若 <c>auto_update_install=false</c> 则仅打告警绝不触发 <paramref name="startBackground"/>；
+    /// 若允许自动安装则调用 <paramref name="startBackground"/>。重复调用静默返回 false。
+    /// </summary>
+    public static bool TryRunCtorCompatDecision(
+        bool isIncompatible15Runtime,
+        ref int triggerFlag,
+        Version? currentVersion,
+        CompatRecoveryPolicy policy,
         Action<string>? logWarn,
         Action? startBackground)
     {
@@ -565,7 +793,10 @@ public static class Sl15CompatRecovery
         if (Interlocked.CompareExchange(ref triggerFlag, 1, 0) != 0)
             return false;
 
-        SafeLog(logWarn, FormatIncompatible15StartWarning(currentVersion));
+        SafeLog(logWarn, FormatIncompatible15StartWarning(currentVersion, policy.AutoUpdateInstall, policy.AllowPreRelease));
+        if (!policy.AutoUpdateInstall)
+            return true;
+
         try
         {
             startBackground?.Invoke();
@@ -579,28 +810,40 @@ public static class Sl15CompatRecovery
 
     /// <summary>
     /// 构造 / LoadConfigs 早期入口：若处于 SCP:SL 15.0 不兼容运行时且尚未触发过恢复，
-    /// 立即经安全日志输出告警并在后台单次启动强制更新检查；14.2.x 下缓存快检后直接返回 false（零日志、零 IO、零网络）。
+    /// 遵守 <c>auto_update_install</c> 与 <c>auto_update_compat_allow_prerelease</c>：
+    /// 关闭自动安装时仅打告警不拉取；开启时默认仅安装正式版。14.2.x 下缓存快检后直接返回 false。
     /// </summary>
     public static bool TryTriggerEarlyRecovery(
         Version? current,
         Func<string?>? selfPathProvider,
         Action<string>? logWarn = null,
-        Action<string>? logInfo = null)
+        Action<string>? logInfo = null,
+        Func<Config?>? configProvider = null,
+        Func<string?>? configPathProvider = null)
     {
         if (!IsIncompatible15Runtime())
             return false;
 
+        CompatRecoveryPolicy policy = ResolveRecoveryPolicy(configProvider, configPathProvider);
         return TryRunCtorCompatDecision(
             isIncompatible15Runtime: true,
             ref _triggered,
             current,
+            policy,
             logWarn,
-            () => LaunchBackgroundUpdateTask(current, explicitSelfPath: null, selfPathProvider, logWarn, logInfo));
+            () => LaunchBackgroundUpdateTask(
+                current,
+                explicitSelfPath: null,
+                selfPathProvider,
+                logWarn,
+                logInfo,
+                is15: true,
+                policyProvider: () => ResolveRecoveryPolicy(configProvider, configPathProvider)));
     }
 
     /// <summary>
     /// Enable() 第二道兜底入口：捕获运行时兼容性异常后，与构造 / LoadConfigs 共用单次门控决定是否启动后台恢复。
-    /// 首次命中时立即输出告警并启动后台任务返回 true；若早期入口已触发过则返回 false（避免重复拉取）。
+    /// 遵守 <c>auto_update_install</c>（关闭时仅打告警不自动安装）与 <c>auto_update_compat_allow_prerelease</c>。
     /// </summary>
     public static bool TryTriggerFromException(
         Exception ex,
@@ -608,15 +851,40 @@ public static class Sl15CompatRecovery
         string? selfPath,
         Func<string?>? selfPathProvider,
         Action<string>? logWarn = null,
-        Action<string>? logInfo = null)
+        Action<string>? logInfo = null,
+        Func<Config?>? configProvider = null,
+        Func<string?>? configPathProvider = null)
     {
         if (Interlocked.CompareExchange(ref _triggered, 1, 0) != 0)
             return false;
 
+        bool hostIs15 = Is15Runtime();
+        CompatRecoveryPolicy policy = ResolveRecoveryPolicy(configProvider, configPathProvider);
+        if (!policy.AutoUpdateInstall)
+        {
+            SafeLog(logWarn,
+                hostIs15
+                    ? $"检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+                      "当前版本不兼容 SCP:SL 15.0；配置 auto_update_install=false，仅告警不自动安装，请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。"
+                    : $"检测到 SCP:SL 运行时程序集兼容性异常（{ex.GetType().Name}: {ex.Message}）；" +
+                      "配置 auto_update_install=false，仅告警不自动安装，请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。");
+            return true;
+        }
+
         SafeLog(logWarn,
-            $"检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
-            "当前版本不兼容 SCP:SL 15.0；正在后台强制检查并下载兼容版本（完成后需重启服务器生效）。");
-        LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo);
+            hostIs15
+                ? $"检测到 SCP:SL 运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+                  "当前版本不兼容 SCP:SL 15.0；正在后台检查并下载兼容版本（完成后需重启服务器生效）。"
+                : $"检测到 SCP:SL 运行时程序集兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
+                  "正在后台检查 GitHub 兼容版本（完成后需重启服务器生效）。");
+        LaunchBackgroundUpdateTask(
+            current,
+            selfPath,
+            selfPathProvider,
+            logWarn,
+            logInfo,
+            is15: hostIs15,
+            policyProvider: () => ResolveRecoveryPolicy(configProvider, configPathProvider));
         return true;
     }
 
@@ -750,7 +1018,8 @@ public static class Sl15CompatRecovery
     public static string FormatNoCompatibleReleaseMessage(
         Version current,
         bool is15,
-        CompatReleaseScanSummary summary)
+        CompatReleaseScanSummary summary,
+        bool allowPreRelease = false)
     {
         string latestLabel = string.IsNullOrWhiteSpace(summary.LatestTagSeen) ? "无" : summary.LatestTagSeen!;
         if (summary.ScannedCount == 0 && !string.IsNullOrWhiteSpace(summary.FetchError))
@@ -759,44 +1028,56 @@ public static class Sl15CompatRecovery
                    "请检查网络连接或前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。";
         }
 
+        string preHint = allowPreRelease
+            ? ""
+            : "（默认仅安装正式版，如需允许预发布兼容构建请在配置中设置 auto_update_compat_allow_prerelease: true）";
+
         if (is15)
         {
             return $"15.0 兼容恢复检查完成：GitHub 上暂无 15.0 兼容构建 / 没有比当前版本（v{current}）更新的发布" +
-                   $"（已扫描 {summary.ScannedCount} 个发布，最新标签：{latestLabel}）。" +
+                   $"（已扫描 {summary.ScannedCount} 个发布，最新标签：{latestLabel}）{preHint}。" +
                    "请等待 15.0 兼容构建发布或前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。";
         }
 
         return $"15.0 兼容恢复检查完成：GitHub 上没有比当前版本（v{current}）更新的发布" +
-               $"（已扫描 {summary.ScannedCount} 个发布，最新标签：{latestLabel}）。" +
+               $"（已扫描 {summary.ScannedCount} 个发布，最新标签：{latestLabel}）{preHint}。" +
                "请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。";
     }
 
     /// <summary>
-    /// 在后台线程池单次触发强制兼容更新（单进程 single-flight，绝不阻塞启动线程，绝不向外抛异常）。
-    /// 绕过 72 小时检查间隔与 auto_update_install=false，完整复用既有安全校验并增加 SHA-256 去重。
-    /// 若传入的 selfPath 为空，会在后台任务内自动回退解析自身程序集路径。
+    /// 在后台线程池单次触发兼容更新（单进程 single-flight，绝不阻塞启动线程，绝不向外抛异常）。
+    /// 遵守 <paramref name="policy"/>（默认仅安装正式版；<c>AutoUpdateInstall=false</c> 时仅打告警不自动安装）。
     /// </summary>
     public static void TriggerInBackground(
         Version current,
         string? selfPath,
         Action<string>? logWarn = null,
-        Action<string>? logInfo = null) =>
-        TriggerInBackground(current, selfPath, selfPathProvider: null, logWarn, logInfo);
+        Action<string>? logInfo = null,
+        CompatRecoveryPolicy? policy = null) =>
+        TriggerInBackground(current, selfPath, selfPathProvider: null, logWarn, logInfo, policy);
 
     /// <summary>
-    /// 在后台线程池单次触发强制兼容更新（支持传入延迟读取的 selfPathProvider，适配构造阶段 FilePath 尚未就绪的情形）。
+    /// 在后台线程池单次触发兼容更新（支持传入延迟读取的 selfPathProvider 与配置策略）。
     /// </summary>
     public static void TriggerInBackground(
         Version current,
         string? selfPath,
         Func<string?>? selfPathProvider,
         Action<string>? logWarn = null,
-        Action<string>? logInfo = null)
+        Action<string>? logInfo = null,
+        CompatRecoveryPolicy? policy = null)
     {
         if (Interlocked.CompareExchange(ref _triggered, 1, 0) != 0)
             return;
 
-        LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo);
+        CompatRecoveryPolicy effective = policy ?? CompatRecoveryPolicy.Default;
+        if (!effective.AutoUpdateInstall)
+        {
+            SafeLog(logWarn, FormatIncompatible15StartWarning(current, autoUpdateInstall: false, allowPreRelease: effective.AllowPreRelease));
+            return;
+        }
+
+        LaunchBackgroundUpdateTask(current, selfPath, selfPathProvider, logWarn, logInfo, is15: Is15Runtime(), policyProvider: () => effective);
     }
 
     private static void LaunchBackgroundUpdateTask(
@@ -804,7 +1085,9 @@ public static class Sl15CompatRecovery
         string? explicitSelfPath,
         Func<string?>? selfPathProvider,
         Action<string>? logWarn,
-        Action<string>? logInfo)
+        Action<string>? logInfo,
+        bool is15,
+        Func<CompatRecoveryPolicy>? policyProvider)
     {
         _ = Task.Run(() => ForceCompatibilityUpdateCoreAsync(
             current,
@@ -813,27 +1096,31 @@ public static class Sl15CompatRecovery
             allowAssemblyFallback: true,
             logWarn,
             logInfo,
-            is15: true,
+            is15: is15,
             httpClient: null,
             expectedAsmName: null,
             useCustomPublicKeyToken: false,
             customPublicKeyToken: null,
+            policy: null,
+            policyProvider: policyProvider,
             ct: CancellationToken.None));
     }
 
     /// <summary>
-    /// 异步执行强制兼容更新（在线程池运行，单进程 single-flight，绝不向外抛异常）。
+    /// 异步执行兼容更新（在线程池运行，单进程 single-flight，绝不向外抛异常）。
     /// </summary>
     public static Task<CompatUpdateOutcome> ForceCompatibilityUpdateAsync(
         Version current,
         string? selfPath,
         Action<string>? logWarn = null,
         Action<string>? logInfo = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        CompatRecoveryPolicy? policy = null)
     {
         if (Interlocked.CompareExchange(ref _triggered, 1, 0) != 0)
             return Task.FromResult(CompatUpdateOutcome.SkippedAlreadyTriggered);
 
+        bool hostIs15 = Is15Runtime();
         return Task.Run(() => ForceCompatibilityUpdateCoreAsync(
             current,
             selfPath,
@@ -841,15 +1128,17 @@ public static class Sl15CompatRecovery
             allowAssemblyFallback: true,
             logWarn,
             logInfo,
-            is15: true,
+            is15: hostIs15,
             httpClient: null,
             expectedAsmName: null,
             useCustomPublicKeyToken: false,
             customPublicKeyToken: null,
+            policy: policy ?? CompatRecoveryPolicy.Default,
+            policyProvider: null,
             ct: ct));
     }
 
-    /// <summary>仅供单元测试调用：绕过进程级 single-flight，可注入 HttpClient、延迟路径提供者与签名参数。</summary>
+    /// <summary>仅供单元测试调用：绕过进程级 single-flight，可注入 HttpClient、策略、延迟路径提供者与签名参数。</summary>
     internal static Task<CompatUpdateOutcome> RunCompatibilityUpdateForTestAsync(
         Version current,
         string? selfPath,
@@ -862,7 +1151,8 @@ public static class Sl15CompatRecovery
         byte[]? customPublicKeyToken = null,
         CancellationToken ct = default,
         Func<string?>? selfPathProvider = null,
-        bool allowAssemblyFallback = false) =>
+        bool allowAssemblyFallback = false,
+        CompatRecoveryPolicy? policy = null) =>
         ForceCompatibilityUpdateCoreAsync(
             current,
             selfPath,
@@ -875,6 +1165,8 @@ public static class Sl15CompatRecovery
             expectedAsmName,
             useCustomPublicKeyToken,
             customPublicKeyToken,
+            policy: policy ?? CompatRecoveryPolicy.Default,
+            policyProvider: null,
             ct);
 
     private static async Task<CompatUpdateOutcome> ForceCompatibilityUpdateCoreAsync(
@@ -889,6 +1181,8 @@ public static class Sl15CompatRecovery
         string? expectedAsmName,
         bool useCustomPublicKeyToken,
         byte[]? customPublicKeyToken,
+        CompatRecoveryPolicy? policy,
+        Func<CompatRecoveryPolicy>? policyProvider,
         CancellationToken ct)
     {
         Action<string> warn = msg => SafeLog(logWarn, msg);
@@ -896,6 +1190,16 @@ public static class Sl15CompatRecovery
 
         try
         {
+            CompatRecoveryPolicy effectivePolicy = policy
+                ?? (policyProvider != null ? policyProvider() : CompatRecoveryPolicy.Default);
+            if (!effectivePolicy.AutoUpdateInstall)
+            {
+                warn("15.0 兼容恢复：配置 auto_update_install=false，仅告警不自动下载或安装，请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。");
+                return CompatUpdateOutcome.SkippedInstallDisabled;
+            }
+
+            bool allowPre = effectivePolicy.AllowPreRelease;
+
             if (current == null)
             {
                 warn("15.0 兼容恢复失败：当前版本号为空，请前往 https://github.com/DNTOF/SLDataAPI/releases 手动更新。");
@@ -910,9 +1214,9 @@ public static class Sl15CompatRecovery
             JObject? latestObj = TryParseJObject(latestJson);
             bool latestOk = latestObj != null;
             if (latestObj != null)
-                candidate = TryPickFromSingleRelease(latestObj, current, is15);
+                candidate = TryPickFromSingleRelease(latestObj, current, is15, allowPre);
 
-            // 步骤 2：latest 无兼容命中时回退至 /releases?per_page=10（跳过 draft，恢复路径允许 prerelease）
+            // 步骤 2：latest 无兼容命中时回退至 /releases?per_page=10（跳过 draft，仅当 allowPre=true 时允许 prerelease）
             string? listJson = null;
             JArray? listArr = null;
             bool listOk = false;
@@ -922,7 +1226,7 @@ public static class Sl15CompatRecovery
                 (listJson, listErr) = await TryFetchStringWithDetailAsync(http, ReleasesListApiUrl, ct).ConfigureAwait(false);
                 listArr = TryParseJArray(listJson);
                 listOk = listArr != null;
-                candidate = SelectRecoveryCandidate(latestRelease: null, listArr, current, is15);
+                candidate = SelectRecoveryCandidate(latestRelease: null, listArr, current, is15, allowPre);
             }
 
             CompatReleaseScanSummary summary = SummarizeScannedReleases(
@@ -935,7 +1239,7 @@ public static class Sl15CompatRecovery
 
             if (candidate == null)
             {
-                warn(FormatNoCompatibleReleaseMessage(current, is15, summary));
+                warn(FormatNoCompatibleReleaseMessage(current, is15, summary, allowPre));
                 return CompatUpdateOutcome.NoCompatibleRelease;
             }
 

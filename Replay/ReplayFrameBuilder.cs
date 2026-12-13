@@ -262,6 +262,8 @@ public readonly struct ReplayPlayerSample
     public double Yaw { get; }
     public bool Alive { get; }
     public bool IsNpc { get; }
+    public bool IsVehicle { get; }
+    public string? DisguiseRole { get; }
 
     public ReplayPlayerSample(
         int playerId,
@@ -276,7 +278,9 @@ public readonly struct ReplayPlayerSample
         double yaw,
         bool alive,
         bool isNpc = false,
-        string? roomObjectName = null)
+        string? roomObjectName = null,
+        bool isVehicle = false,
+        string? disguiseRole = null)
     {
         PlayerId = playerId;
         UserId = userId ?? "";
@@ -291,6 +295,8 @@ public readonly struct ReplayPlayerSample
         Alive = alive;
         IsNpc = isNpc;
         RoomObjectName = roomObjectName;
+        IsVehicle = isVehicle;
+        DisguiseRole = disguiseRole;
     }
 }
 
@@ -357,6 +363,8 @@ public sealed class ReplayFrameBuilder
         public int Yaw;
         public bool Alive;
         public bool IsNpc;
+        public bool IsVehicle;
+        public string DisguiseRole;
     }
 
     private sealed class SeenPlayerRecord
@@ -508,6 +516,7 @@ public sealed class ReplayFrameBuilder
             string teamCode = NormalizeCode(sample.TeamCode, treatNoneAsUnknown: false);
             string zoneCode = NormalizeCode(sample.ZoneCode, treatNoneAsUnknown: true);
             string roomCode = NormalizeCode(sample.RoomCode, treatNoneAsUnknown: true);
+            string disguiseRole = SpeakerTimelineBuilder.CleanField(sample.DisguiseRole).Trim();
 
             double x = RoundCoordMeters(sample.X);
             double z = RoundCoordMeters(sample.Z);
@@ -537,10 +546,12 @@ public sealed class ReplayFrameBuilder
                      !string.Equals(prev.TeamCode, teamCode, StringComparison.Ordinal) ||
                      prev.Alive != sample.Alive ||
                      prev.IsNpc != sample.IsNpc ||
+                     prev.IsVehicle != sample.IsVehicle ||
+                     !string.Equals(prev.DisguiseRole, disguiseRole, StringComparison.Ordinal) ||
                      !string.Equals(prev.UserId, userId, StringComparison.Ordinal) ||
                      !string.Equals(prev.Nickname, nickname, StringComparison.Ordinal))
             {
-                // 角色 / 阵营 / 存活状态变化：强制立即单人关键帧
+                // 角色 / 阵营 / 存活 / 载具 / 伪装状态变化：强制立即单人关键帧
                 emit = true;
                 isKeyframe = true;
             }
@@ -578,6 +589,8 @@ public sealed class ReplayFrameBuilder
                 Yaw = yaw,
                 Alive = sample.Alive,
                 IsNpc = sample.IsNpc,
+                IsVehicle = sample.IsVehicle,
+                DisguiseRole = disguiseRole,
             };
 
             var frameObj = new JObject
@@ -595,6 +608,8 @@ public sealed class ReplayFrameBuilder
 
             if (sample.IsNpc)
                 frameObj["npc"] = true;
+            if (sample.IsVehicle)
+                frameObj["vehicle"] = true;
 
             if (isKeyframe)
             {
@@ -604,6 +619,8 @@ public sealed class ReplayFrameBuilder
                 frameObj["userid"] = userId;
                 frameObj["nickname"] = nickname;
                 frameObj["alive"] = sample.Alive;
+                if (disguiseRole.Length > 0)
+                    frameObj["disguise_role"] = disguiseRole;
             }
 
             output.Add((pid, frameObj.ToString(Formatting.None)));
@@ -639,7 +656,8 @@ public sealed class ReplayFrameBuilder
         long droppedTicks,
         bool truncated,
         JToken? layout,
-        JToken? rooms)
+        JToken? rooms,
+        JToken? generators = null)
     {
         long safeDuration = Math.Max(0L, Math.Max(durationMs, _maxTMs));
         IReadOnlyList<ReplaySeenPlayer> seenPlayers = GetSeenPlayers();
@@ -656,7 +674,7 @@ public sealed class ReplayFrameBuilder
             });
         }
 
-        return new JObject
+        var mapObj = new JObject
         {
             ["version"] = FormatVersion,
             ["coord_space"] = CoordSpace,
@@ -675,6 +693,11 @@ public sealed class ReplayFrameBuilder
             ["layout"] = layout != null ? layout.DeepClone() : JValue.CreateNull(),
             ["rooms"] = rooms != null ? rooms.DeepClone() : new JArray(),
         };
+
+        if (generators != null)
+            mapObj["generators"] = generators.DeepClone();
+
+        return mapObj;
     }
 
     private void RecordSeenPlayer(int pid, string userId, string nickname)

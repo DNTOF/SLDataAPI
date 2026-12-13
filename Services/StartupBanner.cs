@@ -278,6 +278,22 @@ public static class StartupBannerContent
 {
     private static string OnOff(bool on) => on ? Localization.T("开", "on") : Localization.T("关", "off");
 
+    /// <summary>
+    /// 动态拼装启动横幅版本文案（纯逻辑，不写死 LabAPI / SCPSL 版本号）：
+    /// 形如 <c>2.6.5-preview (LabAPI 1.2.0 / SCPSL 15.0.0)</c>；
+    /// 任一项探测失败（null / 空白）时显示「未知」（英文 <c>unknown</c>）。
+    /// </summary>
+    public static string FormatVersionText(string? pluginVersion, string? labApiVersion, string? gameVersion) =>
+        StartupBannerVersion.Format(
+            pluginVersion,
+            labApiVersion,
+            gameVersion,
+            Localization.T(StartupBannerVersion.Unknown, "unknown"));
+
+    /// <summary>基于运行时版本快照 <see cref="GameVersionSnapshot"/> 拼装启动横幅版本文案。</summary>
+    public static string FormatVersionText(string? pluginVersion, GameVersionSnapshot? snapshot) =>
+        FormatVersionText(pluginVersion, snapshot?.LabApiVersion, snapshot?.VersionString);
+
     public static string Title(BannerFacts f) =>
         "SLDataAPI " + f.VersionText + (f.DeveloperMode ? "  [developer_mode]" : "");
 
@@ -497,4 +513,46 @@ public static class StartupBannerContent
 
     public static List<string> Render(BannerFacts f) =>
         StartupBanner.Render(Title(f), Rows(f), f.DeveloperMode);
+}
+/// <summary>
+/// 启动横幅版本行文案（纯逻辑）：插件版本标签 + 运行时探测到的 LabAPI 版本与 SCP:SL 游戏版本。
+/// 任一版本探测失败（空 / 空白）时以“未知”占位，不再在编译期写死框架或游戏版本号。
+/// </summary>
+public static class StartupBannerVersion
+{
+    /// <summary>插件自身版本标签（与插件版本一致，非框架 / 游戏版本）。</summary>
+    public const string PluginLabel = "2.6.5-preview";
+
+    /// <summary>探测失败时的占位文案。</summary>
+    public const string Unknown = "未知";
+
+    /// <summary>规范化探测到的版本字符串：剔除控制字符、去除前导 v / +构建元数据 / 四段末尾 .0；为空时返回未知占位。</summary>
+    public static string Normalize(string? version, string? unknownText = null)
+    {
+        string fallback = string.IsNullOrEmpty(unknownText) ? Unknown : unknownText!;
+        if (string.IsNullOrWhiteSpace(version))
+            return fallback;
+        var sb = new StringBuilder(version!.Length);
+        foreach (char c in version)
+        {
+            if (!char.IsControl(c))
+                sb.Append(c);
+        }
+        string t = GameVersionInfo.NormalizeVersionText(sb.ToString());
+        return t.Length == 0 ? fallback : t;
+    }
+
+    /// <summary>生成形如 <c>2.6.5-preview (LabAPI 1.2.0 / SCPSL 15.0.0-...)</c> 的横幅版本文案。</summary>
+    public static string Format(string? labApiVersion, string? gameVersion) =>
+        Format(PluginLabel, labApiVersion, gameVersion, Unknown);
+
+    /// <summary>自定义插件版本标签与未知占位文案的横幅版本格式化（供本地化与单元测试复用）。</summary>
+    public static string Format(string? pluginVersion, string? labApiVersion, string? gameVersion, string? unknownText = null)
+    {
+        string fallback = string.IsNullOrEmpty(unknownText) ? Unknown : unknownText!;
+        string plugin = Normalize(pluginVersion, fallback);
+        string lab = Normalize(labApiVersion, fallback);
+        string game = Normalize(gameVersion, fallback);
+        return $"{plugin} (LabAPI {lab} / SCPSL {game})";
+    }
 }

@@ -60,14 +60,15 @@ public static class HitboxFineHintPatch
 
             try
             {
-                MethodInfo? target = typeof(HitboxIdentity).GetMethod(
+                Type[] damageArgs = { typeof(float), typeof(DamageHandlerBase), typeof(Vector3) };
+                MethodInfo? target = ReflectionLookup.FindConcreteMethod(
+                    typeof(HitboxIdentity),
                     "Damage",
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                    null,
-                    new[] { typeof(float), typeof(DamageHandlerBase), typeof(Vector3) },
-                    null);
+                    damageArgs,
+                    requiredPrefixParamTypes: damageArgs,
+                    isStatic: false);
 
-                if (target == null || target.IsAbstract)
+                if (target == null)
                 {
                     Log.Warn("未找到 HitboxIdentity.Damage(float, DamageHandlerBase, Vector3)，细分区采集不可用，将仅提供原生粗分区统计。");
                     _patched = false;
@@ -143,6 +144,47 @@ public static class HitboxFineHintPatch
     }
 
     /// <summary>
+    /// 从受击 <see cref="HitboxIdentity"/> 与精确命中点构造细分区提示（供 Harmony 前置与 15.0
+    /// <c>PlayerEvents.HitregApplyingDamage</c> 备选路径共用）。非人类或被排除角色返回 <c>null</c>。
+    /// </summary>
+    internal static HitboxFineHint? TryBuildHint(HitboxIdentity? hitbox, Vector3 exactPos)
+    {
+        if (hitbox == null)
+            return null;
+
+        CharacterModel? model = hitbox.CharacterModel;
+        if (model == null)
+            return null;
+
+        ReferenceHub? victimHub = model.OwnerHub;
+        if (victimHub == null || !victimHub.IsHuman())
+            return null;
+        if (HitboxStatsPolicy.IsExcludedVictimRole(victimHub.GetRoleId().ToString()))
+            return null;
+
+        string hitboxName = hitbox.name ?? "";
+        int hitboxIndex = -1;
+        try
+        {
+            hitboxIndex = hitbox.Index;
+        }
+        catch
+        {
+            hitboxIndex = -1;
+        }
+
+        double heightRatio = double.NaN;
+        try { heightRatio = ComputeHeightRatio(model, exactPos); }
+        catch { heightRatio = double.NaN; }
+
+        double lateralMeters = double.NaN;
+        try { lateralMeters = ComputeLateralMeters(model, exactPos); }
+        catch { lateralMeters = double.NaN; }
+
+        return new HitboxFineHint(hitboxName, hitboxIndex, heightRatio, lateralMeters);
+    }
+
+    /// <summary>
     /// Harmony 前置：对应 <c>HitboxIdentity.Damage(float damage, DamageHandlerBase handler, Vector3 exactPos)</c>。
     /// 必须永不抛异常、始终返回 <c>true</c>（不拦截游戏原有伤害流程）。
     /// </summary>
@@ -153,38 +195,19 @@ public static class HitboxFineHintPatch
             Config? cfg = Plugin.Instance?.Config;
             if (cfg == null || !cfg.HitboxStatsEnabled)
                 return true;
+#if SCPSL15
+            // 仅在 LabAPI 1.2 原生事件路径实际处于激活态时跳过 Harmony 前置；
+            // 若配置开启但原生事件订阅失败并回退至 Harmony，IsHitregEventActive 为 false，此处将继续正常采集。
+            if (HitboxStatsBridge.IsHitregEventActive)
+                return true;
+#endif
 
             if (__instance == null || __1 is not FirearmDamageHandler)
                 return true;
 
-            CharacterModel? model = __instance.CharacterModel;
-            if (model == null)
+            HitboxFineHint? hint = TryBuildHint(__instance, __2);
+            if (hint == null)
                 return true;
-
-            ReferenceHub? victimHub = model.OwnerHub;
-            if (victimHub == null || !victimHub.IsHuman())
-                return true;
-
-            string hitboxName = __instance.name ?? "";
-            int hitboxIndex = -1;
-            try
-            {
-                hitboxIndex = __instance.Index;
-            }
-            catch
-            {
-                hitboxIndex = -1;
-            }
-
-            double heightRatio = double.NaN;
-            try { heightRatio = ComputeHeightRatio(model, __2); }
-            catch { heightRatio = double.NaN; }
-
-            double lateralMeters = double.NaN;
-            try { lateralMeters = ComputeLateralMeters(model, __2); }
-            catch { lateralMeters = double.NaN; }
-
-            var hint = new HitboxFineHint(hitboxName, hitboxIndex, heightRatio, lateralMeters);
 
             lock (HintLock)
             {

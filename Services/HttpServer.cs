@@ -221,8 +221,24 @@ public class HttpServer
                             {
                                 hasTransferEncoding = true;
                             }
-                            headers[hName] = hVal;
+                            if (string.Equals(hName, "X-Forwarded-For", StringComparison.OrdinalIgnoreCase) &&
+                                headers.TryGetValue("X-Forwarded-For", out string? prevXff) &&
+                                !string.IsNullOrEmpty(prevXff))
+                            {
+                                headers[hName] = prevXff + ", " + hVal;
+                            }
+                            else
+                            {
+                                headers[hName] = hVal;
+                            }
                         }
+
+                        // ---- 可信代理与客户端 IP 解析：仅 TCP 来源命中 trusted_proxies 时从右向左解析 XFF，否则忽略 XFF ----
+                        headers.TryGetValue("X-Forwarded-For", out string? xffHeader);
+                        remoteIp = SLDataAPI.Auth.TrustedProxyPolicy.ResolveClientIp(
+                            remoteIp,
+                            xffHeader,
+                            _config.TrustedProxies);
 
                         string path = rawTarget;
                         string query = "";
@@ -610,7 +626,14 @@ public class HttpServer
 
                 if (DangerZoneGate.IsAuthOnlyPath(path))
                 {
-                    // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控
+                    // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控；
+                    // 仍先做 JSON 对象规范化校验，杜绝畸形或非对象请求体进入控制器。
+                    if (!ControlRequestBodyNormalizer.TryNormalizeJsonObjectBody(body, out string normalizedAuthBody, out string authBodyErr))
+                    {
+                        SendJson(stream, 400, Err(authBodyErr, Localization.CodeBadRequest));
+                        return;
+                    }
+                    body = normalizedAuthBody;
                 }
                 else if (DangerZoneGate.IsDangerZonePath(path))
                 {
@@ -632,9 +655,26 @@ public class HttpServer
                         SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }));
                         return;
                     }
+
+                    if (!ControlRequestBodyNormalizer.TryNormalizeJsonObjectBody(body, out string normalizedDangerBody, out string dangerBodyErr))
+                    {
+                        DangerAuditService.Record(principal?.Id, remoteIp, path, body, success: false, status: 400, message: dangerBodyErr);
+                        SendJson(stream, 400, Err(dangerBodyErr, Localization.CodeBadRequest));
+                        return;
+                    }
+                    body = normalizedDangerBody;
                 }
                 else
                 {
+                    // 在 ACL 权限判定与业务分发前校验请求体为 JSON 对象并规范化重序列化（Formatting.None），
+                    // 防止单引号/无引号键/注释/尾随 NUL 等非标准 JSON 变体制造解析差异绕过读写判定。
+                    if (!ControlRequestBodyNormalizer.TryNormalizeJsonObjectBody(body, out string normalizedBody, out string bodyErr))
+                    {
+                        SendJson(stream, 400, Err(bodyErr, Localization.CodeBadRequest));
+                        return;
+                    }
+                    body = normalizedBody;
+
                     bool wantWrite = SLDataAPI.Auth.EndpointAcl.IsWriteOperation(path, body);
                     if (principal == null || !principal.Allows(path, wantWrite))
                     {
@@ -1529,14 +1569,17 @@ public class HttpServer
         }
     }
 
-    private static string Err(string message, string? code = null, object? data = null) =>
-        Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
+    private static string Err(string message, string? code = null, object? data = null)
+    {
+        string safeMessage = ErrorMessageSanitizer.SanitizeForClient(message);
+        return Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
         {
             success = false,
-            message = message,
+            message = safeMessage,
             data = data,
-            code = code ?? Localization.ErrorCodeFor(400, message),
+            code = code ?? Localization.ErrorCodeFor(400, safeMessage),
         });
+    }
 
     /// <summary>
     /// 适配插件路由可能直接返回 JSON 对象；在其根对象追加 lang（已有 lang / 非对象体原样返回）。

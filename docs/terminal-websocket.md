@@ -31,7 +31,7 @@
   - 没有 PTY（`pty:false`）：子进程使用重定向管道，需要 TTY 的交互式程序（`vim`、`top`、部分密码提示）可能无法正常工作；输出按块推送，块边界不保证按行对齐。
   - 累计输出达到 `max_output_bytes` 时，发送带 `truncated:true` 的最后一块，随后终止整棵子进程树并以 `output_limit` 结束会话。
 - `exit`（会话结束，恰好一次，随后是 Close 帧）：`{"type":"exit","session_id","exit_code":int|null,"reason","timed_out":bool,"truncated":bool,"duration_ms","message","lang"}`
-  - `reason`：`process_exited`、`client_closed`、`server_shutdown`、`idle_timeout`、`max_session_timeout`、`output_limit`。
+  - `reason`：`process_exited`、`client_closed`、`server_shutdown`、`key_invalidated`、`idle_timeout`、`max_session_timeout`、`output_limit`。
   - `exit_code` 仅在子进程自行退出时有值，被服务器终止（超时、输出触顶、客户端关闭）时可能为 `null`。
   - `timed_out` 在 `idle_timeout` / `max_session_timeout` 时为 `true`。
 - `error`（不关闭会话的错误）：`{"type":"error","message","code","lang"}`，`code` 如 `bad_request`、`invalid_argument`、`operation_failed`。
@@ -56,6 +56,7 @@
 | `1000` | `process_exited` | Shell 子进程自行退出 |
 | `1000` | `client_closed` | 客户端发送 `close` / `kill` |
 | `1001` | `server_shutdown` | 插件停用，会话被服务器关闭 |
+| `1008` | `key_invalidated` | 对应 API Key 被吊销、过期、删除或权限变更，会话被立即强制断开 |
 | `4001` | `idle_timeout` | 空闲超时（`terminal_idle_timeout_seconds` 内没有客户端输入） |
 | `4002` | `max_session_timeout` | 达到最长会话时长（`terminal_max_session_seconds`，从打开时起算） |
 | `4003` | `output_limit` | 累计输出达到 `terminal_max_output_bytes` |

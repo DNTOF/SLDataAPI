@@ -169,17 +169,18 @@ public static class ServerLogService
 
             bool inside = GetLogDirs().Any(dir =>
             {
-                string prefix;
-                try { prefix = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar; }
+                string rootTrim;
+                try { rootTrim = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar); }
                 catch { return false; }
-                return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+                return FileSandbox.IsInside(rootTrim, full);
             });
             if (!inside)
                 throw new ArgumentException(Localization.T("日志路径不在服务器日志目录内，拒绝读取",
                     "Log path is outside the server log directory; read refused"));
 
             if (!File.Exists(full))
-                throw new ArgumentException(Localization.F("日志文件不存在: {0}", "Log file does not exist: {0}", path));
+                throw new ArgumentException(Localization.F("日志文件不存在: {0}", "Log file does not exist: {0}",
+                    ErrorMessageSanitizer.SanitizeForClient(path)));
             file = full;
         }
 

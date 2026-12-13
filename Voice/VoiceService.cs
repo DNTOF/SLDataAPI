@@ -57,6 +57,9 @@ public static class VoiceService
     private static readonly List<VoiceClient> Clients = new();
     private static readonly Queue<PcmPacket> OutQueue = new();
     private static readonly Dictionary<uint, VoiceChat.Codec.OpusDecoder> Decoders = new();
+    // SCP-939 拟声录音（MimicryTransmitter）在客户端使用独立 OpusEncoder（encoderId=1），
+    // 与主麦克风（encoderId=0）必须分轨解码，避免同时开麦与播录音（含 15.0 Intercom 拟声广播）时互相污染解码器状态。
+    private static readonly Dictionary<uint, VoiceChat.Codec.OpusDecoder> MimicryDecoders = new();
     private static readonly Dictionary<uint, VoiceActivity> Activities = new();
     private static readonly Dictionary<uint, float> _lastPacketTime = new();
         // 每个说话者最近一个包的 FNV 哈希：LabAPI 的 SendingVoiceMessage 每个语音包
@@ -64,6 +67,7 @@ public static class VoiceService
         // 绝不能用 (帧号,频道,长度) 判重——本作语音是 10ms Opus 帧（480 样本，约 100 包/秒），
         // 同一帧内常有两个长度相同的不同包，误删会丢掉一半音频（听着"混乱"的元凶）。
         private static readonly Dictionary<uint, ulong> _dupSeen = new();
+        private static readonly Dictionary<uint, ulong> _mimicryDupSeen = new();
     private const int MaxQueuedPackets = 4096;
     private const int MaxSamplesPerPacket = 48000 * 120 / 1000;
 
@@ -74,6 +78,10 @@ public static class VoiceService
     private static float _lastHeartbeat;
     private static float _lastWarnLog;
     private static float _lastConnLog;
+    private static int _keyCheckPending;
+    private static long _lastObservedKeyGen;
+    private static int _lastKeySweepTick;
+    private const int KeySweepIntervalMs = 2_000;
 
     // ────────────── 生命周期 ──────────────
 
@@ -92,6 +100,10 @@ public static class VoiceService
             return;
         }
         _running = true;
+        _lastObservedKeyGen = ApiKeyService.Generation;
+        _lastKeySweepTick = Environment.TickCount;
+        Interlocked.Exchange(ref _keyCheckPending, 0);
+        ApiKeyService.KeysChanged += OnApiKeysChanged;
         _coroutine = Timing.RunCoroutine(Tick());
         LogNoiseService.Verbose($"[SLDataAPI] 语音转发已启动: ws://<服务器IP>:{port}/ws");
     }
@@ -100,6 +112,7 @@ public static class VoiceService
     {
         if (!_running) return;
         _running = false;
+        ApiKeyService.KeysChanged -= OnApiKeysChanged;
         if (_coroutine.IsRunning) Timing.KillCoroutines(_coroutine);
         try { _listener?.Stop(); } catch { /* 忽略 */ }
         _listener = null;
@@ -114,9 +127,15 @@ public static class VoiceService
             try { d.Dispose(); } catch { /* 忽略 */ }
         }
         Decoders.Clear();
+        foreach (var d in MimicryDecoders.Values)
+        {
+            try { d.Dispose(); } catch { /* 忽略 */ }
+        }
+        MimicryDecoders.Clear();
         Activities.Clear();
         _lastPacketTime.Clear();
         _dupSeen.Clear();
+        _mimicryDupSeen.Clear();
     }
 
     // ────────────── 语音事件入口（主线程事件回调） ──────────────
@@ -147,15 +166,19 @@ public static class VoiceService
             return;
         }
 
-        // 同一包去重：按内容哈希判重，
+        bool isMimicryStream = msg.Channel == VoiceChatChannel.Mimicry;
+        var dupMap = isMimicryStream ? _mimicryDupSeen : _dupSeen;
+
+        // 同一包去重：按内容哈希判重（Mimicry 拟声与常规麦分开追踪），
         // 两个不同的真实语音包（即使同帧同频道同长度）绝不会被误删。
         ulong hash = FnvHash(msg.Data, msg.DataLength);
-        if (_dupSeen.TryGetValue(netId, out ulong prevHash) && prevHash == hash)
+        if (dupMap.TryGetValue(netId, out ulong prevHash) && prevHash == hash)
             return;
-        _dupSeen[netId] = hash;
+        dupMap[netId] = hash;
 
+        var decoderMap = isMimicryStream ? MimicryDecoders : Decoders;
         VoiceChat.Codec.OpusDecoder dec;
-        if (!Decoders.TryGetValue(netId, out dec!))
+        if (!decoderMap.TryGetValue(netId, out dec!))
         {
             try { dec = new VoiceChat.Codec.OpusDecoder(); }
             catch (Exception ex)
@@ -163,7 +186,7 @@ public static class VoiceService
                 Log.Error($"[SLDataAPI] 创建 Opus 解码器失败: {ex}");
                 return;
             }
-            Decoders[netId] = dec;
+            decoderMap[netId] = dec;
         }
 
         float[] buf = new float[MaxSamplesPerPacket];
@@ -174,10 +197,25 @@ public static class VoiceService
             // 解码器状态损坏时自愈：丢弃重建，下一包恢复
             RateLimitedWarn($"[SLDataAPI] Opus 解码异常(已重置解码器): {ex.Message}");
             try { dec.Dispose(); } catch { /* 忽略 */ }
-            Decoders.Remove(netId);
+            decoderMap.Remove(netId);
             return;
         }
         if (samples <= 0) return;
+
+        // 15.0 生效频道修正（对齐 StandardVoiceModule.ValidateReceive 优先级）：
+        // SendingVoiceMessage 触发早于 ValidateReceive；回合结算阶段（RoundSummary.SummaryActive）
+        // 除 Mimicry 外优先映射为 RoundSummary，非结算阶段满足 Intercom.CheckPerms 时映射为 Intercom；14.x 保持原值。
+        byte effectiveChannel = (byte)msg.Channel;
+#if SCPSL15
+        try
+        {
+            bool roundSummaryActive = global::RoundSummary.SummaryActive;
+            bool intercomBroadcast = !roundSummaryActive && PlayerRoles.Voice.Intercom.CheckPerms(speaker, msg.Channel);
+            effectiveChannel = ScpSl15Compat.ResolveEffectiveVoiceChannel(
+                (byte)msg.Channel, intercomBroadcast, roundSummaryActive);
+        }
+        catch { /* 忽略 */ }
+#endif
 
         float now = UnityEngine.Time.time;
 
@@ -195,8 +233,10 @@ public static class VoiceService
         int playerId = 0;
         try { playerId = player.PlayerId; } catch { /* 忽略 */ }
         VoiceRecorder.HandlePcm(netId, buf, samples,
-            player.Nickname ?? "?", player.UserId ?? "?", roleCn, (byte)msg.Channel,
+            player.Nickname ?? "?", player.UserId ?? "?", roleCn, effectiveChannel,
             playerId, player);
+
+        bool? onLandline = LandlineCallProbe.TryIsOnLandline(speaker);
 
         Activities[netId] = new VoiceActivity
         {
@@ -205,7 +245,8 @@ public static class VoiceService
             UserId = player.UserId ?? "?",
             Role = roleCn,
             RoleCode = roleCode,
-            Channel = (byte)msg.Channel,
+            Channel = effectiveChannel,
+            OnLandline = onLandline,
             LastSeen = now
         };
 
@@ -216,7 +257,7 @@ public static class VoiceService
         {
             _lastStatsLog = now;
             // 诊断统计：降为 Debug 级（受 config.debug 开关控制），避免说话时每 10 秒刷一条 Info 占控制台
-            Log.Debug($"[SLDataAPI] 语音流活跃: 近10秒 {_pktCount} 包, 最近说话者={player.Nickname} channel={(byte)msg.Channel} samples={samples} clients={Clients.Count}");
+            Log.Debug($"[SLDataAPI] 语音流活跃: 近10秒 {_pktCount} 包, 最近说话者={player.Nickname} channel={effectiveChannel} samples={samples} clients={Clients.Count}");
             _pktCount = 0;
         }
 
@@ -236,12 +277,13 @@ public static class VoiceService
 
         var pkt = new PcmPacket
         {
-            Channel = (byte)msg.Channel,
+            Channel = effectiveChannel,
             PlayerId = (ushort)(player.PlayerId & 0xFFFF),
             Nickname = player.Nickname ?? "?",
             UserId = player.UserId ?? "?",
             Role = roleCn,
             RoleCode = roleCode,
+            OnLandline = onLandline,
             NewBurst = newBurst,
             Samples = new float[samples]
         };
@@ -256,7 +298,8 @@ public static class VoiceService
     {
         try
         {
-            if (Decoders.Count == 0 && Activities.Count == 0 && _lastPacketTime.Count == 0)
+            if (Decoders.Count == 0 && MimicryDecoders.Count == 0 && Activities.Count == 0 &&
+                _lastPacketTime.Count == 0 && _dupSeen.Count == 0 && _mimicryDupSeen.Count == 0)
                 return;
             float now = UnityEngine.Time.time;
             List<uint>? stale = null;
@@ -265,6 +308,12 @@ public static class VoiceService
                 if (now - kv.Value.LastSeen > 6f)
                     (stale ??= new List<uint>()).Add(kv.Key);
             }
+            // 清扫仅发出 0 采样帧（未写入 Activities）遗留的孤立解码器与去重键，防止原生 OpusDecoder 泄漏
+            CollectOrphanedNetIds(Decoders.Keys, ref stale);
+            CollectOrphanedNetIds(MimicryDecoders.Keys, ref stale);
+            CollectOrphanedNetIds(_dupSeen.Keys, ref stale);
+            CollectOrphanedNetIds(_mimicryDupSeen.Keys, ref stale);
+            CollectOrphanedNetIds(_lastPacketTime.Keys, ref stale);
             if (stale != null)
             {
                 foreach (uint netId in stale)
@@ -274,16 +323,31 @@ public static class VoiceService
                         try { dec.Dispose(); } catch { /* 忽略 */ }
                         Decoders.Remove(netId);
                     }
+                    if (MimicryDecoders.TryGetValue(netId, out var mdec))
+                    {
+                        try { mdec.Dispose(); } catch { /* 忽略 */ }
+                        MimicryDecoders.Remove(netId);
+                    }
                     Activities.Remove(netId);
                     VoiceRecorder.OnSpeakerGone(netId);
                     _lastPacketTime.Remove(netId);
                     _dupSeen.Remove(netId);
+                    _mimicryDupSeen.Remove(netId);
                 }
             }
         }
         catch (Exception ex)
         {
             RateLimitedWarn($"[SLDataAPI] Cleanup 异常: {ex.Message}");
+        }
+    }
+
+    private static void CollectOrphanedNetIds(IEnumerable<uint> keys, ref List<uint>? stale)
+    {
+        foreach (uint netId in keys)
+        {
+            if (!Activities.ContainsKey(netId))
+                (stale ??= new List<uint>()).Add(netId);
         }
     }
 
@@ -303,8 +367,55 @@ public static class VoiceService
         }
     }
 
+    private static void OnApiKeysChanged(ApiKeyChangeEventArgs ev)
+    {
+        // 主线程协程将在下一帧立刻执行 Key 复验与 1008 断连，避免跨线程直接操作 Clients 列表
+        Interlocked.Exchange(ref _keyCheckPending, 1);
+    }
+
+    private static void RevalidateAuthenticatedClientsIfNeeded()
+    {
+        int tick = Environment.TickCount;
+        if (unchecked(tick - _lastKeySweepTick) >= KeySweepIntervalMs)
+        {
+            _lastKeySweepTick = tick;
+            try { ApiKeyService.SweepExpiredKeys(); } catch { /* 忽略 */ }
+        }
+
+        long currentGen = ApiKeyService.Generation;
+        if (Interlocked.Exchange(ref _keyCheckPending, 0) == 0 && currentGen == _lastObservedKeyGen)
+            return;
+
+        _lastObservedKeyGen = currentGen;
+        DateTime now = DateTime.UtcNow;
+        for (int i = Clients.Count - 1; i >= 0; i--)
+        {
+            VoiceClient c = Clients[i];
+            if (!c.IsOpen || !c.Authenticated || c.Principal == null)
+                continue;
+
+            ApiKeyService.TryGetActivePrincipal(c.Principal.Fingerprint, out ApiKeyPrincipal? latest);
+            ApiKeySessionCheckResult check = ApiKeySessionPolicy.EvaluateSession(
+                c.Principal,
+                latest,
+                now,
+                requiredReadPath: "voice:/ws");
+            if (!check.IsValid)
+            {
+                LogNoiseService.Warn(c.ClientIp, "voice_key_invalidated",
+                    $"[SLDataAPI][Voice] 语音会话 Key 已失效（key={c.Principal.Id}），以 1008 断开: {check.GetCloseReasonText()}");
+                c.CloseWithCode(ApiKeySessionPolicy.InvalidatedWsCloseCode, check.GetCloseReasonText());
+                try { c.Dispose(); } catch { /* 忽略 */ }
+                Clients.RemoveAt(i);
+            }
+        }
+    }
+
     private static void TickOnce()
     {
+        // 0. 密钥变更或定时过期巡检：立刻以 1008 断开 Key 已失效的已鉴权语音监听会话
+        RevalidateAuthenticatedClientsIfNeeded();
+
         // 1. 接受新连接：pending 与已鉴权分池。未握手连接不得占满 MaxClients。
         try
         {
@@ -389,7 +500,10 @@ public static class VoiceService
               .Append("\",\"role\":\"").Append(JsonEscape(kv.Value.Role))
               .Append("\",\"channel\":").Append(kv.Value.Channel)
               .Append(",\"role_code\":\"").Append(JsonEscape(kv.Value.RoleCode))
-              .Append('}');
+              .Append('"');
+            if (kv.Value.OnLandline.HasValue)
+                sb.Append(",\"on_landline\":").Append(kv.Value.OnLandline.Value ? "true" : "false");
+            sb.Append('}');
         }
         sb.Append("],\"lang\":\"").Append(JsonEscape(Localization.Language)).Append("\"}");
         return sb.ToString();
@@ -425,6 +539,7 @@ public static class VoiceService
         public string UserId = "";
         public string Role = "";
         public string RoleCode = "";
+        public bool? OnLandline;
         public bool NewBurst;
         public float[] Samples = Array.Empty<float>();
     }
@@ -437,6 +552,7 @@ public static class VoiceService
         public string Role = "";
         public string RoleCode = "";
         public byte Channel;
+        public bool? OnLandline;
         public float LastSeen;
     }
 
@@ -486,11 +602,15 @@ public static class VoiceService
         private volatile bool _rxClosed;
         private readonly object _txLock = new();
         private readonly TlsMode _tlsMode;
+        private ApiKeyPrincipal? _principal;
+        private string _clientIp = "";
 
         public bool IsTls => _transport == TransportTls;
 
         public bool IsOpen => _socket.Connected && _state >= 0;
         public bool Authenticated => _state == 1;
+        public ApiKeyPrincipal? Principal => _principal;
+        public string ClientIp => _clientIp;
 
         /// <summary>连接时间（主线程时钟）：超过 HandshakeTimeoutSec 仍未完成握手则超时。</summary>
         // 用真实时钟（不受 timeScale 影响）：服务器进入 idle mode 时 Time.time 几乎停滞，
@@ -709,8 +829,10 @@ public static class VoiceService
             string method = parts[0];
             string path = parts[1];
 
-            string clientIp = "";
-            try { clientIp = ((IPEndPoint)_socket.RemoteEndPoint).Address.ToString(); } catch { /* 忽略 */ }
+            string tcpIp = "";
+            try { tcpIp = ((IPEndPoint)_socket.RemoteEndPoint).Address.ToString(); } catch { /* 忽略 */ }
+            string? xff = ExtractCombinedHeader(header, "X-Forwarded-For");
+            string clientIp = TrustedProxyPolicy.ResolveClientIp(tcpIp, xff, Plugin.Instance?.Config.TrustedProxies);
 
             if (IpBanService.IsBanned(clientIp))
             {
@@ -765,6 +887,8 @@ public static class VoiceService
                 }
                 if (TryHandshake(header))
                 {
+                    _principal = principal;
+                    _clientIp = clientIp;
                     _state = 1;
                     string fp = _tlsMode == TlsMode.Off || TlsCertificateService.Fingerprint == null
                         ? "null" : "\"" + JsonEscape(TlsCertificateService.Fingerprint) + "\"";
@@ -896,11 +1020,16 @@ public static class VoiceService
             // JSON 帧，大量文本帧与语音帧竞争，是"听起来卡顿"的主因之一）；
             // NewBurst 时强制重发（前端按 1.5s 超时清理条目，静默后再次说话若被去重
             // 跳过 → 前端有声音但不显示说话者）
-            string key = $"{pkt.Channel}|{pkt.Role}|{pkt.Nickname}";
+            string key = pkt.OnLandline.HasValue
+                ? $"{pkt.Channel}|{pkt.Role}|{pkt.Nickname}|{(pkt.OnLandline.Value ? "1" : "0")}"
+                : $"{pkt.Channel}|{pkt.Role}|{pkt.Nickname}";
             string? lastKey;
             if (pkt.NewBurst || !_speakerKeys.TryGetValue(pkt.PlayerId, out lastKey) || lastKey != key)
             {
-                string json = $"{{\"type\":\"speaker\",\"nickname\":\"{JsonEscape(pkt.Nickname)}\",\"userid\":\"{JsonEscape(pkt.UserId)}\",\"playerid\":{pkt.PlayerId},\"role\":\"{JsonEscape(pkt.Role)}\",\"channel\":{pkt.Channel},\"role_code\":\"{JsonEscape(pkt.RoleCode)}\",\"lang\":\"{JsonEscape(Localization.Language)}\"}}";
+                string landlineField = pkt.OnLandline.HasValue
+                    ? (pkt.OnLandline.Value ? ",\"on_landline\":true" : ",\"on_landline\":false")
+                    : "";
+                string json = $"{{\"type\":\"speaker\",\"nickname\":\"{JsonEscape(pkt.Nickname)}\",\"userid\":\"{JsonEscape(pkt.UserId)}\",\"playerid\":{pkt.PlayerId},\"role\":\"{JsonEscape(pkt.Role)}\",\"channel\":{pkt.Channel},\"role_code\":\"{JsonEscape(pkt.RoleCode)}\"{landlineField},\"lang\":\"{JsonEscape(Localization.Language)}\"}}";
                 SendWsFrame(0x1, Encoding.UTF8.GetBytes(json));
                 _speakerKeys[pkt.PlayerId] = key;
             }
@@ -951,6 +1080,21 @@ public static class VoiceService
             else if (UnityEngine.Time.time - _unwritableSince > UnwritableDropSec)
                 _state = -1; // 判死：对端长时间不收数据，下个循环回收
             return false;
+        }
+
+        /// <summary>向客户端非阻塞发送指定关闭码（如 1008）的 WebSocket Close 帧并标记关闭。</summary>
+        public void CloseWithCode(int code, string reason)
+        {
+            try
+            {
+                if (PrepareSend())
+                {
+                    byte[] frame = WsFrameCodec.EncodeCloseFrame(code, reason);
+                    WriteRaw(frame);
+                }
+            }
+            catch { /* 忽略 */ }
+            _state = -1;
         }
 
         private void SendWsFrame(int opcode, byte[] payload)
@@ -1033,6 +1177,27 @@ public static class VoiceService
             h *= 1099511628211UL;
         }
         return h;
+    }
+
+    /// <summary>从握手 HTTP 头中合并提取指定请求头（多行按 RFC 以 ", " 拼接，供 X-Forwarded-For 解析）。</summary>
+    private static string? ExtractCombinedHeader(string header, string name)
+    {
+        StringBuilder? sb = null;
+        foreach (var rawLine in header.Split('\n'))
+        {
+            string line = rawLine.TrimEnd('\r');
+            int idx = line.IndexOf(':');
+            if (idx <= 0) continue;
+            if (!line.Substring(0, idx).Trim().Equals(name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            string val = line.Substring(idx + 1).Trim();
+            if (val.Length == 0) continue;
+            if (sb == null)
+                sb = new StringBuilder(val);
+            else
+                sb.Append(", ").Append(val);
+        }
+        return sb?.ToString();
     }
 
     /// <summary>从握手 HTTP 头中提取指定请求头。</summary>

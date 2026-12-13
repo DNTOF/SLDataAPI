@@ -293,4 +293,21 @@ public class LocalizationTests : IDisposable
         Assert.Equal("Surface", Localization.ZoneText("Surface"));
         Assert.Equal("CustomZone", Localization.ZoneText("CustomZone"));
     }
+
+    [Fact]
+    public void RoomLevelText_LocalizesMultiLevelSublevelsAndFallsBack()
+    {
+        Localization.SetLanguage("zh-CN");
+        Assert.Equal("主层", Localization.RoomLevelText("Main"));
+        Assert.Equal("核弹井层", Localization.RoomLevelText("NukeSilo"));
+        Assert.Equal("SCP-049 地下层", Localization.RoomLevelText("Hcz049Sublevel"));
+        Assert.Equal("FutureSublevel", Localization.RoomLevelText("FutureSublevel"));
+        Assert.Equal("", Localization.RoomLevelText(null));
+
+        Localization.SetLanguage("en");
+        Assert.Equal("Main Level", Localization.RoomLevelText("Main"));
+        Assert.Equal("Warhead Silo", Localization.RoomLevelText("NukeSilo"));
+        Assert.Equal("SCP-049 Sublevel", Localization.RoomLevelText("Hcz049Sublevel"));
+        Assert.Equal("FutureSublevel", Localization.RoomLevelText("FutureSublevel"));
+    }
 }

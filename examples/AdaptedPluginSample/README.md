@@ -8,6 +8,14 @@ Registers `dntof.sample_adapted` with SLDataAPI:
 
 Build after SLDataAPI Release build, then copy DLL to LabAPI `plugins/global`.
 
+## Building for SCP:SL 14.x vs 15.0
+
+The `.csproj` mirrors SLDataAPI's conditional assembly detection:
+
+- Point `SCPSL_DIR` at a 14.x `Managed/` directory (LabAPI 1.1) to compile with `RequiredApiVersion = 1.1.7`.
+- Point `SCPSL_DIR` at a 15.0 `Managed/` directory (containing `Northwood.SCPSL.dll` and LabAPI 1.2) to automatically define `SCPSL15`, reference the split 15.0 assemblies (`Private=false`), and compile with `RequiredApiVersion = 1.2.0`.
+- Pass `-p:SLDATAAPI_DLL=<path/to/SLDataAPI.dll>` when building against a custom SLDataAPI output path matching the same target (14.x or 15.0).
+
 ## Write / action routes
 
 Registered via `PluginEndpointRegistry.TryRegisterActions` (older SLDataAPI

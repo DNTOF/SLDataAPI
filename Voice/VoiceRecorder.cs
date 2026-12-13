@@ -587,28 +587,50 @@ public static class VoiceRecorder
         catch { }
 
         string zoneCode = "";
+        string roomCode = "";
+        bool resolvedFromCar = false;
         try
         {
-            var z = player.Zone;
-            if (z == FacilityZone.None)
+            if (ScpSl15EntityBridge.TryGetChaosCarState(
+                    player, includeDriver: false, out _, out _, out _, out var carRoom, out var carZone, roleCode))
+            {
+                zoneCode = carZone.ToString();
+                roomCode = carRoom?.Name.ToString() ?? "";
+                resolvedFromCar = true;
+            }
+        }
+        catch { /* 载具位置解析失败时回落常规玩家房间读取 */ }
+
+        if (!resolvedFromCar)
+        {
+            LabApi.Features.Wrappers.Room? resolvedRoom = null;
+            try { resolvedRoom = player.Room; } catch { }
+#if SCPSL15
+            if (resolvedRoom == null)
             {
                 try
                 {
-                    var rz = player.Room?.Zone;
-                    if (rz.HasValue) z = rz.Value;
+                    if (player.IsAlive)
+                        ScpSl15FacilityProbe.TryResolveRoomAtPosition(player.Position, out resolvedRoom);
                 }
                 catch { }
             }
-            zoneCode = z.ToString();
-        }
-        catch
-        {
-            try { zoneCode = player.Room?.Zone.ToString() ?? ""; } catch { }
+#endif
+            try
+            {
+                var z = player.Zone;
+                if (z == FacilityZone.None && resolvedRoom != null)
+                    z = resolvedRoom.Zone;
+                zoneCode = z.ToString();
+            }
+            catch
+            {
+                try { zoneCode = resolvedRoom?.Zone.ToString() ?? ""; } catch { }
+            }
+
+            try { roomCode = resolvedRoom?.Name.ToString() ?? ""; } catch { }
         }
         string zoneText = Localization.ZoneText(zoneCode);
-
-        string roomCode = "";
-        try { roomCode = player.Room?.Name.ToString() ?? ""; } catch { }
         string roomText = Localization.RoomText(roomCode);
 
         float health = 0f;
@@ -830,7 +852,7 @@ public static class VoiceRecorder
 
     private static void AppendTimelineHeader()
     {
-        _timeline!.AppendLine("# SLDataAPI 语音时间轴（v2.6.4 · Profundis）");
+        _timeline!.AppendLine("# SLDataAPI 语音时间轴（v2.6.5-preview）");
         _timeline.AppendLine($"# 局号: {_roundNumber}  回合开始: {_roundStart:yyyy-MM-dd HH:mm:ss.fff}  采样率: {SampleRate}Hz");
         _timeline.AppendLine("# 列: 回合内秒\t绝对时间\t事件\t昵称\tsteamid\t角色\t频道\tnetid\t音轨文件\t详情");
         _timeline.AppendLine("# 对齐: 文件采样号 = 该说话人音轨 WAV 文件内采样偏移（字节偏移 = 44 + 文件采样号 × 2，连续拼接，静默不占文件空间）");
@@ -842,9 +864,9 @@ public static class VoiceRecorder
         if (_timeline == null) return;
         string t = (Now - _roundStartTime).ToString("F3", CultureInfo.InvariantCulture);
         _timeline.Append(t).Append('\t').Append(DateTime.Now.ToString("HH:mm:ss.fff")).Append('\t')
-                 .Append(evt);
+                 .Append(LogSanitizer.SanitizeLine(evt));
         if (detail.Length > 0)
-            _timeline.Append('\t').Append(detail);
+            _timeline.Append('\t').Append(LogSanitizer.SanitizeLine(detail, preserveTab: true));
         _timeline.AppendLine();
     }
 

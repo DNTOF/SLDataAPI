@@ -3,9 +3,36 @@
 // Original project: https://github.com/DNTOF/SLDataAPI
 
 using System.Collections.Generic;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace SLDataAPI.Data;
+
+/// <summary>SCP-953 精简状态摘要（挂在 <c>/get_sl_data</c> 的 <c>PlayerInfo.scp953</c>，非 SCP-953 与 14.x 一律省略）。</summary>
+public sealed class Scp953Summary
+{
+    public bool is_disguised { get; set; }
+
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public string? disguise_role { get; set; }
+
+    public double essence { get; set; }
+    public double max_essence { get; set; }
+    public bool is_hunting { get; set; }
+    public string pounce_state { get; set; } = "None";
+}
+
+/// <summary>混沌装甲车精简摘要（挂在 <c>/get_sl_data</c> 的 <c>PlayerInfo.vehicle</c>，非载具角色与 14.x 一律省略）。</summary>
+public sealed class ChaosCarSummary
+{
+    public string type { get; set; } = "DrivableChaosCar";
+    public string seat_mode { get; set; } = "driver_only";
+    public bool has_health { get; set; }
+    public double yaw { get; set; }
+    public bool is_braking { get; set; }
+    public bool free_flight { get; set; }
+    public double scale { get; set; } = 1.0;
+}
 
 public class PlayerInfo
 {
@@ -24,6 +51,18 @@ public class PlayerInfo
 
     /// <summary>阵营稳定代码：Team 枚举成员名（不随 language 变化）。</summary>
     public string team_code { get; set; } = "";
+
+    /// <summary>SCP:SL 15.0 座机电话通话状态（仅在运行时存在 LandlineCallManager 时输出；14.x 或不可用时为 null 并省略）。</summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public bool? on_landline { get; set; }
+
+    /// <summary>SCP:SL 15.0 SCP-953 伪装与精粹精简状态（仅当前角色为 SCP-953 时输出；其他角色与 14.x 为 null 并省略）。</summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public Scp953Summary? scp953 { get; set; }
+
+    /// <summary>SCP:SL 15.0 混沌装甲车载具精简状态（仅当前角色为 DrivableChaosCar 时输出；其他角色与 14.x 为 null 并省略）。</summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public ChaosCarSummary? vehicle { get; set; }
 }
 
 public class ServerData

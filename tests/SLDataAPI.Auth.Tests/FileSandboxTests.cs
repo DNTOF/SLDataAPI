@@ -108,6 +108,79 @@ public sealed class FileSandboxTests : IDisposable
         Assert.EndsWith("secret.txt", full);
     }
 
+    [Fact]
+    public void IsInside_LinuxOrdinal_RejectsDifferentCaseSibling()
+    {
+        // Linux 语义下区分大小写：/srv/data 与 /srv/Data 是完全不同的同级目录
+        Assert.False(FileSandbox.IsInside("/srv/data", "/srv/Data", StringComparison.Ordinal, '/'));
+        Assert.False(FileSandbox.IsInside("/srv/data", "/srv/Data/secret.yml", StringComparison.Ordinal, '/'));
+        Assert.False(FileSandbox.IsInside("/srv/data", "/srv/data2/a.yml", StringComparison.Ordinal, '/'));
+        Assert.True(FileSandbox.IsInside("/srv/data", "/srv/data", StringComparison.Ordinal, '/'));
+        Assert.True(FileSandbox.IsInside("/srv/data", "/srv/data/sub/a.yml", StringComparison.Ordinal, '/'));
+        Assert.True(FileSandbox.IsInside("/srv/data/", "/srv/data/sub/a.yml", StringComparison.Ordinal, '/'));
+        Assert.True(FileSandbox.IsInside("/", "/srv/data/a.yml", StringComparison.Ordinal, '/'));
+    }
+
+    [Fact]
+    public void IsInside_WindowsOrdinalIgnoreCase_AllowsCaseVariantInsideRoot()
+    {
+        Assert.True(FileSandbox.IsInside(@"C:\srv\data", @"C:\srv\Data\a.yml", StringComparison.OrdinalIgnoreCase, '\\'));
+        Assert.True(FileSandbox.IsInside(@"C:\srv\data", @"c:\SRV\DATA", StringComparison.OrdinalIgnoreCase, '\\'));
+        Assert.False(FileSandbox.IsInside(@"C:\srv\data", @"C:\srv\data2\a.yml", StringComparison.OrdinalIgnoreCase, '\\'));
+        Assert.True(FileSandbox.IsInside(@"C:\", @"C:\srv\a.yml", StringComparison.OrdinalIgnoreCase, '\\'));
+    }
+
+    [Fact]
+    public void BuildReparseCheckPrefixes_EnumeratesEveryLevelFromRootToTarget()
+    {
+        var unixPrefixes = FileSandbox.BuildReparseCheckPrefixes(
+            "/srv/data",
+            "/srv/data/a/b/c.yml",
+            StringComparison.Ordinal,
+            '/');
+
+        Assert.Equal(
+            new[] { "/srv/data/a", "/srv/data/a/b", "/srv/data/a/b/c.yml" },
+            unixPrefixes);
+
+        // 等于沙箱根本身时无子级分量
+        var atRoot = FileSandbox.BuildReparseCheckPrefixes(
+            "/srv/data",
+            "/srv/data",
+            StringComparison.Ordinal,
+            '/');
+        Assert.Empty(atRoot);
+
+        // Windows 大小写不敏感时直接按 full 的真实前缀切分每一级
+        var winPrefixes = FileSandbox.BuildReparseCheckPrefixes(
+            @"C:\Srv\Data",
+            @"C:\srv\data\sub\nested\cfg.yml",
+            StringComparison.OrdinalIgnoreCase,
+            '\\');
+        Assert.Equal(
+            new[]
+            {
+                @"C:\srv\data\sub",
+                @"C:\srv\data\sub\nested",
+                @"C:\srv\data\sub\nested\cfg.yml",
+            },
+            winPrefixes);
+
+        // Linux 语义下大小写不匹配路径直接越界抛 ArgumentException
+        Assert.Throws<ArgumentException>(() =>
+            FileSandbox.BuildReparseCheckPrefixes("/srv/data", "/srv/Data/a/b.yml", StringComparison.Ordinal, '/'));
+    }
+
+    [Fact]
+    public void Resolve_IntermediateDirectorySymlink_RejectedEvenForNonexistentLeaf()
+    {
+        string link = Path.Combine(_root, "link");
+        if (!TryCreateDirLink(link, _outside)) return;
+
+        // 即使目标末级文件尚未创建，中间目录为符号链接仍必须在逐级前缀检查中被拦截
+        Assert.Throws<InvalidOperationException>(() => FileSandbox.Resolve(_root, "link/deep/newfile.yml"));
+    }
+
     private static bool TryCreateDirLink(string link, string target)
     {
         try

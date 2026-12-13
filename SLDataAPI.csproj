@@ -5,10 +5,10 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <OutputType>Library</OutputType>
-    <Version>2.6.4</Version>
-    <AssemblyVersion>2.6.4.0</AssemblyVersion>
-    <FileVersion>2.6.4.0</FileVersion>
-    <InformationalVersion>2.6.4 Profundis</InformationalVersion>
+    <Version>2.6.5-preview</Version>
+    <AssemblyVersion>2.6.5.0</AssemblyVersion>
+    <FileVersion>2.6.5.0</FileVersion>
+    <InformationalVersion>2.6.5-preview</InformationalVersion>
     <Authors>DNT_OF</Authors>
     <Copyright>Copyright (C) 2026 DNT_OF</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
@@ -29,6 +29,9 @@
     -->
     <SCPSL_DIR Condition="'$(SCPSL_DIR)' == ''">D:\SteamLibrary\steamapps\common\SCP Secret Laboratory Dedicated Server\SCPSL_Data\Managed</SCPSL_DIR>
     <LABAPI_DIR Condition="'$(LABAPI_DIR)' == ''">$(USERPROFILE)\AppData\Roaming\SCP Secret Laboratory\LabAPI</LABAPI_DIR>
+
+    <!-- 检测到 SCP:SL 15.0 拆包程序集时定义 SCPSL15（供 RequiredApiVersion 等按目标版本切换） -->
+    <DefineConstants Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll')">$(DefineConstants);SCPSL15</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -47,6 +50,27 @@
     </Reference>
     <Reference Include="Assembly-CSharp-firstpass">
       <HintPath>$(SCPSL_DIR)\Assembly-CSharp-firstpass.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- SCP:SL 15.0 拆包程序集：仅在目标安装目录存在时按条件引用，保持 14.x 编译环境零侵入 -->
+    <Reference Include="Northwood.SCPSL" Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll')">
+      <HintPath>$(SCPSL_DIR)\Northwood.SCPSL.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Northwood.Versioning" Condition="Exists('$(SCPSL_DIR)\Northwood.Versioning.dll')">
+      <HintPath>$(SCPSL_DIR)\Northwood.Versioning.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="DigitalDust" Condition="Exists('$(SCPSL_DIR)\DigitalDust.dll')">
+      <HintPath>$(SCPSL_DIR)\DigitalDust.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Northwood.Centrals" Condition="Exists('$(SCPSL_DIR)\Northwood.Centrals.dll')">
+      <HintPath>$(SCPSL_DIR)\Northwood.Centrals.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Northwood.UnityTools" Condition="Exists('$(SCPSL_DIR)\Northwood.UnityTools.dll')">
+      <HintPath>$(SCPSL_DIR)\Northwood.UnityTools.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="Mirror">
@@ -71,6 +95,15 @@
     </Reference>
     <Reference Include="UnityEngine.PhysicsModule">
       <HintPath>$(SCPSL_DIR)\UnityEngine.PhysicsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- SCP:SL 15.0 DisplayKit 样式类型依赖（仅 15.0 拆包环境按条件引用，保持 14.x 零侵入） -->
+    <Reference Include="UnityEngine.UIElementsModule" Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll') And Exists('$(SCPSL_DIR)\UnityEngine.UIElementsModule.dll')">
+      <HintPath>$(SCPSL_DIR)\UnityEngine.UIElementsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule" Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll') And Exists('$(SCPSL_DIR)\UnityEngine.TextRenderingModule.dll')">
+      <HintPath>$(SCPSL_DIR)\UnityEngine.TextRenderingModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <!-- SSS 文本输入框（SSPlaintextSetting）的 ContentType 参数来自 TextMeshPro -->

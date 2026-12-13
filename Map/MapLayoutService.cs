@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using SLDataAPI.Services;
 using UnityEngine;
 
 namespace SLDataAPI.Map;
@@ -44,6 +45,8 @@ public static class MapLayoutService
         RoomIdType.GetProperty("MainCoords", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly FieldInfo? MainCoordsBackingField =
         RoomIdType.GetField("<MainCoords>k__BackingField", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly PropertyInfo? NotAlignedWithGridProp =
+        RoomIdType.GetProperty("NotAlignedWithGrid", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
 
     /// <summary>回合开始/等待玩家事件调用（主线程）：采集本回合布局。
     /// 失败时自动重试（每 5 秒，最多 12 次）——新装服务器/自定义地图下
@@ -56,6 +59,7 @@ public static class MapLayoutService
         {
             try
             {
+                ScpSl15FacilityProbe.InvalidateRoundCache();
                 _cachedLayout = BuildLayout();
                 _captureFailures = 0;
             }
@@ -73,6 +77,7 @@ public static class MapLayoutService
     /// <summary>清空缓存（回合结束/等待玩家时调用，避免显示上一回合地图）。</summary>
     public static void Clear()
     {
+        ScpSl15FacilityProbe.InvalidateRoundCache();
         lock (Lock)
         {
             _cachedLayout = null;
@@ -121,38 +126,74 @@ public static class MapLayoutService
             float cx = hasBounds ? b.center.x : id.transform.position.x;
             float cz = hasBounds ? b.center.z : id.transform.position.z;
 
-            // 网格占用（尺寸 ÷ 网格单元取整，最少 1 格）：
-            // 走廊 Straight 占 2×1，大房间 2×2 / 3×3，拐角 Curve 2×1 ——
-            // 前端按占用格数绘制矩形，顶点对齐网格线，无需旋转，不重叠
-            int gw = hasBounds ? Math.Max(1, (int)Math.Round(b.size.x / gridScale)) : 1;
-            int gd = hasBounds ? Math.Max(1, (int)Math.Round(b.size.z / gridScale)) : 1;
+            // 15.0 新增 NotAlignedWithGrid（如地表 SzGateA/SzGateB/SzCassie/SzGarage/SzExterior）；
+            // 14.x 该属性不存在，notAligned 恒为 false，保持原网格对齐公式完全不变。
+            bool notAligned = false;
+            try
+            {
+                if (NotAlignedWithGridProp?.GetValue(id) is bool na)
+                    notAligned = na;
+            }
+            catch { }
 
-            // 网格对齐的矩形（世界坐标）：中心反推到网格线
-            float left = (float)Math.Round((cx - (gw * gridScale) / 2f) / gridScale) * gridScale;
-            float top = (float)Math.Round((cz - (gd * gridScale) / 2f) / gridScale) * gridScale;
-            float right = left + gw * gridScale;
-            float bottom = top + gd * gridScale;
+            RoomLayoutRect rect = ScpSl15FacilityLogic.ComputeRoomLayoutRect(
+                cx, cz,
+                hasBounds ? b.size.x : 0.0,
+                hasBounds ? b.size.z : 0.0,
+                hasBounds,
+                gridScale,
+                notAligned);
 
-            if (left < minX) minX = left;
-            if (right > maxX) maxX = right;
-            if (top < minZ) minZ = top;
-            if (bottom > maxZ) maxZ = bottom;
+            if ((float)rect.Left < minX) minX = (float)rect.Left;
+            if ((float)rect.Right > maxX) maxX = (float)rect.Right;
+            if ((float)rect.Top < minZ) minZ = (float)rect.Top;
+            if ((float)rect.Bottom > maxZ) maxZ = (float)rect.Bottom;
 
             // 房间名：RoomName 枚举很多对象是 Unnamed（装饰/道具），回退到游戏对象名
             string roomName = NameField?.GetValue(id)?.ToString() ?? "";
             if (string.IsNullOrEmpty(roomName) || roomName == "Unnamed")
                 roomName = id.gameObject.name;
 
+            string zone = ZoneField?.GetValue(id)?.ToString() ?? "";
+            string shape = ShapeField?.GetValue(id)?.ToString() ?? "";
+
+#if SCPSL15
+            bool hasGrid = ReadHasGrid(id, zone, notAligned, out _, out _);
+            string[]? sublevels = ReadMultiLevelSublevels(id);
+            var roomObj = new Dictionary<string, object?>
+            {
+                ["name"] = roomName,
+                ["zone"] = zone,
+                ["shape"] = shape,
+                // 网格对齐矩形（非网格地表房间为真实边界矩形）
+                ["ax"] = Math.Round(rect.Left, 1),
+                ["az"] = Math.Round(rect.Top, 1),
+                ["aw"] = Math.Round(rect.Width, 1),
+                ["ad"] = Math.Round(rect.Depth, 1),
+                ["grid_scale"] = Math.Round(gridScale, 3),
+                // 原始中心/尺寸（备用）
+                ["x"] = Math.Round(cx, 1),
+                ["z"] = Math.Round(cz, 1),
+                ["y"] = Math.Round(hasBounds ? b.center.y : id.transform.position.y, 1),
+                ["w"] = hasBounds ? Math.Round(b.size.x, 1) : 4.0,
+                ["d"] = hasBounds ? Math.Round(b.size.z, 1) : 4.0,
+                ["has_grid"] = hasGrid,
+                ["not_aligned_with_grid"] = notAligned,
+            };
+            if (sublevels != null && sublevels.Length > 0)
+                roomObj["sublevels"] = sublevels;
+            rooms.Add(roomObj);
+#else
             rooms.Add(new
             {
                 name = roomName,
-                zone = ZoneField?.GetValue(id)?.ToString() ?? "",
-                shape = ShapeField?.GetValue(id)?.ToString() ?? "",
+                zone,
+                shape,
                 // 网格对齐矩形（世界坐标）：前端直接画，顶点落在网格线上
-                ax = Math.Round(left, 1),
-                az = Math.Round(top, 1),
-                aw = Math.Round(gw * gridScale, 1),
-                ad = Math.Round(gd * gridScale, 1),
+                ax = Math.Round(rect.Left, 1),
+                az = Math.Round(rect.Top, 1),
+                aw = Math.Round(rect.Width, 1),
+                ad = Math.Round(rect.Depth, 1),
                 grid_scale = Math.Round(gridScale, 3),
                 // 原始中心/尺寸（备用）
                 x = Math.Round(cx, 1),
@@ -161,6 +202,7 @@ public static class MapLayoutService
                 w = hasBounds ? Math.Round(b.size.x, 1) : 4.0,
                 d = hasBounds ? Math.Round(b.size.z, 1) : 4.0
             });
+#endif
         }
 
         return new
@@ -210,25 +252,45 @@ public static class MapLayoutService
             if (string.IsNullOrEmpty(name) || name == "Unnamed")
                 name = id.gameObject.name;
 
-            // 网格坐标（Vector3Int，internal 反射读：属性优先，backing field 兜底）
-            int gx = 0, gz = 0;
+            // 网格坐标（14.x 为 Vector3Int，15.0 改为可空 Vector3Int? 并新增 NotAlignedWithGrid）：
+            // 属性优先，仅在属性缺失时回退 backing field；直接匹配 Vector3Int 避免旧 GetField("x") 读取失败。
+            bool notAligned = false;
             try
             {
-                object? mc = MainCoordsProp?.GetValue(id);
-                if (mc == null && MainCoordsBackingField != null)
-                    mc = MainCoordsBackingField.GetValue(id);
-                if (mc != null)
-                {
-                    gx = (int)(mc.GetType().GetField("x")?.GetValue(mc) ?? 0);
-                    gz = (int)(mc.GetType().GetField("z")?.GetValue(mc) ?? 0);
-                }
+                if (NotAlignedWithGridProp?.GetValue(id) is bool na)
+                    notAligned = na;
             }
             catch { }
 
+            string zone = ZoneField?.GetValue(id)?.ToString() ?? "";
+            bool hasGrid = ReadHasGrid(id, zone, notAligned, out int gx, out int gz);
+
+#if SCPSL15
+            string[]? sublevels = ReadMultiLevelSublevels(id);
+            var exportObj = new Dictionary<string, object?>
+            {
+                ["name"] = name,
+                ["zone"] = zone,
+                ["shape"] = ShapeField?.GetValue(id)?.ToString() ?? "",
+                ["gx"] = gx,
+                ["gz"] = gz,
+                ["has_grid"] = hasGrid,
+                ["not_aligned_with_grid"] = notAligned,
+                ["rot_y"] = Math.Round(id.transform.eulerAngles.y, 0),
+                ["x"] = Math.Round(id.transform.position.x, 1),
+                ["z"] = Math.Round(id.transform.position.z, 1),
+                ["y"] = Math.Round(id.transform.position.y, 1),
+            };
+            if (sublevels != null && sublevels.Length > 0)
+                exportObj["sublevels"] = sublevels;
+            rooms.Add(exportObj);
+#else
+            // 14.x 保持与基线完全一致的 9 字段结构（不追加 15.0 新增字段；回放房间查找表缺省自动推导地表无网格）
+            _ = hasGrid;
             rooms.Add(new
             {
                 name,
-                zone = ZoneField?.GetValue(id)?.ToString() ?? "",
+                zone,
                 shape = ShapeField?.GetValue(id)?.ToString() ?? "",
                 gx,
                 gz,
@@ -237,7 +299,66 @@ public static class MapLayoutService
                 z = Math.Round(id.transform.position.z, 1),
                 y = Math.Round(id.transform.position.y, 1)
             });
+#endif
         }
         return rooms;
     }
+
+    private static bool ReadHasGrid(
+        global::MapGeneration.RoomIdentifier id,
+        string zone,
+        bool notAligned,
+        out int gx,
+        out int gz)
+    {
+        gx = 0;
+        gz = 0;
+        bool hasMainCoords = false;
+        try
+        {
+            object? mc = MainCoordsProp != null
+                ? MainCoordsProp.GetValue(id)
+                : MainCoordsBackingField?.GetValue(id);
+
+            if (mc is Vector3Int vi)
+            {
+                gx = vi.x;
+                gz = vi.z;
+                hasMainCoords = true;
+            }
+            else if (mc != null)
+            {
+                Type mcType = mc.GetType();
+                object? xVal = mcType.GetProperty("x")?.GetValue(mc) ?? mcType.GetField("x")?.GetValue(mc);
+                object? zVal = mcType.GetProperty("z")?.GetValue(mc) ?? mcType.GetField("z")?.GetValue(mc);
+                if (xVal != null && zVal != null)
+                {
+                    gx = Convert.ToInt32(xVal);
+                    gz = Convert.ToInt32(zVal);
+                    hasMainCoords = true;
+                }
+            }
+        }
+        catch { }
+
+        return ScpSl15Compat.ComputeRoomHasGrid(zone, hasMainCoords, gx, gz, notAligned);
+    }
+
+#if SCPSL15
+    private static string[]? ReadMultiLevelSublevels(global::MapGeneration.RoomIdentifier id)
+    {
+        try
+        {
+            if (id is global::MapGeneration.Rooms.MultiLevelRoomIdentifier mlr && mlr.Levels != null && mlr.Levels.Count > 0)
+            {
+                var names = new string[mlr.Levels.Count];
+                for (int i = 0; i < mlr.Levels.Count; i++)
+                    names[i] = mlr.Levels[i].Name.ToString();
+                return names;
+            }
+        }
+        catch { }
+        return null;
+    }
+#endif
 }

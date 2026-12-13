@@ -16,7 +16,7 @@ namespace SLDataAPI.Auth;
 public static class IpBanService
 {
     private static readonly object Gate = new object();
-    private static volatile IpBanPolicy _policy = new IpBanPolicy();
+    private static volatile IpBanPolicy _policy = new IpBanPolicy(isTrustedProxy: TrustedProxyPolicy.IsRuntimeTrustedProxy);
 
     /// <summary>当前 <c>ip-bans.json</c> 落盘路径（供 AuditFileGuard 与出厂重置使用）。</summary>
     public static string FilePath => _policy.FilePath;
@@ -30,7 +30,8 @@ public static class IpBanService
         string path = IpBanPolicy.ResolveBanFilePath(configDir);
         var policy = new IpBanPolicy(
             persistenceFilePath: path,
-            logWarn: msg => Log.Warn(msg));
+            logWarn: msg => Log.Warn(msg),
+            isTrustedProxy: TrustedProxyPolicy.IsRuntimeTrustedProxy);
 
         lock (Gate)
             _policy = policy;

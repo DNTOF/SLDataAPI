@@ -29,12 +29,17 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private HttpServer? server;
     private string _configDir = "";
     private volatile bool _enabledOnce;
+    private bool _voiceEventSubscribed;
 
     public override string Name => "SLDataAPI";
-    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.4，代号 Profundis）";
+    public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.5-preview）";
     public override string Author => "DNT_OF";
-    public override Version Version => new Version(2, 6, 4);
+    public override Version Version => new Version(2, 6, 5);
+#if SCPSL15
+    public override Version RequiredApiVersion => new Version(2, 0, 0);
+#else
     public override Version RequiredApiVersion => new Version(1, 1, 7);
+#endif
 
     /// <summary>
     /// 【临时】SCP:SL 15.0 兼容壳首选入口：LabAPI 1.2 在调用 Enable() 之前就会扫描插件程序集类型
@@ -69,7 +74,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 Version,
                 GetSelfFilePathSafe,
                 CompatLogWarn,
-                CompatLogInfo);
+                CompatLogInfo,
+                GetConfigSafe,
+                GetConfigPathSafe);
         }
         catch
         {
@@ -83,29 +90,43 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch { return null; }
     }
 
+    private Config? GetConfigSafe()
+    {
+        try { return Config; }
+        catch { return null; }
+    }
+
+    private string? GetConfigPathSafe()
+    {
+        try { return ConfigurationLoader.GetConfigPath(this, ConfigFileName); }
+        catch { return null; }
+    }
+
     private static void CompatLogWarn(string message)
     {
+        string safe = LogSanitizer.SanitizeLine(message);
         try
         {
-            LabApi.Features.Console.Logger.Warn(message);
+            LabApi.Features.Console.Logger.Warn(safe);
         }
         catch
         {
             // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + message); } catch { /* 兜底忽略 */ }
+            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
         }
     }
 
     private static void CompatLogInfo(string message)
     {
+        string safe = LogSanitizer.SanitizeLine(message);
         try
         {
-            LabApi.Features.Console.Logger.Info(message);
+            LabApi.Features.Console.Logger.Info(safe);
         }
         catch
         {
             // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + message); } catch { /* 兜底忽略 */ }
+            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
         }
     }
 
@@ -130,7 +151,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                         FilePath,
                         GetSelfFilePathSafe,
                         CompatLogWarn,
-                        CompatLogInfo))
+                        CompatLogInfo,
+                        GetConfigSafe,
+                        GetConfigPathSafe))
                 {
                     CompatLogWarn(
                         $"启用阶段捕获运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
@@ -192,8 +215,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 命令输出捕获（patch ServerConsole.AddLog）
         CommandOutputCapture.Init();
 
-        // 枪械命中部位统计（独立 Harmony 实例采集细分区提示 + PlayerEvents.Hurt 汇总）
-        HitboxStatsBridge.Enable(Config.HitboxStatsEnabled);
+        // 枪械命中部位统计（默认独立 Harmony 实例采集细分区提示；15.0 可选切换 LabAPI 原生 HitregApplyingDamage + PlayerEvents.Hurt 汇总）
+        HitboxStatsBridge.Enable(Config.HitboxStatsEnabled, Config.HitboxFineUseHitregEvent);
 
         ValidateConfigFileIntegrity();
         ValidateControlConfig();
@@ -254,6 +277,11 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             Config.VoiceRecordMaxRounds,
             Config.VoiceRecordDir);
 
+        // 可信代理集合：先于 IP 封禁服务与 HTTP/语音监听启动，确保首包即按 trusted_proxies 正确识别客户端 IP 并豁免代理自身
+        TrustedProxyPolicy.SetRuntimeTrustedProxies(
+            Config.TrustedProxies,
+            invalid => Log.Warn($"配置 trusted_proxies 包含无效 IP/CIDR 条目，已忽略: {invalid}"));
+
         // API Key 与 IP 暴力破解封禁存储：先于文件守卫注册与 HTTP/语音监听启动，保证首包即生效且目录路径已就绪
         ApiKeyService.Init(reportConfigDir);
         IpBanService.Init(reportConfigDir);
@@ -289,6 +317,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (Config.VoiceEnabled)
         {
             LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage += OnSendingVoiceMessage;
+            _voiceEventSubscribed = true;
             VoiceService.Start(Config.VoicePort);
         }
 
@@ -317,6 +346,26 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     }
 
     /// <summary>
+    /// 启动横幅版本行：运行时反射探测 LabAPI 版本（LabApiProperties，不可用时回退已加载 LabApi 程序集元数据）
+    /// 与 SCP:SL 游戏版本（GameCore.Version）；任一探测失败显示“未知”。任何异常都不影响插件启用。
+    /// </summary>
+    private string ProbeBannerVersionText()
+    {
+        GameVersionSnapshot? snap = null;
+        try
+        {
+            snap = GameVersionInfo.ProbeCurrentRuntime();
+        }
+        catch { /* 探测失败按未知处理 */ }
+
+        string pluginVer = GameVersionInfo.ReadAssemblyVersion(typeof(Plugin).Assembly);
+        if (string.IsNullOrEmpty(pluginVer))
+            pluginVer = Version.ToString(3);
+
+        return StartupBannerContent.FormatVersionText(pluginVer, snap);
+    }
+
+    /// <summary>
     /// 启动横幅：'=' 画框的紧凑信息块，逐行一次日志调用（保证每行前缀一致、框体对齐）。
     /// developer_mode: false 时只含精简事实（不含完整指纹与长路径）；true 时追加完整细节，长值在框内换行。
     /// </summary>
@@ -328,7 +377,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             var term = TerminalService.CurrentSettings;
             var facts = new BannerFacts
             {
-                VersionText = "2.6.4 Profundis (LabAPI)",
+                VersionText = ProbeBannerVersionText(),
                 DeveloperMode = Config.DeveloperMode,
                 Language = Localization.Language,
                 ControlEnabled = Config.ControlEnabled,
@@ -539,6 +588,10 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ApplyConfigReload(Config before, Config after)
     {
+        // 热重载同步重读 apikey.config（若存在手工吊销/降权/改过期时间，立即触发 KeysChanged 并断开失效 WS 会话）
+        if (!string.IsNullOrEmpty(ApiKeyService.ConfigPath))
+            ApiKeyService.Reload();
+
         // 即使配置键无差异，热重载时也异步重扫录音目录总大小并刷新文件守卫注册
         RecordingUsageService.ScheduleScan();
 
@@ -554,10 +607,17 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         if (diff.Applied.Contains("language") && !Localization.SetLanguage(after.Language))
             Log.Warn($"配置 language 值非法: \"{after.Language}\"（仅支持 zh-CN / en），已保持原语言。");
 
+        if (diff.Applied.Contains("trusted_proxies"))
+        {
+            TrustedProxyPolicy.SetRuntimeTrustedProxies(
+                after.TrustedProxies,
+                invalid => Log.Warn($"配置 trusted_proxies 包含无效 IP/CIDR 条目，已忽略: {invalid}"));
+        }
+
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.AdaptedPluginActions;
 
-        if (diff.Applied.Contains("hitbox_stats_enabled"))
-            HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled);
+        if (diff.Applied.Contains("hitbox_stats_enabled") || diff.Applied.Contains("hitbox_fine_use_hitreg_event"))
+            HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled, after.HitboxFineUseHitregEvent);
 
         bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
         TerminalService.Init(after, _configDir, announce: !terminalWasOn);
@@ -611,16 +671,21 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private void DisableCore()
     {
         Commands.SldataapiParentCommand.Unregister();
-        LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers;
-        LabApi.Events.Handlers.ServerEvents.RoundStarted    -= OnRoundStarted;
-        LabApi.Events.Handlers.ServerEvents.RoundEnded      -= OnRoundEnded;
-        LabApi.Events.Handlers.PlayerEvents.Joined             -= OnPlayerJoined;
-        LabApi.Events.Handlers.PlayerEvents.Left               -= OnPlayerLeft;
-        LabApi.Events.Handlers.PlayerEvents.Death              -= OnPlayerDeath;
-        LabApi.Events.Handlers.PlayerEvents.InteractedElevator -= OnInteractedElevator;
-        LabApi.Events.Handlers.PlayerEvents.InteractedDoor     -= OnInteractedDoor;
-        LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage -= OnSendingVoiceMessage;
-        WsEventBridge.Unregister();
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundStarted    -= OnRoundStarted);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundEnded      -= OnRoundEnded);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.Joined             -= OnPlayerJoined);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.Left               -= OnPlayerLeft);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.Death              -= OnPlayerDeath);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.InteractedElevator -= OnInteractedElevator);
+        SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.InteractedDoor     -= OnInteractedDoor);
+        // LabAPI 1.2 LabEvent.Remove 直接按优先级索引字典，仅在已订阅时退订，避免 voice_enabled=false 时抛 KeyNotFoundException 中断停用清理
+        if (_voiceEventSubscribed)
+        {
+            _voiceEventSubscribed = false;
+            SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage -= OnSendingVoiceMessage);
+        }
+        SafeUnsubscribeEvent(WsEventBridge.Unregister);
         HolidayGate.SetTestOverride(null);
 
         VoiceService.Stop();
@@ -633,6 +698,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         server?.Stop();
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
         ControlController.ClearFileUploads();  // 丢弃未完成的分块上传
+        ControlController.ResetCassieGuard();  // 重置 CASSIE 限频窗口
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         WsTerminalService.ShutdownAll();
         TerminalService.Shutdown();
@@ -641,18 +707,29 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         RecordingUsageService.Stop();
         Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
+        ApiKeyService.Shutdown();
+        TrustedProxyPolicy.SetRuntimeTrustedProxies(null);
         DangerAuditService.Shutdown();
         AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();
         UpdateChecker.Stop();
         HitboxStatsBridge.Disable();
         CommandOutputCapture.Shutdown();
+#if SCPSL15
+        DisplayKitService.Shutdown();
+#endif
 
         _enabledOnce = false;
         LogNoiseService.Stop();
         PathPermissionHardener.WarnLogger = null;
 
         Instance = null;
+    }
+
+    private static void SafeUnsubscribeEvent(Action unsubscribe)
+    {
+        try { unsubscribe(); }
+        catch { /* 停用阶段逐项退订兜底，避免单项异常阻断端口/协程/补丁清理 */ }
     }
 
     // ────────────── WS 事件流推送（订阅了事件的会话实时接收） ──────────────
@@ -677,6 +754,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ["userid"] = p.UserId ?? "",
         });
         ReportService.OnPlayersChanged(); // 举报下拉：玩家列表变化即时刷新
+#if SCPSL15
+        DisplayKitService.OnPlayerLeft(p);
+#endif
     }
 
     private void OnPlayerDeath(PlayerDeathEventArgs ev)
@@ -695,6 +775,17 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 d["attacker_nickname"] = ev.Attacker.Nickname ?? "?";
                 d["attacker_userid"] = ev.Attacker.UserId ?? "";
             }
+#if SCPSL15
+            var causeInfo = ScpSl15DamageInfo.DescribeDamageHandler(ev.DamageHandler);
+            if (!string.IsNullOrEmpty(causeInfo.HandlerType))
+                d["damage_type"] = causeInfo.HandlerType;
+            d["death_cause_code"] = causeInfo.CauseCode;
+            if (!string.IsNullOrEmpty(causeInfo.DetailCode))
+                d["death_cause_detail"] = causeInfo.DetailCode;
+            string localizedCause = ScpSl15DamageInfo.FormatLocalizedDeathCause(causeInfo);
+            if (!string.IsNullOrEmpty(localizedCause))
+                d["death_cause"] = localizedCause;
+#endif
             WsControlService.BroadcastEvent("player_died", d);
         }
         catch (Exception ex)
@@ -840,6 +931,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     private void OnWaitingForPlayers()
     {
         HitboxStatsBridge.Reset();
+#if SCPSL15
+        DisplayKitService.ClearRoundScoped();
+#endif
         ReplayRecorder.EndRound(); // 兜底：若上一局经强制重启结束未触发 RoundEnded，此处后台定稿
         DataCollector.UpdateDataNow();
         MapLayoutService.Clear(); // 上一回合的地图布局失效

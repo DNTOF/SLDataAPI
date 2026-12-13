@@ -635,6 +635,184 @@ public static class PathPermissionHardener
     }
 
     /// <summary>
+    /// 在写入任何敏感内容之前，先以收紧权限创建空文件：
+    ///   - 拒绝跟随符号链接或重解析点（若目标已存在且为符号链接直接抛 <see cref="IOException"/>）；
+    ///   - Linux/Unix（.NET 8+）：通过 <c>UnixCreateMode = 0600</c> 直接以 <c>0600</c> 权限原子建空文件；
+    ///   - Linux/Unix（.NET Framework / Unity Mono）：优先经 libc <c>creat(path, 0600)</c> 直接以 <c>0600</c> 创建，
+    ///     若不可用则回退为先建 0 字节空文件再立即 <c>chmod 0600</c>；
+    ///   - Windows：创建 0 字节空文件后立即写入受保护 NTFS DACL；
+    /// 确保敏感字节落盘前权限已收紧，消除先写明文后 <c>chmod</c> 的权限暴露窗口。
+    /// </summary>
+    public static void CreateHardenedEmptySensitiveFile(string filePath, Action<string>? warnLog = null)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            throw new ArgumentException("文件路径不能为空", nameof(filePath));
+
+        string target = filePath.Trim();
+        if (IsSymbolicLinkOrReparsePoint(target))
+            throw new IOException("拒绝在符号链接或重解析点上创建敏感文件");
+
+        if (File.Exists(target))
+            File.Delete(target);
+
+#if !NETFRAMEWORK
+        if (!OperatingSystem.IsWindows())
+        {
+            using (new FileStream(target, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            }))
+            {
+                // 仅以 0600 创建 0 字节空文件
+            }
+        }
+        else
+        {
+            using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                // 创建 0 字节空文件，随后立即写入受保护 DACL
+            }
+        }
+#else
+        if (!IsWindowsPlatform())
+        {
+            bool createdViaLibc = false;
+            try
+            {
+                int fd = NativeCreat(target, UnixSensitiveFileMode);
+                if (fd >= 0)
+                {
+                    try { NativeClose(fd); } catch { /* 忽略关闭异常 */ }
+                    createdViaLibc = true;
+                }
+            }
+            catch (DllNotFoundException)
+            {
+                // 非标准 libc 环境，回退至建空文件后 chmod
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // 回退至建空文件后 chmod
+            }
+
+            if (!createdViaLibc)
+            {
+                using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    // 创建 0 字节空文件，随后立即收紧权限
+                }
+            }
+        }
+        else
+        {
+            using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                // 创建 0 字节空文件，随后立即写入受保护 DACL
+            }
+        }
+#endif
+
+        // 在写入任何敏感字节前强制收紧权限（Windows 写 DACL；Unix 双重兜底 0600）
+        TryHardenSensitiveFile(target, warnLog);
+    }
+
+    /// <summary>
+    /// 纯逻辑/可测试编排：按「创建空临时文件 → 写前收紧权限 → 写入敏感载荷 → 替换目标文件 → 替换后复核收紧」
+    /// 的严格顺序执行敏感文件原子写入；写载荷失败时清理临时文件且不触碰原目标。
+    /// </summary>
+    public static void WriteSensitiveFileAtomicallyCore(
+        string targetPath,
+        byte[] data,
+        Action<string> createEmptyTemp,
+        Action<string> hardenBeforeWrite,
+        Action<string, byte[]> writePayload,
+        Action<string, string> replaceTarget,
+        Action<string> hardenAfterReplace,
+        Action<string>? cleanupTempOnFailure = null)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath))
+            throw new ArgumentException("目标文件路径不能为空", nameof(targetPath));
+        if (data == null)
+            throw new ArgumentNullException(nameof(data));
+        if (createEmptyTemp == null) throw new ArgumentNullException(nameof(createEmptyTemp));
+        if (hardenBeforeWrite == null) throw new ArgumentNullException(nameof(hardenBeforeWrite));
+        if (writePayload == null) throw new ArgumentNullException(nameof(writePayload));
+        if (replaceTarget == null) throw new ArgumentNullException(nameof(replaceTarget));
+        if (hardenAfterReplace == null) throw new ArgumentNullException(nameof(hardenAfterReplace));
+
+        string tmpPath = targetPath + ".tmp";
+        try
+        {
+            createEmptyTemp(tmpPath);
+            hardenBeforeWrite(tmpPath);
+            writePayload(tmpPath, data);
+            replaceTarget(tmpPath, targetPath);
+            hardenAfterReplace(targetPath);
+        }
+        catch
+        {
+            if (cleanupTempOnFailure != null)
+            {
+                try { cleanupTempOnFailure(tmpPath); } catch { /* 清理失败不覆盖原始异常 */ }
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 以收紧权限原子写入敏感文件（如 <c>sld_tls.pwd</c>、<c>sld_tls.pfx</c>、<c>apikey.config</c>、<c>ip-bans.json</c>）：
+    /// 先以 <c>0600</c> / 受保护 DACL 创建空 <c>.tmp</c> 文件，确认权限收紧后再写入敏感字节并原子替换目标。
+    /// </summary>
+    public static void WriteSensitiveFileAtomically(
+        string targetPath,
+        byte[] data,
+        Action<string>? warnLog = null)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath))
+            throw new ArgumentException("目标文件路径不能为空", nameof(targetPath));
+        if (data == null)
+            throw new ArgumentNullException(nameof(data));
+
+        string target = targetPath.Trim();
+        if (IsSymbolicLinkOrReparsePoint(target))
+            throw new IOException("拒绝覆盖符号链接或重解析点目标文件");
+
+        WriteSensitiveFileAtomicallyCore(
+            target,
+            data,
+            createEmptyTemp: tmp => CreateHardenedEmptySensitiveFile(tmp, warnLog),
+            hardenBeforeWrite: tmp =>
+            {
+                if (IsSymbolicLinkOrReparsePoint(tmp))
+                    throw new IOException("临时文件变为符号链接或重解析点，已中止写入");
+            },
+            writePayload: (tmp, payload) =>
+            {
+                // 使用 FileMode.Open 保留已创建并收紧权限的 inode/DACL，绝不重建文件
+                using var fs = new FileStream(tmp, FileMode.Open, FileAccess.Write, FileShare.None);
+                fs.SetLength(0);
+                if (payload.Length > 0)
+                    fs.Write(payload, 0, payload.Length);
+                fs.Flush(flushToDisk: true);
+            },
+            replaceTarget: (tmp, dst) =>
+            {
+                if (File.Exists(dst))
+                    File.Delete(dst);
+                File.Move(tmp, dst);
+            },
+            hardenAfterReplace: dst => TryHardenSensitiveFile(dst, warnLog),
+            cleanupTempOnFailure: tmp =>
+            {
+                if (!IsSymbolicLinkOrReparsePoint(tmp) && File.Exists(tmp))
+                    File.Delete(tmp);
+            });
+    }
+
+    /// <summary>
     /// 启动 / 配置热重载批量权限收紧：
     ///   1) 对所有候选目录逐一校验后收紧（仅 SLDataAPI 专用目录生效，共享/系统/自定义外部目录自动跳过）；
     ///   2) 对所有显式传入的敏感文件先尽力收紧其专用父目录（若安全）再收紧文件自身；
@@ -1515,4 +1693,14 @@ public static class PathPermissionHardener
         [MarshalAs(UnmanagedType.LPUTF8Str)] string pathname,
         byte[] buf,
         UIntPtr bufsiz);
+
+#if NETFRAMEWORK
+    [DllImport("libc", EntryPoint = "creat", SetLastError = true)]
+    private static extern int NativeCreat(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string pathname,
+        uint mode);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int NativeClose(int fd);
+#endif
 }

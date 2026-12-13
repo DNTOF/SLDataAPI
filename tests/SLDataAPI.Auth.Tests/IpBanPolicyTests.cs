@@ -275,14 +275,15 @@ public sealed class IpBanPolicyTests : IDisposable
         Assert.True(File.Exists(banFile));
         Assert.False(File.Exists(banFile + ".tmp"));
 
-        // 重启后加载同一文件：两条记录完整保留且无自动过期
+        // 重启后加载同一文件：两条记录完整保留且无自动过期；IPv6 按 /64 前缀聚合封禁
         clock = clock.AddDays(30);
         var p2 = new IpBanPolicy(banFile, utcNow: () => clock);
         Assert.Equal(2, p2.BannedCount);
         Assert.True(p2.IsBanned("198.51.100.1"));
         Assert.True(p2.IsBanned("2001:db8::1"));
+        Assert.True(p2.IsBanned("2001:db8::9999"));
         var list = p2.ListBans();
-        Assert.Equal("2001:db8::1", list[0].Ip); // 最新在前
+        Assert.Equal("2001:db8::/64", list[0].Ip); // 最新在前（IPv6 按 /64 聚合）
         Assert.Equal(3, list[0].HitCount);
         Assert.Equal("198.51.100.1", list[1].Ip);
         Assert.Equal(new DateTime(2026, 12, 12, 13, 30, 45, DateTimeKind.Utc), list[1].BannedAtUtc);

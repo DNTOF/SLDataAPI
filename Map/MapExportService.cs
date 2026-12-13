@@ -7,6 +7,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using SLDataAPI.Services;
 using UnityEngine;
 
 namespace SLDataAPI.Map;
@@ -33,6 +34,11 @@ public static class MapExportService
 
     private static object? GetMember(Type t, string name, bool isField, BindingFlags flags, object? target)
     {
+        // 统一经 ReflectionLookup.FindMember（含基类私有成员链查找与成员缓存），
+        // 同时兼容字段 <-> 属性跨版本重构（例如 15.0 部分字段属性化）。
+        if (ReflectionLookup.TryGetValue(ReflectionLookup.FindMember(t, name), target, out object? val))
+            return val;
+
         try
         {
             return isField
@@ -44,6 +50,11 @@ public static class MapExportService
             return null;
         }
     }
+
+    private static object? ReadInstanceMember(Type t, string name, object target) =>
+        ReflectionLookup.TryGetValue(ReflectionLookup.FindMember(t, name), target, out object? val)
+            ? val
+            : null;
 
     public static object Export()
     {
@@ -131,8 +142,7 @@ public static class MapExportService
         {
             Type actualType = zg.GetType();
 
-            object? zoneObj = actualType.GetField("TargetZone",
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(zg);
+            object? zoneObj = ReadInstanceMember(actualType, "TargetZone", zg);
             string zone = zoneObj?.ToString() ?? "Unknown";
 
             var candidates = new List<object>();
@@ -142,8 +152,7 @@ public static class MapExportService
             // 注意：不合并 _spawnCandidates（运行时 List，含上一回合残留，会污染顺序）。
             string compatibleField = "CompatibleRooms";
             {
-                if (actualType.GetField(compatibleField,
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(zg) is not IEnumerable list)
+                if (ReadInstanceMember(actualType, compatibleField, zg) is not IEnumerable list)
                     continue;
 
                 foreach (var s in list)
@@ -198,30 +207,33 @@ public static class MapExportService
             var singletons = UnityEngine.Object.FindObjectsOfType(seedSyncType);
             if (singletons.Length > 0)
             {
-                var zoneGenField = seedSyncType.GetField("_zoneGenerators",
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                if (zoneGenField?.GetValue(singletons[0]) is Array gens)
+                if (ReadInstanceMember(seedSyncType, "_zoneGenerators", singletons[0]) is Array gens)
                 {
                     foreach (var g in gens)
                     {
                         if (g == null) continue;
                         Type gt = g.GetType();
-                        string z = gt.GetField("TargetZone",
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(g)?.ToString() ?? "?";
+                        string z = ReadInstanceMember(gt, "TargetZone", g)?.ToString() ?? "?";
                         zoneOrder.Add(z);
 
-                        object? h = gt.GetField("_zoneHeight",
-                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(g);
+                        // _zoneHeight 声明为 AtlasZoneGenerator 私有字段，需沿基类链查找才能在
+                        // EntranceZoneGenerator / LightContainmentZoneGenerator 子类实例上正确读取。
+                        object? h = ReadInstanceMember(gt, "_zoneHeight", g);
                         if (h is float hf)
+                        {
                             zoneHeights[z] = Math.Round(hf, 1);
+                        }
+                        else if (ReadInstanceMember(gt, "_spawnPosition", g) is Pose sp)
+                        {
+                            // SingleRoomZoneGenerator（如地表/口袋维度）以 _spawnPosition (Pose) 替代 _zoneHeight
+                            zoneHeights[z] = Math.Round(sp.position.y, 1);
+                        }
 
                         // EZ 的硬偏移（场景序列化）
                         if (z == "Entrance")
                         {
-                            object? posOff = gt.GetField("_hardPositionOffset",
-                                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(g);
-                            object? rotOff = gt.GetField("_hardRotationOffset",
-                                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(g);
+                            object? posOff = ReadInstanceMember(gt, "_hardPositionOffset", g);
+                            object? rotOff = ReadInstanceMember(gt, "_hardRotationOffset", g);
                             if (posOff is Vector3 pv)
                                 ezOffsets = new { x = Math.Round(pv.x, 2), y = Math.Round(pv.y, 2), z = Math.Round(pv.z, 2) };
                             if (rotOff is float rf)
@@ -243,6 +255,15 @@ public static class MapExportService
 
         // ================= 5. 当前回合实际布局（验证用） =================
         result["actual_layout"] = MapLayoutService.ExportRooms();
+
+#if SCPSL15
+        // ================= 6. SCP:SL 15.0 发电机（含地表应急发电机）与新增设施快照 =================
+        try { result["generators"] = ScpSl15FacilityProbe.CollectGeneratorsForExport(); }
+        catch (Exception ex) { result["generators_error"] = ex.Message; }
+
+        try { result["facilities_15"] = ScpSl15FacilityProbe.CollectSnapshot(); }
+        catch (Exception ex) { result["facilities_15_error"] = ex.Message; }
+#endif
 
         return result;
     }

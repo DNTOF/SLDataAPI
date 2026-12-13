@@ -108,9 +108,9 @@ public sealed class IpbanUnbanCommand : ICommand, IUsageProvider
             return true;
         }
 
-        if (!IpBanPolicy.TryNormalizeIp(rawIp, out _))
+        if (!IpBanPolicy.TryNormalizeBanKey(rawIp, out _))
         {
-            response = $"IP 地址格式无效: {rawIp}";
+            response = $"IP 地址或 IPv6 /64 前缀格式无效: {rawIp}";
             return false;
         }
 

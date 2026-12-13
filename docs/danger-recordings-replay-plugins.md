@@ -12,7 +12,7 @@
 ### 1.1 访问边界与判定顺序 / Access Boundary & Check Order
 
 - **仅唯一 `root` API Key**：全部 `/control/danger/*` 端点绕过常规 `EndpointAcl`，`admin` / `duty` 即使配置 `endpoints_override` 也永不可达。
-- **仅 SLDataAPI 原生 TLS**：必须直接与 SLDataAPI 同端口 TLS 握手建立加密连接；不接受明文，也不接受反向代理终止 TLS（忽略 `X-Forwarded-Proto` / `Forwarded` 等任何代理头部，无放宽开关）。
+- **仅 SLDataAPI 原生 TLS**：必须直接与 SLDataAPI 同端口 TLS 握手建立加密连接；不接受明文，也不接受反向代理终止 TLS（忽略 `X-Forwarded-Proto` / `Forwarded` 等任何代理头部，无放宽开关；`trusted_proxies` 仅用于可信代理链下识别客户端真实 IP，不放宽原生 TLS 要求；`/ws/control` 单 Key 并发会话上限由 `ws_control_max_sessions_per_key` 控制，默认 8，热重载生效）。
 - **总开关 + 功能子开关**：需同时启用 `danger_zone_enabled: true` 与对应功能的独立子开关（均默认 `false`）。
 
 请求严格按以下顺序判定：
@@ -221,6 +221,7 @@
   - 当该说话人的回放游标落后回合墙钟 **超过 `100 ms`**（短暂停顿或丢包）或超前墙钟 **超过 `1000 ms`**（网络突发积压）时，重新锚定至当前回合墙钟并开启新 part；常规网络抖动维持在同一 part 内平滑拼接；
   - 各 part 在音轨文件内严格连续且完全覆盖该段（`sum(part.sample_count) == segment.sample_count`）；
   - **混音放置规则**：第 `k` 个 part 的样本 `sample_offset + i` 放置在回合全局采样 `round(part.start_ms * 48) + i`。
+- **SCP:SL 15.0 运行时说明**：当说话者为 `DrivableChaosCar` 时，`snapshots[*]` 的 `zone_code`/`room_code` 自动取自载具真实所在房间与区域；在 **仅 15.0 构建可用** 的广播台有效频道推导下，人类、伪装 SCP-953 及在广播台播放拟声录音的 SCP-939 均归入 `channel_code: "Intercom"`（14.x 保持原行为）。
 
 ### 2.4 服务端实时确定性混音与字节/时间映射 / Deterministic On-the-Fly Mix & Byte/Time Mapping
 
@@ -713,8 +714,9 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
 }
 ```
 
-- `layout`：回合开始由 `MapLayoutService.GetLayout()` 捕获的 2D 布局对象（若不可用为 `null`）。
-- `rooms`：回合开始由 `MapLayoutService.ExportRooms()` 捕获的房间明细数组（含 `gx`/`gz`/`rot_y`）。
+- `layout`：回合开始由 `MapLayoutService.GetLayout()` 捕获的 2D 布局对象（若不可用为 `null`）。在 SCP:SL 15.0 下，非网格地表房间（`SzExterior` / `SzGateA` / `SzGateB` / `SzCassie` / `SzGarage`）直接采用 `WorldspaceBounds` 真实边界矩形；**仅 15.0 构建可用** `has_grid`、`not_aligned_with_grid` 与多楼层房间 `sublevels`。
+- `rooms`：回合开始由 `MapLayoutService.ExportRooms()` 捕获的房间明细数组（14.x 固定为 9 字段；**仅 15.0 构建可用** 额外附带 `has_grid`、`not_aligned_with_grid` 及多层房间的 `sublevels`）。
+- `generators`（**仅 15.0 构建可用**，14.x 省略）：回合开始捕获的发电机明细数组（区分 `Scp079Generator` 与地表 `EmergencyGenerator`，含 `type`/`is_emergency`/`room`/`zone`/`x`/`y`/`z` 与应急发电机 `emergency` 字段）。
 - `dropped_ticks`：后台写盘队列（有界 256 tick）满载时丢弃的采样 tick 数（附限频警告日志）。
 - `truncated`：当 `frames.jsonl` 未压缩字节数达到 `replay_max_frame_bytes` 停止写帧时为 `true`。
 
@@ -729,8 +731,11 @@ curl -k -i --header "X-SLDataAPI-Key: <root_key>" \
   - 水平朝向变化 `>= 5°`（跨 `0°/360°` 最短角）；
   - `room_code`、`zone_code`、`gx` 或 `gz` 变化。
 - **单人强制关键帧与离场事件**：
-  - 玩家新加入 / 重连，或 `role_code` / `team_code` / `alive` / `userid` / `nickname` / `npc` 发生变化时，立即**仅对该玩家**输出 `"kf": true`（不重置全局 5000 ms 周期）；
+  - 玩家新加入 / 重连，或 `role_code` / `team_code` / `alive` / `userid` / `nickname` / `npc`（以及 15.0 运行时的 `vehicle` / `disguise_role`）发生变化时，立即**仅对该玩家**输出 `"kf": true`（不重置全局 5000 ms 周期）；
   - 已跟踪玩家离场时输出 `{"t_ms":...,"player_id":...,"event":"leave"}` 并移出活跃表。
+- **SCP:SL 15.0 实体扩展字段（15.0 运行时可用，普通玩家与 14.x 省略）**：
+  - `vehicle: true`：当玩家角色为 `DrivableChaosCar` 时输出，且该帧 `x`/`z`/`yaw`/`room_code`/`zone_code` 均采用载具真实世界姿态；
+  - `disguise_role: "<RoleTypeId>"`：当玩家角色为 `Scp953` 且处于伪装状态时于关键帧输出当前伪装目标角色名，伪装切换或显形时立即触发单人关键帧。
 - **确定性**：同 tick 内输出严格按 `player_id` 升序排列。
 
 ```json

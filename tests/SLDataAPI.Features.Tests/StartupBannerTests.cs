@@ -323,6 +323,66 @@ public class StartupBannerTests : IDisposable
         Assert.Contains("数据口已关闭", string.Join("\n", StartupBannerContent.Render(f)));
     }
 
+    // ────────────── 动态版本行格式化 ──────────────
+
+    [Fact]
+    public void FormatVersionText_DynamicProbeValues_AndMetadataNormalization()
+    {
+        Assert.Equal(
+            "2.6.5-preview (LabAPI 1.1.7 / SCPSL 14.2.8)",
+            StartupBannerContent.FormatVersionText("2.6.5-preview+abcdef12", "1.1.7+84b0da47", "14.2.8"));
+
+        var snap15 = new GameVersionSnapshot(
+            versionString: "15.0.0-public-beta-early-750ba439",
+            parsed: GameVersionInfo.Parse("15.0.0-public-beta-early-750ba439"),
+            activeHoliday: "None",
+            buildType: "PublicBeta",
+            buildDescription: "public-beta-early-750ba439",
+            buildTimestamp: "",
+            labApiVersion: "1.2.0.0",
+            versioningAssembly: "Northwood.Versioning",
+            is15Runtime: true);
+
+        string v15 = StartupBannerContent.FormatVersionText("2.6.5-preview", snap15);
+        Assert.Equal("2.6.5-preview (LabAPI 1.2.0 / SCPSL 15.0.0-public-beta-early-750ba439)", v15);
+
+        // 长预发布版本号拼入横幅时仍严格按 70 列对齐且绝不截断
+        BannerFacts f = Facts(false);
+        f.VersionText = v15;
+        List<string> rendered = StartupBannerContent.Render(f);
+        Assert.All(rendered, l => Assert.Equal(StartupBanner.TotalWidth, StartupBanner.DisplayWidth(l)));
+        string merged = string.Concat(rendered.Select(Inner));
+        Assert.Contains("LabAPI 1.2.0", merged);
+        Assert.Contains("15.0.0-public-beta-early-750ba439", merged);
+    }
+
+    [Fact]
+    public void FormatVersionText_MissingVersions_DisplaysUnknownInChineseAndEnglish()
+    {
+        Localization.SetLanguage("zh-CN");
+        Assert.Equal(
+            "2.6.5-preview (LabAPI 未知 / SCPSL 未知)",
+            StartupBannerContent.FormatVersionText("2.6.5-preview", (GameVersionSnapshot?)null));
+        Assert.Equal(
+            "2.6.5-preview (LabAPI 未知 / SCPSL 14.2.8)",
+            StartupBannerContent.FormatVersionText("2.6.5-preview", "", "14.2.8"));
+        Assert.Equal(
+            "2.6.5-preview (LabAPI 1.2.0 / SCPSL 未知)",
+            StartupBannerContent.FormatVersionText("2.6.5-preview", "1.2.0", "   "));
+
+        Localization.SetLanguage("en");
+        try
+        {
+            Assert.Equal(
+                "2.6.5-preview (LabAPI unknown / SCPSL unknown)",
+                StartupBannerContent.FormatVersionText("2.6.5-preview", null, null));
+        }
+        finally
+        {
+            Localization.SetLanguage("zh-CN");
+        }
+    }
+
     // ────────────── 工具 ──────────────
 
     private static string Inner(string line) => line.Length >= 4 ? line.Substring(2, line.Length - 4).TrimEnd() : line;

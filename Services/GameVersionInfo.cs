@@ -123,6 +123,113 @@ public static class GameVersionInfo
         @"(?<![A-Za-z0-9])(?:public-beta|private-beta|beta|rc|preview|pre|alpha|development|dev|nightly|demo|canary)\d*(?![A-Za-z0-9])",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex TrailingZeroQuadVersionPattern = new Regex(
+        @"^(?<tri>\d+\.\d+\.\d+)\.0$",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// 规范化版本号文本（纯逻辑）：
+    ///   - 去除首尾空白；
+    ///   - 去除紧跟数字前导的 <c>v</c>/<c>V</c>；
+    ///   - 剥离 <c>+buildMetadata</c>（如构建工具附加的提交哈希）；
+    ///   - 四段纯数字且末段为 <c>.0</c>（如 <c>1.2.0.0</c>）精简为三段（<c>1.2.0</c>）；
+    ///     非零末段与预发布后缀原样保留。
+    /// </summary>
+    public static string NormalizeVersionText(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+
+        string s = raw!.Trim();
+        if (s.Length >= 2 && (s[0] == 'v' || s[0] == 'V') && char.IsDigit(s[1]))
+            s = s.Substring(1);
+
+        int plus = s.IndexOf('+');
+        if (plus >= 0)
+            s = s.Substring(0, plus).TrimEnd();
+
+        if (s.Length == 0)
+            return "";
+
+        var quad = TrailingZeroQuadVersionPattern.Match(s);
+        if (quad.Success)
+            return quad.Groups["tri"].Value;
+
+        return s;
+    }
+
+    /// <summary>
+    /// 通过反射安全读取程序集版本号（绝不抛异常）：
+    /// 依次尝试 <see cref="AssemblyInformationalVersionAttribute"/>、
+    /// <see cref="AssemblyFileVersionAttribute"/> 与 <see cref="AssemblyName.Version"/>，
+    /// 并经 <see cref="NormalizeVersionText"/> 规范化；无法获取时返回空字符串。
+    /// </summary>
+    public static string ReadAssemblyVersion(Assembly? assembly)
+    {
+        if (assembly == null)
+            return "";
+
+        try
+        {
+            var infoAttr = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+            string info = NormalizeVersionText(infoAttr?.InformationalVersion);
+            if (!string.IsNullOrEmpty(info))
+                return info;
+        }
+        catch
+        {
+            // 忽略特性反射异常
+        }
+
+        try
+        {
+            var fileAttr = assembly.GetCustomAttribute<AssemblyFileVersionAttribute>();
+            string fileVer = NormalizeVersionText(fileAttr?.Version);
+            if (!string.IsNullOrEmpty(fileVer))
+                return fileVer;
+        }
+        catch
+        {
+            // 忽略特性反射异常
+        }
+
+        try
+        {
+            Version? asmVer = assembly.GetName().Version;
+            if (asmVer != null)
+                return NormalizeVersionText(asmVer.ToString());
+        }
+        catch
+        {
+            // 忽略程序集名读取异常
+        }
+
+        return "";
+    }
+
+    /// <summary>
+    /// 通过反射安全探测当前运行时已加载的 LabAPI 版本（绝不抛异常）：
+    /// 优先读取 <c>LabApi.Features.LabApiProperties</c> 的公开版本成员，
+    /// 不可用时回退读取已加载 <c>LabApi</c> 程序集的元数据版本；探测失败返回空字符串。
+    /// </summary>
+    public static string ProbeLabApiVersion()
+    {
+        var labPropsType = ReflectionLookup.FindType("LabApi.Features.LabApiProperties");
+        return ReadLabApiVersion(labPropsType, FindLoadedAssemblyByShortName("LabApi"));
+    }
+
+    /// <summary>
+    /// 从指定 LabAPI 属性类型与回退程序集解析 LabAPI 版本号（纯逻辑，供单元测试覆盖属性优先、程序集回退与探测失败路径）。
+    /// </summary>
+    public static string ReadLabApiVersion(Type? labApiPropertiesType, Assembly? fallbackLabApiAssembly = null)
+    {
+        string fromProps = ReadLabApiVersionFromType(labApiPropertiesType);
+        if (!string.IsNullOrEmpty(fromProps))
+            return fromProps;
+
+        return ReadAssemblyVersion(fallbackLabApiAssembly);
+    }
+
     /// <summary>
     /// 解析 SCP:SL 版本字符串（支持 <c>"14.2.8"</c>、<c>"14.2.8-release-halloween-963b276a"</c>、
     /// <c>"15.0.0-public-beta-early-750ba439"</c>、<c>"v15.0"</c> 等）。
@@ -188,7 +295,26 @@ public static class GameVersionInfo
         var versionType = ReflectionLookup.FindType("GameCore.Version");
         var buildDataType = ReflectionLookup.FindType("BuildData");
         var labPropsType = ReflectionLookup.FindType("LabApi.Features.LabApiProperties");
-        return ReadFromTypes(versionType, buildDataType, labPropsType);
+        var snap = ReadFromTypes(versionType, buildDataType, labPropsType);
+        if (string.IsNullOrEmpty(snap.LabApiVersion))
+        {
+            string fallbackLabVer = ReadAssemblyVersion(FindLoadedAssemblyByShortName("LabApi"));
+            if (!string.IsNullOrEmpty(fallbackLabVer))
+            {
+                return new GameVersionSnapshot(
+                    versionString: snap.VersionString,
+                    parsed: snap.Parsed,
+                    activeHoliday: snap.ActiveHoliday,
+                    buildType: snap.BuildType,
+                    buildDescription: snap.BuildDescription,
+                    buildTimestamp: snap.BuildTimestamp,
+                    labApiVersion: fallbackLabVer,
+                    versioningAssembly: snap.VersioningAssembly,
+                    is15Runtime: snap.Is15Runtime);
+            }
+        }
+
+        return snap;
     }
 
     /// <summary>
@@ -255,10 +381,38 @@ public static class GameVersionInfo
     {
         if (labPropsType == null)
             return "";
-        string compiled = ReadStaticMemberAsString(labPropsType, "CompiledVersion");
-        if (!string.IsNullOrWhiteSpace(compiled))
+        string current = NormalizeVersionText(ReadStaticMemberAsString(labPropsType, "CurrentVersion"));
+        if (!string.IsNullOrEmpty(current))
+            return current;
+        string compiled = NormalizeVersionText(ReadStaticMemberAsString(labPropsType, "CompiledVersion"));
+        if (!string.IsNullOrEmpty(compiled))
             return compiled;
-        return ReadStaticMemberAsString(labPropsType, "CurrentVersion");
+        return NormalizeVersionText(ReadStaticMemberAsString(labPropsType, "Version"));
+    }
+
+    private static Assembly? FindLoadedAssemblyByShortName(string shortName)
+    {
+        try
+        {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                try
+                {
+                    if (string.Equals(asm.GetName().Name, shortName, StringComparison.OrdinalIgnoreCase))
+                        return asm;
+                }
+                catch
+                {
+                    // 忽略动态或受损程序集
+                }
+            }
+        }
+        catch
+        {
+            // 忽略 AppDomain 查询异常
+        }
+
+        return null;
     }
 
     private static string ReadStaticMemberAsString(Type? type, string memberName)

@@ -346,6 +346,26 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     }
 
     /// <summary>
+    /// 启动横幅版本行：运行时反射探测 LabAPI 版本（LabApiProperties，不可用时回退已加载 LabApi 程序集元数据）
+    /// 与 SCP:SL 游戏版本（GameCore.Version）；任一探测失败显示“未知”。任何异常都不影响插件启用。
+    /// </summary>
+    private string ProbeBannerVersionText()
+    {
+        GameVersionSnapshot? snap = null;
+        try
+        {
+            snap = GameVersionInfo.ProbeCurrentRuntime();
+        }
+        catch { /* 探测失败按未知处理 */ }
+
+        string pluginVer = GameVersionInfo.ReadAssemblyVersion(typeof(Plugin).Assembly);
+        if (string.IsNullOrEmpty(pluginVer))
+            pluginVer = Version.ToString(3);
+
+        return StartupBannerContent.FormatVersionText(pluginVer, snap);
+    }
+
+    /// <summary>
     /// 启动横幅：'=' 画框的紧凑信息块，逐行一次日志调用（保证每行前缀一致、框体对齐）。
     /// developer_mode: false 时只含精简事实（不含完整指纹与长路径）；true 时追加完整细节，长值在框内换行。
     /// </summary>
@@ -357,11 +377,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             var term = TerminalService.CurrentSettings;
             var facts = new BannerFacts
             {
-#if SCPSL15
-                VersionText = "2.6.5-preview (LabAPI 1.2 / SCPSL 15.0)",
-#else
-                VersionText = "2.6.5-preview (LabAPI)",
-#endif
+                VersionText = ProbeBannerVersionText(),
                 DeveloperMode = Config.DeveloperMode,
                 Language = Localization.Language,
                 ControlEnabled = Config.ControlEnabled,

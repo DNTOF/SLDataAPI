@@ -204,4 +204,38 @@ public class GameVersionInfoTests
         Assert.Equal("None", snap.ActiveHoliday);
         Assert.Equal("1.2.0-beta", snap.LabApiVersion);
     }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("   ", "")]
+    [InlineData("1.1.7+84b0da472e3ce42bf86cb49bde8379d00605a8f6", "1.1.7")]
+    [InlineData("1.2.0.0", "1.2.0")]
+    [InlineData("1.2.0.3", "1.2.0.3")]
+    [InlineData("v15.0.0-public-beta-early-750ba439", "15.0.0-public-beta-early-750ba439")]
+    [InlineData("2.6.5-preview+abcdef", "2.6.5-preview")]
+    public void NormalizeVersionText_CleansMetadataAndTrailingZeroQuad(string? raw, string expected)
+    {
+        Assert.Equal(expected, GameVersionInfo.NormalizeVersionText(raw));
+    }
+
+    [Fact]
+    public void ReadAssemblyVersionAndReadLabApiVersion_SupportsPropertyPriorityAndAssemblyFallback()
+    {
+        Assert.Equal("", GameVersionInfo.ReadAssemblyVersion(null));
+        Assert.Equal("", GameVersionInfo.ReadLabApiVersion(null, null));
+
+        // 属性优先于程序集回退
+        string fromProps = GameVersionInfo.ReadLabApiVersion(
+            typeof(FakeLabApiProps12),
+            typeof(GameVersionInfoTests).Assembly);
+        Assert.Equal("1.2.0", fromProps);
+
+        // 属性类型缺失时安全回退读取指定程序集版本
+        string fromAsm = GameVersionInfo.ReadLabApiVersion(
+            null,
+            typeof(GameVersionInfoTests).Assembly);
+        Assert.False(string.IsNullOrWhiteSpace(fromAsm));
+        Assert.DoesNotContain("+", fromAsm);
+    }
 }

@@ -89,4 +89,35 @@ public class LandlineCallProbeTests
         Assert.Null(LandlineCallProbe.TryGetActiveUserCount());
         Assert.Equal(resolvesAfterFirstProbe, ReflectionLookup.ResolveCount);
     }
+
+    private sealed class CustomLookupContainer
+    {
+        private readonly HashSet<object> _set = new();
+        public void Add(object key) => _set.Add(key);
+        public int Count => _set.Count;
+        public bool ContainsKey(object key) => _set.Contains(key);
+    }
+
+    private sealed class ThrowingLookupContainer
+    {
+        public int Count => throw new System.InvalidOperationException("boom");
+        public bool ContainsKey(object key) => throw new System.InvalidOperationException("boom");
+    }
+
+    [Fact]
+    public void EvaluateIsOnLandline_NonIDictionaryFallbackAndThrowingContainer()
+    {
+        var hubA = new FakeHub("A");
+        var hubB = new FakeHub("B");
+        var custom = new CustomLookupContainer();
+        custom.Add(hubA);
+
+        Assert.True(LandlineCallProbe.EvaluateIsOnLandline(custom, hubA));
+        Assert.False(LandlineCallProbe.EvaluateIsOnLandline(custom, hubB));
+        Assert.Equal(1, LandlineCallProbe.EvaluateActiveUserCount(custom));
+
+        var broken = new ThrowingLookupContainer();
+        Assert.Null(LandlineCallProbe.EvaluateIsOnLandline(broken, hubA));
+        Assert.Null(LandlineCallProbe.EvaluateActiveUserCount(broken));
+    }
 }

@@ -587,28 +587,44 @@ public static class VoiceRecorder
         catch { }
 
         string zoneCode = "";
+        string roomCode = "";
+        bool resolvedFromCar = false;
         try
         {
-            var z = player.Zone;
-            if (z == FacilityZone.None)
+            if (ScpSl15EntityBridge.TryGetChaosCarState(
+                    player, includeDriver: false, out _, out _, out _, out var carRoom, out var carZone, roleCode))
             {
-                try
-                {
-                    var rz = player.Room?.Zone;
-                    if (rz.HasValue) z = rz.Value;
-                }
-                catch { }
+                zoneCode = carZone.ToString();
+                roomCode = carRoom?.Name.ToString() ?? "";
+                resolvedFromCar = true;
             }
-            zoneCode = z.ToString();
         }
-        catch
+        catch { /* 载具位置解析失败时回落常规玩家房间读取 */ }
+
+        if (!resolvedFromCar)
         {
-            try { zoneCode = player.Room?.Zone.ToString() ?? ""; } catch { }
+            try
+            {
+                var z = player.Zone;
+                if (z == FacilityZone.None)
+                {
+                    try
+                    {
+                        var rz = player.Room?.Zone;
+                        if (rz.HasValue) z = rz.Value;
+                    }
+                    catch { }
+                }
+                zoneCode = z.ToString();
+            }
+            catch
+            {
+                try { zoneCode = player.Room?.Zone.ToString() ?? ""; } catch { }
+            }
+
+            try { roomCode = player.Room?.Name.ToString() ?? ""; } catch { }
         }
         string zoneText = Localization.ZoneText(zoneCode);
-
-        string roomCode = "";
-        try { roomCode = player.Room?.Name.ToString() ?? ""; } catch { }
         string roomText = Localization.RoomText(roomCode);
 
         float health = 0f;

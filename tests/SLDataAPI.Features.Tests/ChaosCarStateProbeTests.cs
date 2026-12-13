@@ -245,4 +245,57 @@ public sealed class ChaosCarStateProbeTests
         Assert.Null(dismounted["vehicle"]);
         Assert.Equal("ChaosRifleman", dismounted["role_code"]!.Value<string>());
     }
+
+    [Fact]
+    public void TryRead_SanitizesNonFiniteFieldsHandlesThrowingResolverAndBareRole()
+    {
+        var sync = new ChaosCarSynchronizer();
+        sync.SetFrame(new FakeChaosCarFrame
+        {
+            Pose = new FakePose
+            {
+                position = new FakeVec3(float.NaN, float.PositiveInfinity, -2.5f),
+                rotation = new FakeQuat(0f, 0f, 0f, 1f),
+            },
+            IsBraking = false,
+            SteeringAngle = float.NaN,
+        });
+        var settings = new ChaosCarSettings
+        {
+            FreeFlight = false,
+            Scale = float.NaN,
+            MotorTorque = float.NegativeInfinity,
+            BrakeTorque = float.PositiveInfinity,
+        };
+        var role = new ChaosCarRole { HorizontalRotation = -90f };
+        role.SubroutineModule.AllSubroutines = new object[] { sync, settings };
+
+        // 世界坐标转换回调抛异常时回退本地坐标，所有非有限值按各自默认值安全清洗
+        ChaosCarStateSnapshot? snap = ChaosCarStateProbe.TryRead(
+            role,
+            driver: null,
+            (object _, object? _, ChaosCarRawFrame _, out double wx, out double wy, out double wz, out double wyaw) =>
+            {
+                wx = wy = wz = wyaw = 0;
+                throw new InvalidOperationException("transform destroyed");
+            });
+        Assert.NotNull(snap);
+        Assert.Equal(0.0, snap!.position.x);
+        Assert.Equal(0.0, snap.position.y);
+        Assert.Equal(-2.5, snap.position.z);
+        Assert.Equal(0.0, snap.steering_angle);
+        Assert.Equal(1.0, snap.scale);
+        Assert.Equal(1600.0, snap.motor_torque);
+        Assert.Equal(800.0, snap.brake_torque);
+
+        // 空子例程时仍可安全输出默认结构（使用角色 HorizontalRotation 规整到 [0, 360)）
+        var bareRole = new ChaosCarRole { HorizontalRotation = -45f };
+        ChaosCarStateSnapshot? bareSnap = ChaosCarStateProbe.TryRead(bareRole);
+        Assert.NotNull(bareSnap);
+        Assert.False(bareSnap!.has_sync_frame);
+        Assert.Equal(315.0, bareSnap.yaw);
+        Assert.Equal(1.0, bareSnap.scale);
+        Assert.Equal(1600.0, bareSnap.motor_torque);
+        Assert.Equal(800.0, bareSnap.brake_torque);
+    }
 }

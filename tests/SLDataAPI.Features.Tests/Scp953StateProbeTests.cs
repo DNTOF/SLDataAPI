@@ -335,4 +335,44 @@ public sealed class Scp953StateProbeTests
         Assert.True(f2["kf"]!.Value<bool>());
         Assert.Null(f2["disguise_role"]);
     }
+
+    [Fact]
+    public void TryRead_MinimalRoleWithEmptySubroutinesAndTransitionTargetFallback()
+    {
+        // 非 SCP-953 或 null 拒绝
+        Assert.False(Scp953StateProbe.IsScp953Role(null));
+        Assert.False(Scp953StateProbe.IsScp953Role(new FakeOtherRole()));
+        Assert.Null(Scp953StateProbe.TryRead(null));
+        Assert.Null(Scp953StateProbe.TryRead(new FakeOtherRole()));
+        Assert.Null(Scp953StateProbe.TryReadDisguiseRole(null));
+
+        // 缺少 DisguiseController 子例程但在伪装过渡中：仍可从 CurDisguiseProcess.Target / TargetDisguiseSafe 推导伪装角色
+        var classDForm = new FakeRoleDisguise { TargetRole = "ClassD" };
+        var bareRole = new Scp953Role
+        {
+            TargetDisguised = true,
+            FullyDisguised = false,
+            FullyRevealed = false,
+            CurDisguiseProcess = new FakeDisguiseProcess
+            {
+                Target = classDForm,
+                InProgress = true,
+                Progress = 0.5f,
+            },
+            TargetDisguiseSafe = classDForm,
+        };
+        bareRole.SubroutineModule.AllSubroutines = Array.Empty<object>();
+
+        Scp953StateSnapshot? snap = Scp953StateProbe.TryRead(bareRole);
+        Assert.NotNull(snap);
+        Assert.True(snap!.is_disguised);
+        Assert.True(snap.transitioning);
+        Assert.Equal(0.5, snap.disguise_progress);
+        Assert.Equal("ClassD", snap.disguise_role);
+        Assert.Equal("ClassD", Scp953StateProbe.TryReadDisguiseRole(bareRole));
+        Assert.Equal(0.0, snap.essence);
+        Assert.Equal(0.0, snap.max_essence);
+        Assert.Null(snap.grapple_decision);
+        Assert.Null(snap.grappled_target_nickname);
+    }
 }

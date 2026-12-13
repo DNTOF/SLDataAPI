@@ -144,4 +144,64 @@ public class GameVersionInfoTests
         Assert.False(snap.Is15Runtime);
         Assert.Equal("None", snap.ActiveHoliday);
     }
+
+    private static class FakeLabApiPropsCurrentOnly
+    {
+        public const string CurrentVersion = "1.2.0-beta";
+    }
+
+    private static class FakeVersionBlankHolidayAndBadNumeric
+    {
+        public static readonly string Major = "not_a_number";
+        public static readonly string ActiveHoliday = "   ";
+    }
+
+    [Fact]
+    public void ParsedGameVersion_EqualityHashCodeAndToString()
+    {
+        var a = GameVersionInfo.Parse("15.0.0-Public-Beta");
+        var b = GameVersionInfo.Parse("v15.0.0-public-beta");
+        var c = GameVersionInfo.Parse("15.0.0");
+        var invalid = GameVersionInfo.Parse("bad");
+
+        Assert.True(a.Equals(b));
+        Assert.True(a.Equals((object)b));
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+        Assert.False(a.Equals(c));
+        Assert.False(a.Equals("15.0.0"));
+        Assert.Equal("15.0.0-Public-Beta", a.ToString());
+        Assert.Equal("15.0.0", c.ToString());
+        Assert.Equal("bad", invalid.ToString());
+    }
+
+    [Theory]
+    [InlineData("public-beta-early-750ba439", true)]
+    [InlineData("private-beta-1", true)]
+    [InlineData("preview-2", true)]
+    [InlineData("nightly-20261213", true)]
+    [InlineData("dev3", true)]
+    [InlineData("demo", true)]
+    [InlineData("canary", true)]
+    [InlineData("release-halloween-963b276a", false)]
+    [InlineData("holiday", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsPreReleaseSuffix_ClassifiesPreReleaseAndReleaseTokens(string? suffix, bool expected)
+    {
+        Assert.Equal(expected, GameVersionInfo.IsPreReleaseSuffix(suffix));
+    }
+
+    [Fact]
+    public void ReadFromTypes_LabApiCurrentVersionFallbackAndInvalidNumericFields()
+    {
+        var snap = GameVersionInfo.ReadFromTypes(
+            typeof(FakeVersionBlankHolidayAndBadNumeric),
+            null,
+            typeof(FakeLabApiPropsCurrentOnly));
+
+        Assert.Equal("", snap.VersionString);
+        Assert.False(snap.Parsed.IsValid);
+        Assert.Equal("None", snap.ActiveHoliday);
+        Assert.Equal("1.2.0-beta", snap.LabApiVersion);
+    }
 }

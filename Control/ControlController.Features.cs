@@ -832,7 +832,7 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // /control/admin/display —— SCP:SL 15.0 DisplayKit 受控屏幕 UI 画布管理
     // ------------------------------------------------------------------
-    private static (int, string) DisplayAction(string body)
+    private static (int, string) DisplayAction(string body, string? actor)
     {
         var req = Parse<DisplayRequest>(body);
         if (req == null || !DisplayKitPolicy.TryNormalizeAction(req.action, out string action))
@@ -1002,11 +1002,11 @@ public static partial class ControlController
         var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
         {
             if (action == "list")
-                return (200, Json(true, "ok", DisplayKitService.GetListStatus()));
+                return (200, Json(true, "ok", DisplayKitService.GetListStatus(actor)));
 
             if (action == "clear")
             {
-                int cleared = DisplayKitService.ClearAll();
+                int cleared = DisplayKitService.ClearOwner(actor);
                 return (200, Json(true, Localization.F(
                     "已清除 {0} 个托管 DisplayKit 画布",
                     "Cleared {0} managed DisplayKit canvas(es)", cleared),
@@ -1019,7 +1019,7 @@ public static partial class ControlController
 
             if (action == "remove")
             {
-                if (!DisplayKitService.TryRemove(key, out int removedId))
+                if (!DisplayKitService.TryRemove(actor, key, out int removedId))
                     return (404, Json(false, Localization.F("未找到托管画布: {0}", "Managed canvas not found: {0}", key),
                         new { code = "display_not_found", key }, code: "display_not_found"));
 
@@ -1034,7 +1034,7 @@ public static partial class ControlController
 
             if (action == "visibility")
             {
-                if (!DisplayKitService.TrySetVisibility(key, req.visible!.Value, out DisplayKitEntryInfo? visInfo))
+                if (!DisplayKitService.TrySetVisibility(actor, key, req.visible!.Value, out DisplayKitEntryInfo? visInfo))
                     return (404, Json(false, Localization.F("未找到托管画布: {0}", "Managed canvas not found: {0}", key),
                         new { code = "display_not_found", key }, code: "display_not_found"));
 
@@ -1047,6 +1047,7 @@ public static partial class ControlController
             if (action == "update")
             {
                 if (!DisplayKitService.TryUpdate(
+                        actor,
                         key,
                         sanitizedText,
                         updateFontSize,
@@ -1090,6 +1091,7 @@ public static partial class ControlController
 
             bool initialVisible = req.visible ?? true;
             if (!DisplayKitService.TryShow(
+                    actor,
                     key,
                     sanitizedText!,
                     targetPlayer,

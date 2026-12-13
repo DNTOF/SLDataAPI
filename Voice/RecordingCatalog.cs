@@ -38,7 +38,7 @@ public sealed class RecordingCatalogResult
         new RecordingCatalogResult(200, true, message, null, data);
 
     public static RecordingCatalogResult Fail(int status, string message, string code, object? data = null) =>
-        new RecordingCatalogResult(status, false, message, code, data);
+        new RecordingCatalogResult(status, false, ErrorMessageSanitizer.SanitizeForClient(message), code, data);
 }
 
 /// <summary>录音流式端点解析结果（供 HttpServer GET/HEAD Range 复用相同校验、混音计划与错误码）。</summary>
@@ -101,7 +101,7 @@ public sealed class RecordingFileResolution
         new RecordingFileResolution(true, 200, "", "", id, RecordingCatalog.KindMix, "", "", mixPlan, contentType, contentDisposition);
 
     public static RecordingFileResolution Fail(int status, string code, string message) =>
-        new RecordingFileResolution(false, status, code, message, "", "", "", "", null, "", "");
+        new RecordingFileResolution(false, status, code, ErrorMessageSanitizer.SanitizeForClient(message), "", "", "", "", null, "", "");
 }
 
 /// <summary>

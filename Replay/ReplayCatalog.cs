@@ -38,7 +38,7 @@ public sealed class ReplayCatalogResult
         new ReplayCatalogResult(200, true, message, null, data);
 
     public static ReplayCatalogResult Fail(int status, string message, string code, object? data = null) =>
-        new ReplayCatalogResult(status, false, message, code, data);
+        new ReplayCatalogResult(status, false, ErrorMessageSanitizer.SanitizeForClient(message), code, data);
 }
 
 /// <summary>回放流式端点解析结果（供 HttpServer GET/HEAD Range 复用校验、zip 条目与错误码）。</summary>
@@ -95,7 +95,7 @@ public sealed class ReplayStreamResolution
         new ReplayStreamResolution(true, 200, "", "", id, fileKind, zipPath, entryName, totalBytes, contentType, contentDisposition);
 
     public static ReplayStreamResolution Fail(int status, string code, string message) =>
-        new ReplayStreamResolution(false, status, code, message, "", "", "", null, 0L, "", "");
+        new ReplayStreamResolution(false, status, code, ErrorMessageSanitizer.SanitizeForClient(message), "", "", "", null, 0L, "", "");
 }
 
 /// <summary>

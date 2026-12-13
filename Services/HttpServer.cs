@@ -1569,14 +1569,17 @@ public class HttpServer
         }
     }
 
-    private static string Err(string message, string? code = null, object? data = null) =>
-        Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
+    private static string Err(string message, string? code = null, object? data = null)
+    {
+        string safeMessage = ErrorMessageSanitizer.SanitizeForClient(message);
+        return Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
         {
             success = false,
-            message = message,
+            message = safeMessage,
             data = data,
-            code = code ?? Localization.ErrorCodeFor(400, message),
+            code = code ?? Localization.ErrorCodeFor(400, safeMessage),
         });
+    }
 
     /// <summary>
     /// 适配插件路由可能直接返回 JSON 对象；在其根对象追加 lang（已有 lang / 非对象体原样返回）。

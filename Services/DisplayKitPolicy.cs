@@ -262,8 +262,9 @@ public static class DisplayKitPolicy
     }
 
     /// <summary>
-    /// 清洗并校验画布文本内容：统一换行符为 <c>\n</c>，过滤 NUL 与非换行/制表控制字符，
-    /// 限制长度不超过 <see cref="MaxTextLength"/>；<paramref name="allowEmpty"/> 为 false 时拒绝纯空白文本。
+    /// 清洗并校验画布文本内容：清除 Unicode <c>Cf</c> 不可见字符、NUL 与非换行/制表控制字符，
+    /// 剥离全部 TMP 富文本标签（DisplayKit 已有独立样式参数，不允许正文注入 <c>&lt;size&gt;</c>/<c>&lt;sprite&gt;</c> 等标签），
+    /// 统一换行符为 <c>\n</c>，限制长度不超过 <see cref="MaxTextLength"/>；<paramref name="allowEmpty"/> 为 false 时拒绝纯空白文本。
     /// </summary>
     public static bool TrySanitizeText(string? rawText, bool allowEmpty, out string sanitized)
     {
@@ -271,27 +272,29 @@ public static class DisplayKitPolicy
         if (rawText == null)
             return allowEmpty;
 
-        string normalized = rawText.Replace("\r\n", "\n").Replace('\r', '\n');
-        var sb = new StringBuilder(Math.Min(normalized.Length, MaxTextLength));
-        for (int i = 0; i < normalized.Length; i++)
-        {
-            char c = normalized[i];
-            if (c == '\0')
-                continue;
-            if (char.IsControl(c) && c != '\n' && c != '\t')
-                continue;
-            sb.Append(c);
-            if (sb.Length > MaxTextLength)
-                return false;
-        }
+        string stripped = RichTextSanitizer.StripControlAndFormatChars(
+            rawText,
+            allowNewlines: true,
+            allowTabs: true,
+            maxOutputLength: MaxTextLength * 4,
+            out bool exceededRaw);
+        if (exceededRaw)
+            return false;
 
-        string result = sb.ToString();
+        string result = RichTextSanitizer.StripAllTmpTags(stripped);
+        if (result.Length > MaxTextLength)
+            return false;
+
         if (!allowEmpty && string.IsNullOrWhiteSpace(result))
             return false;
 
         sanitized = result;
         return true;
     }
+
+    /// <summary>将调用方 API Key 标识规整为用于画布隔离的归属者键（空值统一归入匿名槽位）。</summary>
+    public static string NormalizeOwnerKey(string? rawOwnerKey) =>
+        string.IsNullOrWhiteSpace(rawOwnerKey) ? "__anonymous__" : rawOwnerKey!.Trim();
 
     /// <summary>解析 9 宫格锚点名称（缺省默认 <c>top_center</c>；兼容短别名与连字符/驼峰写法）。</summary>
     public static bool TryNormalizeAnchor(string? rawAnchor, out DisplayAnchor anchor, out string canonicalName)
@@ -685,5 +688,254 @@ public static class DisplayKitPolicy
         if (s.Length <= cap)
             return s;
         return $"{s.Substring(0, cap)}... <truncated {s.Length} chars>";
+    }
+}
+
+/// <summary>按创建者（API Key）与逻辑键组合的 DisplayKit 画布隔离键（纯值类型，按 Ordinal 比较）。</summary>
+public readonly struct DisplayCanvasKey : IEquatable<DisplayCanvasKey>
+{
+    public string OwnerKey { get; }
+    public string LogicalKey { get; }
+
+    public DisplayCanvasKey(string? ownerKey, string logicalKey)
+    {
+        OwnerKey = DisplayKitPolicy.NormalizeOwnerKey(ownerKey);
+        LogicalKey = logicalKey ?? "";
+    }
+
+    public bool Equals(DisplayCanvasKey other) =>
+        string.Equals(OwnerKey, other.OwnerKey, StringComparison.Ordinal) &&
+        string.Equals(LogicalKey, other.LogicalKey, StringComparison.Ordinal);
+
+    public override bool Equals(object? obj) => obj is DisplayCanvasKey other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            return (StringComparer.Ordinal.GetHashCode(OwnerKey) * 397) ^
+                   StringComparer.Ordinal.GetHashCode(LogicalKey);
+        }
+    }
+
+    public override string ToString() => $"{OwnerKey}:{LogicalKey}";
+}
+
+/// <summary>
+/// DisplayKit 画布生命周期与归属隔离注册表（纯逻辑，无 Unity / LabAPI 依赖，可供单元测试直接链接）：
+///   - 所有画布按 <see cref="DisplayCanvasKey"/>（创建者 Key + 逻辑 key）严格隔离，
+///     不同 Key 无法覆盖、更新、显隐、删除或清空彼此的画布；
+///   - 全局共享 <see cref="MaxManaged"/> 上限，同创建者替换自身已有画布在满额时仍允许；
+///   - 替换画布严格遵循「先创建并下发新画布，成功后再销毁旧画布」顺序，消除空窗并在新画布创建失败时完整保留旧画布。
+/// </summary>
+public sealed class DisplayKitCanvasRegistry<TCanvas> where TCanvas : class
+{
+    private readonly object _sync = new();
+    private readonly Dictionary<DisplayCanvasKey, TCanvas> _entries = new();
+
+    public int MaxManaged { get; }
+
+    public DisplayKitCanvasRegistry(int maxManaged = DisplayKitPolicy.MaxManagedCanvases)
+    {
+        MaxManaged = maxManaged <= 0 ? DisplayKitPolicy.MaxManagedCanvases : maxManaged;
+    }
+
+    /// <summary>当前全局托管画布总数（跨所有创建者）。</summary>
+    public int TotalCount
+    {
+        get
+        {
+            lock (_sync)
+                return _entries.Count;
+        }
+    }
+
+    /// <summary>按创建者查询画布（仅返回归属于 <paramref name="ownerKey"/> 的条目）。</summary>
+    public bool TryGet(string? ownerKey, string logicalKey, out TCanvas? canvas)
+    {
+        var composite = new DisplayCanvasKey(ownerKey, logicalKey);
+        lock (_sync)
+            return _entries.TryGetValue(composite, out canvas);
+    }
+
+    /// <summary>获取仅属于 <paramref name="ownerKey"/> 的全部画布（按逻辑键 Ordinal 排序）。</summary>
+    public List<TCanvas> SnapshotForOwner(string? ownerKey)
+    {
+        string normalizedOwner = DisplayKitPolicy.NormalizeOwnerKey(ownerKey);
+        var list = new List<KeyValuePair<string, TCanvas>>();
+        lock (_sync)
+        {
+            foreach (var kv in _entries)
+            {
+                if (string.Equals(kv.Key.OwnerKey, normalizedOwner, StringComparison.Ordinal))
+                    list.Add(new KeyValuePair<string, TCanvas>(kv.Key.LogicalKey, kv.Value));
+            }
+        }
+
+        list.Sort((a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
+        var result = new List<TCanvas>(list.Count);
+        for (int i = 0; i < list.Count; i++)
+            result.Add(list[i].Value);
+        return result;
+    }
+
+    /// <summary>
+    /// 创建或替换指定创建者名下的画布：
+    ///   1. 若非替换且全局已达 <see cref="MaxManaged"/>，直接拒绝且不调用 <paramref name="createAndSpawn"/>；
+    ///   2. 先调用 <paramref name="createAndSpawn"/> 创建并下发新画布，期间旧画布保持完好无空窗；
+    ///   3. 若创建失败（返回 null 或抛异常），旧画布原样保留且不触发 <paramref name="destroy"/>；
+    ///   4. 新画布就绪并原子切换入表后，再调用 <paramref name="destroy"/> 销毁旧画布。
+    /// </summary>
+    public bool TryShowOrReplace(
+        string? ownerKey,
+        string logicalKey,
+        Func<DisplayCanvasKey, TCanvas?> createAndSpawn,
+        Action<TCanvas> destroy,
+        out TCanvas? activeCanvas,
+        out bool replaced,
+        out bool limitReached)
+    {
+        if (createAndSpawn == null) throw new ArgumentNullException(nameof(createAndSpawn));
+        if (destroy == null) throw new ArgumentNullException(nameof(destroy));
+
+        var composite = new DisplayCanvasKey(ownerKey, logicalKey);
+        activeCanvas = null;
+        replaced = false;
+        limitReached = false;
+
+        lock (_sync)
+        {
+            bool exists = _entries.ContainsKey(composite);
+            if (!exists && _entries.Count >= MaxManaged)
+            {
+                limitReached = true;
+                return false;
+            }
+        }
+
+        // 先创建并下发新画布，期间旧画布保持存在（避免空窗；若创建失败或抛异常旧画布不受损）
+        TCanvas? created = createAndSpawn(composite);
+        if (created == null)
+            return false;
+
+        TCanvas? previous = null;
+        bool exceededOnCommit = false;
+        lock (_sync)
+        {
+            if (_entries.TryGetValue(composite, out TCanvas? existing))
+            {
+                previous = existing;
+                replaced = true;
+                _entries[composite] = created;
+            }
+            else if (_entries.Count >= MaxManaged)
+            {
+                exceededOnCommit = true;
+            }
+            else
+            {
+                _entries[composite] = created;
+            }
+        }
+
+        if (exceededOnCommit)
+        {
+            destroy(created);
+            limitReached = true;
+            return false;
+        }
+
+        if (previous != null)
+            destroy(previous);
+
+        activeCanvas = created;
+        return true;
+    }
+
+    /// <summary>仅允许创建者本人移除其名下指定键的画布。</summary>
+    public bool TryRemove(string? ownerKey, string logicalKey, out TCanvas? removed)
+    {
+        var composite = new DisplayCanvasKey(ownerKey, logicalKey);
+        lock (_sync)
+        {
+            if (!_entries.TryGetValue(composite, out removed))
+                return false;
+            _entries.Remove(composite);
+            return true;
+        }
+    }
+
+    /// <summary>按完整隔离键与条件原子摘除单个画布（用于 TTL 到期协程，防止误删已替换的新代画布）。</summary>
+    public bool TryRemoveIf(DisplayCanvasKey compositeKey, Func<TCanvas, bool> predicate, out TCanvas? removed)
+    {
+        if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+        lock (_sync)
+        {
+            if (!_entries.TryGetValue(compositeKey, out TCanvas? current) || !predicate(current))
+            {
+                removed = null;
+                return false;
+            }
+            _entries.Remove(compositeKey);
+            removed = current;
+            return true;
+        }
+    }
+
+    /// <summary>仅清空并摘除归属于 <paramref name="ownerKey"/> 的全部画布（绝不影响其它 Key 创建的画布）。</summary>
+    public List<TCanvas> ClearOwner(string? ownerKey)
+    {
+        string normalizedOwner = DisplayKitPolicy.NormalizeOwnerKey(ownerKey);
+        var toRemoveKeys = new List<DisplayCanvasKey>();
+        var removed = new List<TCanvas>();
+        lock (_sync)
+        {
+            foreach (var kv in _entries)
+            {
+                if (string.Equals(kv.Key.OwnerKey, normalizedOwner, StringComparison.Ordinal))
+                {
+                    toRemoveKeys.Add(kv.Key);
+                    removed.Add(kv.Value);
+                }
+            }
+
+            for (int i = 0; i < toRemoveKeys.Count; i++)
+                _entries.Remove(toRemoveKeys[i]);
+        }
+        return removed;
+    }
+
+    /// <summary>摘除满足条件的全局画布（用于玩家断连回收、回合重置等系统生命周期清理）。</summary>
+    public List<TCanvas> RemoveWhere(Func<TCanvas, bool> predicate)
+    {
+        if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+        var toRemoveKeys = new List<DisplayCanvasKey>();
+        var removed = new List<TCanvas>();
+        lock (_sync)
+        {
+            foreach (var kv in _entries)
+            {
+                if (predicate(kv.Value))
+                {
+                    toRemoveKeys.Add(kv.Key);
+                    removed.Add(kv.Value);
+                }
+            }
+
+            for (int i = 0; i < toRemoveKeys.Count; i++)
+                _entries.Remove(toRemoveKeys[i]);
+        }
+        return removed;
+    }
+
+    /// <summary>摘除并返回全部画布（用于插件停用 / 重载）。</summary>
+    public List<TCanvas> ClearAll()
+    {
+        lock (_sync)
+        {
+            var all = new List<TCanvas>(_entries.Values);
+            _entries.Clear();
+            return all;
+        }
     }
 }

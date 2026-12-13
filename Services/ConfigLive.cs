@@ -106,6 +106,7 @@ public static class ConfigReloadDiff
         "log_directory",
         "auto_update_check",
         "auto_update_install",
+        "auto_update_compat_allow_prerelease",
         "auto_update_check_interval_hours",
     };
 

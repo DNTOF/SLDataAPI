@@ -125,9 +125,17 @@ public class Config
     /// 已签名时要求新文件公钥令牌与当前一致（防篡改）。
     /// 稳定版策略：只自动接受稳定版——预发布版本（GitHub prerelease/draft 标记，
     /// 或 tag 含 beta/alpha/rc/preview/dev 等标识）不会自动下载。
-    /// 关闭时仅日志提示，需手动更新。启动检查与周期检查共用本开关。
+    /// 关闭时仅日志提示，需手动更新。启动检查、周期检查与 15.0 兼容自愈逻辑共用本开关。
     /// </summary>
     public bool AutoUpdateInstall { get; set; } = true;
+
+    /// <summary>
+    /// 【15.0 兼容自愈专用】当 <see cref="AutoUpdateInstall"/> 开启且检测到当前构建与 SCP:SL 15.0 运行时不兼容时，
+    /// 是否允许兼容自愈通道安装 GitHub 上的预发布（prerelease）兼容构建。
+    /// 默认 <c>false</c>（仅安装正式版）；关闭时若仅有预发布兼容构建，仅打告警提示手动下载或显式开启本项。
+    /// 常规周期/启动更新检查仍严格保持仅正式版策略，不受本项影响。
+    /// </summary>
+    public bool AutoUpdateCompatAllowPrerelease { get; set; } = false;
 
     /// <summary>
     /// 两次更新检查的最小间隔（小时）。启动与周期复查共用：距上次检查不足则跳过，

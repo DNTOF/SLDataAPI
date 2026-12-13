@@ -210,15 +210,8 @@ public static class TlsCertificateService
         Source = source;
     }
 
-    private static void WriteAtomic(string path, byte[] data)
-    {
-        string tmp = path + ".tmp";
-        File.WriteAllBytes(tmp, data);
-        PathPermissionHardener.TryHardenSensitiveFile(tmp);
-        if (File.Exists(path)) File.Delete(path);
-        File.Move(tmp, path);
-        PathPermissionHardener.TryHardenSensitiveFile(path);
-    }
+    private static void WriteAtomic(string path, byte[] data) =>
+        PathPermissionHardener.WriteSensitiveFileAtomically(path, data);
 
     private static string NewPassword()
     {

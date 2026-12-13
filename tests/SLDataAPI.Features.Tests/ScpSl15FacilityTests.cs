@@ -615,4 +615,16 @@ public sealed class ScpSl15FacilityTests
         Assert.True(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(9999f, out float cdMax));
         Assert.Equal(ScpSl15FacilityLogic.MaxIntercomCooldownSeconds, cdMax);
     }
+
+    [Fact]
+    public void IntercomDisplayText_StripsTmpRichTextTagsAndUnicodeCfChars()
+    {
+        string raw = "\uFEFF<size=800><color=red>设施广播</color></size><sprite=1>\u200B\u202E\u2066状态\u2069";
+        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(raw, out string clean));
+        Assert.Equal("设施广播状态", clean);
+
+        // 零宽拆分标签绕过与未闭合标签
+        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText("<v\u200Boffset=999>警告</voffset> <size=99", out string clean2));
+        Assert.Equal("警告 ＜size=99", clean2);
+    }
 }

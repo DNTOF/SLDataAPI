@@ -47,7 +47,7 @@ public sealed class DangerFileResult
         new DangerFileResult(status, false, message, code, data);
 
     public static DangerFileResult InternalError(string message) =>
-        new DangerFileResult(500, false, message, Localization.CodeInternalError, null);
+        new DangerFileResult(500, false, ErrorMessageSanitizer.SanitizeForClient(message), Localization.CodeInternalError, null);
 }
 
 /// <summary>
@@ -120,7 +120,7 @@ public static class DangerFileService
         }
         catch (Exception ex)
         {
-            error = Localization.F("路径格式非法: {0}", "Invalid path format: {0}", ex.Message);
+            error = Localization.F("路径格式非法: {0}", "Invalid path format: {0}", ErrorMessageSanitizer.SanitizeException(ex));
             return false;
         }
     }

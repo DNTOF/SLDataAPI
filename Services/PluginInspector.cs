@@ -141,7 +141,7 @@ public sealed class PluginOperationResult
         string code,
         object? data = null,
         PluginInspectResult? inspect = null) =>
-        new PluginOperationResult(status, false, message, code, data, inspect, null);
+        new PluginOperationResult(status, false, ErrorMessageSanitizer.SanitizeForClient(message), code, data, inspect, null);
 
     public static PluginOperationResult FromDangerFileResult(DangerFileResult res) =>
         new PluginOperationResult(res.Status, res.Success, res.Message, res.Code, res.Data);

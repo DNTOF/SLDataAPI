@@ -60,9 +60,9 @@ public static class ApiKeyCreateDelivery
         {
             Directory.CreateDirectory(configDir);
             PathPermissionHardener.TryHardenDirectory(configDir);
-            File.WriteAllText(filePath, plaintext ?? "", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            // ACL/chmod 失败不得阻断创建（mono/Wine/受限 FS）
-            TryTightenOnceFileAcl(filePath);
+            byte[] payload = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(plaintext ?? "");
+            // 先以收紧权限（Unix 0600 / Windows DACL）创建空临时文件再写入明文，消除写前权限暴露窗口
+            PathPermissionHardener.WriteSensitiveFileAtomically(filePath, payload);
             return true;
         }
         catch (Exception)

@@ -39,6 +39,10 @@
     <Compile Include="..\..\Services\FileUploadSessions.cs" Link="FileUploadSessions.cs" />
     <Compile Include="..\..\Services\TlsPolicy.cs" Link="TlsPolicy.cs" />
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
+    <Compile Include="..\..\Services\ErrorMessageSanitizer.cs" Link="ErrorMessageSanitizer.cs" />
+    <Compile Include="..\..\Services\LogSanitizer.cs" Link="LogSanitizer.cs" />
+    <Compile Include="..\..\Services\RichTextSanitizer.cs" Link="RichTextSanitizer.cs" />
+    <Compile Include="..\..\Services\OutboundUrlGuard.cs" Link="OutboundUrlGuard.cs" />
     <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
     <Compile Include="..\..\Services\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
   </ItemGroup>

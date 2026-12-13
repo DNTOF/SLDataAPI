@@ -277,6 +277,81 @@ public sealed class TlsCertificateServiceTests : IDisposable
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(TlsCertificateService.PfxPath));
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(TlsCertificateService.PasswordPath));
     }
+
+    [Fact]
+    public void WriteSensitiveFileAtomicallyCore_HardensTempFileBeforeWritingSecretPayload()
+    {
+        var steps = new List<string>();
+        string target = Path.Combine(Dir(), TlsCertificateService.PasswordFileName);
+        byte[] secret = System.Text.Encoding.ASCII.GetBytes("top-secret-tls-password");
+
+        PathPermissionHardener.WriteSensitiveFileAtomicallyCore(
+            target,
+            secret,
+            createEmptyTemp: tmp => steps.Add("create:" + Path.GetFileName(tmp)),
+            hardenBeforeWrite: tmp => steps.Add("harden_before:" + Path.GetFileName(tmp)),
+            writePayload: (tmp, data) => steps.Add($"write:{Path.GetFileName(tmp)}:{data.Length}"),
+            replaceTarget: (tmp, dst) => steps.Add($"move:{Path.GetFileName(tmp)}->{Path.GetFileName(dst)}"),
+            hardenAfterReplace: dst => steps.Add("harden_after:" + Path.GetFileName(dst)),
+            cleanupTempOnFailure: tmp => steps.Add("cleanup:" + Path.GetFileName(tmp)));
+
+        Assert.Equal(
+            new[]
+            {
+                "create:sld_tls.pwd.tmp",
+                "harden_before:sld_tls.pwd.tmp",
+                $"write:sld_tls.pwd.tmp:{secret.Length}",
+                "move:sld_tls.pwd.tmp->sld_tls.pwd",
+                "harden_after:sld_tls.pwd",
+            },
+            steps);
+    }
+
+    [Fact]
+    public void WriteSensitiveFileAtomicallyCore_WriteFailure_CleansTempWithoutTouchingTarget()
+    {
+        var steps = new List<string>();
+        string target = Path.Combine(Dir(), TlsCertificateService.PasswordFileName);
+
+        Assert.Throws<IOException>(() => PathPermissionHardener.WriteSensitiveFileAtomicallyCore(
+            target,
+            new byte[] { 1, 2, 3 },
+            createEmptyTemp: _ => steps.Add("create"),
+            hardenBeforeWrite: _ => steps.Add("harden_before"),
+            writePayload: (_, _) => { steps.Add("write_fail"); throw new IOException("disk full"); },
+            replaceTarget: (_, _) => steps.Add("move"),
+            hardenAfterReplace: _ => steps.Add("harden_after"),
+            cleanupTempOnFailure: _ => steps.Add("cleanup")));
+
+        Assert.Equal(new[] { "create", "harden_before", "write_fail", "cleanup" }, steps);
+    }
+
+    [Fact]
+    public void OnUnix_CreateHardenedEmptySensitiveFile_Is0600AndEmptyBeforeAnySecretIsWritten_AndRefusesSymlink()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        string dir = Dir();
+        Directory.CreateDirectory(dir);
+        string tmpPwd = Path.Combine(dir, TlsCertificateService.PasswordFileName + ".tmp");
+
+        PathPermissionHardener.CreateHardenedEmptySensitiveFile(tmpPwd);
+        Assert.True(File.Exists(tmpPwd));
+        Assert.Equal(0L, new FileInfo(tmpPwd).Length);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(tmpPwd));
+
+        // 若 .tmp 路径被预置为符号链接，必须拒绝写入
+        File.Delete(tmpPwd);
+        string decoy = Path.Combine(_root, "decoy.txt");
+        File.WriteAllText(decoy, "untouched");
+        File.CreateSymbolicLink(tmpPwd, decoy);
+
+        Assert.Throws<IOException>(() =>
+            PathPermissionHardener.WriteSensitiveFileAtomically(
+                Path.Combine(dir, TlsCertificateService.PasswordFileName),
+                System.Text.Encoding.ASCII.GetBytes("secret")));
+        Assert.Equal("untouched", File.ReadAllText(decoy));
+    }
 }
 
 /// <summary>同端口 TLS 嗅探与服务端握手：用生成的自签证书在回环地址上完成真实握手并校验指纹固定。</summary>

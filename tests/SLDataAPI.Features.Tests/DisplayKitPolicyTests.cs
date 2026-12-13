@@ -326,4 +326,145 @@ public class DisplayKitPolicyTests
         Assert.StartsWith(new string('A', 120) + "...", summarized);
         Assert.Contains("300 chars", summarized);
     }
+
+    [Fact]
+    public void TrySanitizeText_StripsTmpRichTextTagsNestedBypassAndUnicodeCfChars()
+    {
+        string raw = "\uFEFF<size=9999><color=#FF0000>警报</color></size><sprite=0><voffset=500>内容</voffset>\u200B\u202E\u2066\u2069";
+        Assert.True(DisplayKitPolicy.TrySanitizeText(raw, allowEmpty: false, out string clean));
+        Assert.Equal("警报内容", clean);
+
+        // 零宽字符拆标签 + 嵌套标签拼合绕过全部拦截
+        string bypass = "<si\u200Bze=999>A</size><<size=1>color=red>B</color>";
+        Assert.True(DisplayKitPolicy.TrySanitizeText(bypass, allowEmpty: false, out string cleanBypass));
+        Assert.Equal("AB", cleanBypass);
+
+        // 普通比较符号保留，未闭合标签起始符转义
+        Assert.True(DisplayKitPolicy.TrySanitizeText("HP < 50 且 <size=999", allowEmpty: false, out string mathAndUnclosed));
+        Assert.Equal("HP < 50 且 ＜size=999", mathAndUnclosed);
+
+        // 纯不可见 Cf 字符或纯标签文本（allowEmpty=false）被拒
+        Assert.False(DisplayKitPolicy.TrySanitizeText("\u200B\u200C\u200D\u202E\uFEFF", allowEmpty: false, out _));
+        Assert.False(DisplayKitPolicy.TrySanitizeText("<size=999><color=red></color></size>", allowEmpty: false, out _));
+    }
+
+    [Fact]
+    public void CanvasRegistry_IsolatesKeysByOwner_CannotOverwriteUpdateRemoveOrClearOthers()
+    {
+        var reg = new DisplayKitCanvasRegistry<string>(maxManaged: 16);
+        var destroyed = new System.Collections.Generic.List<string>();
+
+        // Key A 创建 "banner"
+        Assert.True(reg.TryShowOrReplace("key-a", "banner", _ => "canvas-A-1", destroyed.Add, out string? cA, out bool repA, out _));
+        Assert.Equal("canvas-A-1", cA);
+        Assert.False(repA);
+
+        // Key B 使用同名 "banner" 创建：不会覆盖 Key A 的画布，而是隔离为独立条目
+        Assert.True(reg.TryShowOrReplace("key-b", "banner", _ => "canvas-B-1", destroyed.Add, out string? cB, out bool repB, out _));
+        Assert.Equal("canvas-B-1", cB);
+        Assert.False(repB);
+        Assert.Empty(destroyed);
+        Assert.Equal(2, reg.TotalCount);
+
+        // Key C 不能读取或删除 Key A 的 "banner"
+        Assert.False(reg.TryGet("key-c", "banner", out _));
+        Assert.False(reg.TryRemove("key-c", "banner", out _));
+        Assert.True(reg.TryGet("key-a", "banner", out string? stillA));
+        Assert.Equal("canvas-A-1", stillA);
+
+        // Key B 的 list 仅包含 Key B 自己的画布
+        Assert.Equal(new[] { "canvas-B-1" }, reg.SnapshotForOwner("key-b"));
+        Assert.Equal(new[] { "canvas-A-1" }, reg.SnapshotForOwner("key-a"));
+
+        // Key B 清空仅删除 Key B 的画布，绝不影响 Key A
+        var clearedB = reg.ClearOwner("key-b");
+        Assert.Equal(new[] { "canvas-B-1" }, clearedB);
+        Assert.Equal(1, reg.TotalCount);
+        Assert.True(reg.TryGet("key-a", "banner", out string? afterClearA));
+        Assert.Equal("canvas-A-1", afterClearA);
+
+        // Key A 删除自己的画布成功
+        Assert.True(reg.TryRemove("key-a", "banner", out string? removedA));
+        Assert.Equal("canvas-A-1", removedA);
+        Assert.Equal(0, reg.TotalCount);
+    }
+
+    [Fact]
+    public void CanvasRegistry_ReplaceCreatesNewBeforeDestroyingOld_AndKeepsOldOnFailure()
+    {
+        var reg = new DisplayKitCanvasRegistry<string>(maxManaged: 1);
+        var events = new System.Collections.Generic.List<string>();
+
+        // 先占满容量（1/1）
+        Assert.True(reg.TryShowOrReplace(
+            "key-a",
+            "hud",
+            _ => { events.Add("create:v1"); return "v1"; },
+            old => events.Add("destroy:" + old),
+            out _,
+            out bool rep1,
+            out bool lim1));
+        Assert.False(rep1);
+        Assert.False(lim1);
+
+        // 不同 Key 新增受全局上限拦截
+        Assert.False(reg.TryShowOrReplace(
+            "key-b",
+            "hud",
+            _ => { events.Add("create:should-not-run"); return "b1"; },
+            old => events.Add("destroy:" + old),
+            out _,
+            out _,
+            out bool limB));
+        Assert.True(limB);
+
+        // 同 Key 满额替换：必须先创建 v2，成功后再销毁 v1（消除空窗）
+        events.Clear();
+        Assert.True(reg.TryShowOrReplace(
+            "key-a",
+            "hud",
+            _ =>
+            {
+                // 创建期间旧画布 v1 必须仍在表中且未被销毁
+                Assert.True(reg.TryGet("key-a", "hud", out string? duringCreate));
+                Assert.Equal("v1", duringCreate);
+                events.Add("create:v2");
+                return "v2";
+            },
+            old => events.Add("destroy:" + old),
+            out string? activeV2,
+            out bool rep2,
+            out bool lim2));
+        Assert.Equal("v2", activeV2);
+        Assert.True(rep2);
+        Assert.False(lim2);
+        Assert.Equal(new[] { "create:v2", "destroy:v1" }, events);
+
+        // 新画布创建失败（返回 null 或抛异常）：旧画布 v2 必须保持完好，不触发 destroy
+        events.Clear();
+        Assert.False(reg.TryShowOrReplace(
+            "key-a",
+            "hud",
+            _ => { events.Add("create:v3-null"); return null; },
+            old => events.Add("destroy:" + old),
+            out _,
+            out _,
+            out _));
+        Assert.Equal(new[] { "create:v3-null" }, events);
+        Assert.True(reg.TryGet("key-a", "hud", out string? preserved1));
+        Assert.Equal("v2", preserved1);
+
+        events.Clear();
+        Assert.Throws<InvalidOperationException>(() => reg.TryShowOrReplace(
+            "key-a",
+            "hud",
+            _ => { events.Add("create:v4-throw"); throw new InvalidOperationException("spawn failed"); },
+            old => events.Add("destroy:" + old),
+            out _,
+            out _,
+            out _));
+        Assert.Equal(new[] { "create:v4-throw" }, events);
+        Assert.True(reg.TryGet("key-a", "hud", out string? preserved2));
+        Assert.Equal("v2", preserved2);
+    }
 }

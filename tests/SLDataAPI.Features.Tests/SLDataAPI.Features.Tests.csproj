@@ -26,6 +26,10 @@
     <Compile Include="..\..\Services\ChaosCarStateProbe.cs" Link="ChaosCarStateProbe.cs" />
     <Compile Include="..\..\Services\ScpSl15FacilityLogic.cs" Link="ScpSl15FacilityLogic.cs" />
     <Compile Include="..\..\Services\DisplayKitPolicy.cs" Link="DisplayKitPolicy.cs" />
+    <Compile Include="..\..\Services\RichTextSanitizer.cs" Link="RichTextSanitizer.cs" />
+    <Compile Include="..\..\Services\CassiePolicy.cs" Link="CassiePolicy.cs" />
+    <Compile Include="..\..\Services\ErrorMessageSanitizer.cs" Link="ErrorMessageSanitizer.cs" />
+    <Compile Include="..\..\Capture\CommandOutputCaptureRouter.cs" Link="CommandOutputCaptureRouter.cs" />
     <Compile Include="..\..\Services\ScpSl15DamageInfo.cs" Link="ScpSl15DamageInfo.cs" />
     <Compile Include="..\..\Services\LandlineCallProbe.cs" Link="LandlineCallProbe.cs" />
     <Compile Include="..\..\Services\HitboxFineEventQueue.cs" Link="HitboxFineEventQueue.cs" />

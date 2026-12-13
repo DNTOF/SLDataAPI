@@ -106,7 +106,7 @@ public static partial class ControlController
                 "/control/admin/state" => PlayerAction(body, "state"),
 #if SCPSL15
                 "/control/admin/outline" => PlayerOutlineAction(body),
-                "/control/admin/display" => DisplayAction(body),
+                "/control/admin/display" => DisplayAction(body, actor),
 #endif
                 // SERVER · Broadcasting / Staff Chat
                 "/control/broadcast" => BroadcastAction(body),
@@ -121,7 +121,7 @@ public static partial class ControlController
                 "/control/map/export" => MapExportAction(),
                 "/control/map/seed" => MapSeedAction(),
                 "/control/map/status" => MapStatusAction(),
-                "/control/cassie" => CassieAction(body),
+                "/control/cassie" => CassieAction(body, actor),
                 // 扩展
                 "/control/console/command" => RunCommand(body),
                 "/control/plugins" => PluginsAction(body),
@@ -392,32 +392,25 @@ public static partial class ControlController
 
         Log.Info($"[SLDataAPI][Control] 执行服务器命令: {req.command}");
 
-        // 命令执行窗口内捕获控制台输出（普通命令的响应走 AddLog 管线；
-        // 点命令的响应由 ExecuteConsoleCommand 直接返回，不经过管线）
-        CommandOutputCapture.BeginCapture();
+        // 在 Unity 主线程命令执行上下文内开启发送者/线程隔离捕获，避免排队期间无关日志混入及并发串号
         string output = "";
-        string consoleOutput;
+        string consoleOutput = "";
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        try
-        {
-            output = MainThreadExecutor.RunOnMainThread(
-                () => ExecuteConsoleCommand(req.command),
-                out var err);
-            sw.Stop();
-            if (err != null)
-            {
-                Log.Error($"[SLDataAPI][Control] 命令执行失败（{sw.ElapsedMilliseconds}ms）: {err.GetType().Name}: {err.Message}");
-                return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message), code: Localization.CodeOperationFailed));
-            }
-        }
-        finally
-        {
-            consoleOutput = CommandOutputCapture.EndCapture();
-        }
+        var (cmdOutput, cmdConsole) = MainThreadExecutor.RunOnMainThread(
+            () => ExecuteConsoleCommandWithCapture(req.command),
+            out var err);
         sw.Stop();
+        if (err != null)
+        {
+            Log.Error($"[SLDataAPI][Control] 命令执行失败（{sw.ElapsedMilliseconds}ms）: {err.GetType().Name}: {err.Message}");
+            return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message), code: Localization.CodeOperationFailed));
+        }
+
+        output = cmdOutput ?? "";
+        consoleOutput = cmdConsole ?? "";
 
         // 全链路诊断（不受 debug 开关限制——控制台回显是核心功能，问题要能一眼定位）
-        LogNoiseService.Verbose($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output?.Length ?? 0}，console 长度 {consoleOutput?.Length ?? 0}");
+        LogNoiseService.Verbose($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output.Length}，console 长度 {consoleOutput.Length}");
 
         return (200, Json(true, Localization.T("已执行", "Executed"), new { output, console = consoleOutput }));
     }
@@ -425,16 +418,16 @@ public static partial class ControlController
     private static readonly char[] SpaceSeparator = { ' ' };
 
     /// <summary>
-    /// 远程控制通道执行服务器控制台命令的唯一入口：先过管理 CLI 硬拒绝，再进入实际执行。
+    /// 远程控制通道执行服务器控制台命令的唯一入口：先过管理 CLI 硬拒绝，再在主线程隔离上下文内捕获本次执行回显。
     /// </summary>
-    private static string ExecuteConsoleCommand(string command)
+    private static (string Output, string ConsoleOutput) ExecuteConsoleCommandWithCapture(string command)
     {
         // 兜底：任何走到这里的命令都来自远程控制通道（HTTP /control/* 与 WS call 同源），
         // 管理 CLI 在此二次硬拦，并标记远程执行上下文。
         if (RemoteCommandGuard.IsManagementCommand(command))
         {
             Log.Warn($"[SLDataAPI][Control] 已拒绝远程执行 SLDataAPI 管理命令（兜底）: {command}");
-            return RemoteCommandGuard.RemoteDenyMessage;
+            return (RemoteCommandGuard.RemoteDenyMessage, "");
         }
 
         using var remoteScope = RemoteCommandGuard.RemoteExecutionScope.Enter();
@@ -448,33 +441,43 @@ public static partial class ControlController
     /// （旧版可用是 EXILED 补丁的副作用，迁移 LabAPI 后消失）。
     /// 这里直接在 QueryProcessor.DotCommandHandler 上以主机玩家身份执行，
     /// 复刻原生 ProcessGameConsoleQuery 的语义（含 LabAPI 命令事件），响应文本直接返回。
+    /// 普通命令使用独立 <see cref="global::ServerConsoleSender"/> 实例，配合 <see cref="CommandOutputCapture.BeginSession"/>
+    /// 按发送者与执行线程隔离回显，防止无关控制台输出混入。
     /// </summary>
-    private static string ExecuteConsoleCommandCore(string command)
+    private static (string Output, string ConsoleOutput) ExecuteConsoleCommandCore(string command)
     {
         string trimmed = command.TrimStart();
         if (!trimmed.StartsWith(".") || trimmed.Length <= 1)
-            return Server.RunCommand(command); // 普通命令：原有路径（AddLog/Respond 管线回显）
+        {
+            var consoleSender = new global::ServerConsoleSender();
+            using var capture = CommandOutputCapture.BeginSession(consoleSender);
+            string directOut = Server.RunCommand(command, consoleSender);
+            string captured = capture.Complete();
+            return (directOut ?? "", captured);
+        }
 
         string[] array = trimmed.Substring(1).Trim().Split(SpaceSeparator, StringSplitOptions.RemoveEmptyEntries);
         if (array.Length == 0)
-            return Localization.T("命令为空", "Command is empty");
+            return (Localization.T("命令为空", "Command is empty"), "");
 
         bool found = QueryProcessor.DotCommandHandler.TryGetCommand(array[0], out var dotCommand);
         var arguments = new ArraySegment<string>(array, 1, array.Length - 1);
 
         // 原生玩家路径以玩家身份执行（大量插件命令会取 sender.Player），专用服用主机玩家等效代替
         if (!ReferenceHub.TryGetLocalHub(out var hub) || hub == null)
-            return Localization.T("主机玩家不存在，无法以玩家身份执行点命令",
-                "The host player does not exist; cannot execute dot commands as a player");
+            return (Localization.T("主机玩家不存在，无法以玩家身份执行点命令",
+                "The host player does not exist; cannot execute dot commands as a player"), "");
         var sender = new PlayerCommandSender(hub);
+
+        using var dotCapture = CommandOutputCapture.BeginSession(sender);
 
         // 与原生路径一致：触发 LabAPI 命令事件（监听/审计命令的插件可见）
         var executing = new CommandExecutingEventArgs(sender, CommandType.Client, found, dotCommand, arguments);
         LabApi.Events.Handlers.ServerEvents.OnCommandExecuting(executing);
         if (!executing.IsAllowed)
-            return "Command execution failed! Reason: Forcefully cancelled by a plugin.";
+            return ("Command execution failed! Reason: Forcefully cancelled by a plugin.", dotCapture.Complete());
         if (!executing.CommandFound)
-            return $"Command {array[0]} does not exist!";
+            return ($"Command {array[0]} does not exist!", dotCapture.Complete());
 
         arguments = executing.Arguments;
         dotCommand = executing.Command!;
@@ -489,12 +492,12 @@ public static partial class ControlController
         catch (Exception ex)
         {
             success = false;
-            response = "Command execution failed! Error: " + ex.Message;
+            response = "Command execution failed! Error: " + ErrorMessageSanitizer.SanitizeException(ex);
         }
 
         LabApi.Events.Handlers.ServerEvents.OnCommandExecuted(
             new CommandExecutedEventArgs(sender, CommandType.Client, dotCommand, arguments, success, response));
-        return response;
+        return (response ?? "", dotCapture.Complete());
     }
 
     /// <summary>去除客户端控制台的 rich text 标签（对应原生 CloseAllRichTextTags，避免 WebUI 显示原始标签）。</summary>
@@ -593,13 +596,13 @@ public static partial class ControlController
                 }
 
                 case "msg":
-                    if (string.IsNullOrWhiteSpace(req.message))
-                        throw new InvalidOperationException(Localization.T("缺少 message 字段", "Missing message field"));
+                    if (!ControlMessageValidation.TryValidateAndSanitizeMessage(req.message, out string cleanPlayerMsg, out string playerMsgErr))
+                        throw new InvalidOperationException(playerMsgErr);
                     float dur = ControlMessageValidation.ClampDurationSeconds(req.duration_seconds);
                     if (req.msg_type == "broadcast")
-                        player.SendBroadcast(req.message, (ushort)Math.Ceiling(dur));
+                        player.SendBroadcast(cleanPlayerMsg, (ushort)Math.Ceiling(dur));
                     else
-                        player.SendHint(req.message, dur);
+                        player.SendHint(cleanPlayerMsg, dur);
                     break;
 
                 case "effect":
@@ -734,7 +737,7 @@ public static partial class ControlController
     private static (int, string) BroadcastAction(string body)
     {
         var req = Parse<BroadcastRequest>(body);
-        if (!ControlMessageValidation.TryValidateMessage(req?.message, out string msgErr))
+        if (!ControlMessageValidation.TryValidateAndSanitizeMessage(req?.message, out string cleanMessage, out string msgErr))
             return (400, Json(false, msgErr));
 
         float dur = ControlMessageValidation.ClampDurationSeconds(req!.duration_seconds);
@@ -745,7 +748,7 @@ public static partial class ControlController
         {
             // LabAPI 1.1.7：Server.SendBroadcast(message, duration, flags=Normal, shouldClearPrevious)
             // 等价于 RA Broadcasting，发到全体在线玩家（Broadcast.Singleton.RpcAddElement）。
-            Server.SendBroadcast(req.message, seconds, shouldClearPrevious: clear);
+            Server.SendBroadcast(cleanMessage, seconds, shouldClearPrevious: clear);
         }, out var err);
 
         if (err != null)
@@ -763,7 +766,7 @@ public static partial class ControlController
     private static (int, string) StaffChatAction(string body)
     {
         var req = Parse<StaffChatRequest>(body);
-        if (!ControlMessageValidation.TryValidateMessage(req?.message, out string msgErr))
+        if (!ControlMessageValidation.TryValidateAndSanitizeMessage(req?.message, out string cleanMessage, out string msgErr))
             return (400, Json(false, msgErr));
 
         bool silent = req!.is_silent;
@@ -776,7 +779,7 @@ public static partial class ControlController
 
             // LabAPI 1.1.7：SendAdminChatMessage 过滤 ReadyList 中具备 AdminChat 权限的玩家，
             // 走 EncryptedChannel.AdminChat（RA Staff Chat）。isSilent=true 时不附带屏幕广播提示。
-            Server.SendAdminChatMessage(req.message, isSilent: silent);
+            Server.SendAdminChatMessage(cleanMessage, isSilent: silent);
         }, out var err);
 
         if (err != null)
@@ -825,7 +828,34 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // /control/cassie
     // ------------------------------------------------------------------
-    private static (int, string) CassieAction(string body)
+    private static readonly CassieAdmissionGuard CassieGuard = new();
+
+    /// <summary>插件停用时清空 CASSIE 按 Key 限频计数。</summary>
+    public static void ResetCassieGuard() => CassieGuard.Reset();
+
+    /// <summary>统计游戏当前全局待播 CASSIE 队列条目数（仅在 Unity 主线程调用，兼容 14.x 与 15.0）。</summary>
+    private static int CountPendingCassieAnnouncements()
+    {
+        try
+        {
+            var preview = global::Cassie.CassieAnnouncementDispatcher.AllAnnouncementsPreview;
+            if (preview == null)
+                return 0;
+            int count = 0;
+            foreach (var ann in preview)
+            {
+                if (ann != null)
+                    count++;
+            }
+            return count;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static (int, string) CassieAction(string body, string? actor)
     {
         var req = Parse<CassieRequest>(body);
 #if SCPSL15
@@ -852,16 +882,32 @@ public static partial class ControlController
 
         if (req == null || string.IsNullOrWhiteSpace(req.message))
             return (400, Json(false, Localization.T("缺少 message 字段", "Missing message field"), code: Localization.CodeInvalidArgument));
-        if (req.message.Length > 500)
-            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 500）",
-                "message is too long ({0} characters; limit 500)", req.message.Length), code: Localization.CodeInvalidArgument));
+        if (req.message.Length > CassiePolicy.MaxMessageLength)
+            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 {1}）",
+                "message is too long ({0} characters; limit {1})", req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
+        if (!CassiePolicy.TrySanitizeTranslation(req.translation, out string translation, out string transErr))
+            return (400, Json(false, transErr,
+                new { code = CassiePolicy.CodeInvalidTranslation, max_length = CassiePolicy.MaxTranslationLength },
+                code: CassiePolicy.CodeInvalidTranslation));
         if (!ScpSl15FacilityLogic.TryNormalizeCassieParams(req.priority, req.glitch_scale, out float priority, out float glitchScale))
             return (400, Json(false, Localization.T("无效的 priority 或 glitch_scale 数值",
                 "Invalid priority or glitch_scale value"), code: Localization.CodeInvalidArgument));
 
-        MainThreadExecutor.RunOnMainThread(() =>
+        var (cassieStatus, cassieJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
-            string translation = (req.translation ?? "").Trim();
+            int pending = CountPendingCassieAnnouncements();
+            CassieAdmissionDecision admission = CassieGuard.TryAdmit(actor, pending);
+            if (!admission.Allowed)
+            {
+                return (admission.Status, Json(false, admission.Message, new
+                {
+                    code = admission.Code,
+                    pending = admission.PendingCount,
+                    max_pending = admission.MaxPending,
+                    retry_after_seconds = admission.RetryAfterSeconds,
+                }, code: admission.Code));
+            }
+
             var subtitleMode = ScpSl15FacilityLogic.SelectCassieSubtitleMode(translation, req.isSubtitles);
             if (subtitleMode == CassieSubtitleSelection.Custom)
             {
@@ -880,39 +926,59 @@ public static partial class ControlController
                     playBackground: req.isNoisy);
                 LabApi.Features.Wrappers.Announcer.Message(payload, priority: priority, glitchScale: glitchScale);
             }
+
+            return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
         }, out var err);
 
         if (err != null)
             return (400, Json(false, err.Message));
 
-        return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
+        return (cassieStatus, cassieJson);
 #else
         if (req == null || string.IsNullOrWhiteSpace(req.message))
             return (400, Json(false, Localization.T("缺少 message 字段", "Missing message field"), code: Localization.CodeInvalidArgument));
-        if (req.message.Length > 500)
-            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 500）",
-                "message is too long ({0} characters; limit 500)", req.message.Length), code: Localization.CodeInvalidArgument));
+        if (req.message.Length > CassiePolicy.MaxMessageLength)
+            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 {1}）",
+                "message is too long ({0} characters; limit {1})", req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
+        if (!CassiePolicy.TrySanitizeTranslation(req.translation, out string translation, out string transErr))
+            return (400, Json(false, transErr,
+                new { code = CassiePolicy.CodeInvalidTranslation, max_length = CassiePolicy.MaxTranslationLength },
+                code: CassiePolicy.CodeInvalidTranslation));
 
-        MainThreadExecutor.RunOnMainThread(() =>
+        var (cassieStatus, cassieJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
+            int pending = CountPendingCassieAnnouncements();
+            CassieAdmissionDecision admission = CassieGuard.TryAdmit(actor, pending);
+            if (!admission.Allowed)
+            {
+                return (admission.Status, Json(false, admission.Message, new
+                {
+                    code = admission.Code,
+                    pending = admission.PendingCount,
+                    max_pending = admission.MaxPending,
+                    retry_after_seconds = admission.RetryAfterSeconds,
+                }, code: admission.Code));
+            }
+
             // LabAPI 1.1.7 把 Cassie.Message(msg, isHeld, isNoisy, isSubtitles) 标记为错误级过时
             // （新版游戏 CASSIE 已改为 TTS 队列体系），这里用官方推荐的非过时重载：
             //   - 无 translation：isNoisy → playBackground；isHeld/isSubtitles 在新 API 中无对应开关（忽略）
             //   - 有 translation：message 播报原文（含 PITCH_0.5 等音效代码），translation 作为字幕文本
             //     （纯文本，不解析音效代码）——实现"英文播报 + 中文字幕"
-            string translation = (req.translation ?? "").Trim();
             LabApi.Features.Wrappers.Announcer.Message(
                 req.message,
                 translation,
                 playBackground: req.isNoisy,
                 priority: 0f,
                 glitchScale: 1f);
+
+            return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
         }, out var err);
 
         if (err != null)
             return (400, Json(false, err.Message));
 
-        return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
+        return (cassieStatus, cassieJson);
 #endif
     }
 
@@ -964,26 +1030,17 @@ public static partial class ControlController
         string action = req.action.ToLowerInvariant();
 
         // fetch 走服务器命令通道（.m fetch）—— 复用命令输出捕获，
-        // YAML 解析由 SLPlayer 自己完成，这里不重复实现
+        // YAML 解析由 SLPlayer 自己完成，这里不重复实现；
+        // 发起命令前通过 OutboundUrlGuard 完成 URL 语法、全部 DNS 地址与逐跳重定向 SSRF 防护校验。
         if (action == "fetch")
         {
-            if (string.IsNullOrWhiteSpace(req.url))
-                return (400, Json(false, Localization.T("缺少 url 字段", "Missing url field"), code: Localization.CodeInvalidArgument));
-            // 防命令注入：URL 会拼进控制台命令，必须是合法 http(s) 绝对地址，
-            // 且不含任何空白/控制字符（空格、换行等可被控制台解析成多条命令或参数）
-            string url = req.url.Trim();
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-                return (400, Json(false, Localization.T("url 必须是合法的 http:// 或 https:// 绝对地址",
-                    "url must be a valid absolute http:// or https:// address"), code: Localization.CodeInvalidArgument));
-            foreach (char c in url)
+            OutboundUrlCheckResult urlCheck = OutboundUrlGuard.ValidateForSlPlayerFetch(req.url);
+            if (!urlCheck.Allowed)
             {
-                if (char.IsWhiteSpace(c) || char.IsControl(c))
-                    return (400, Json(false, Localization.T("url 不能包含空白或控制字符",
-                    "url cannot contain whitespace or control characters"), code: Localization.CodeInvalidArgument));
+                return (400, Json(false, urlCheck.Message, new { code = urlCheck.Code }, code: urlCheck.Code));
             }
 
-            return RunConsoleCommand($".m fetch {url}", Localization.T("正在拉取云端歌单...", "Fetching remote playlist..."));
+            return RunConsoleCommand($".m fetch {urlCheck.FinalUrl}", Localization.T("正在拉取云端歌单...", "Fetching remote playlist..."));
         }
 
         var (slStatus, slJson) = MainThreadExecutor.RunOnMainThread(() =>
@@ -1039,23 +1096,16 @@ public static partial class ControlController
     /// <summary>通过服务器控制台执行命令并捕获输出（fetch 用）。</summary>
     private static (int, string) RunConsoleCommand(string command, string okText)
     {
-        CommandOutputCapture.BeginCapture();
-        try
-        {
-            string output = MainThreadExecutor.RunOnMainThread(
-                () => ExecuteConsoleCommand(command),
-                out var err);
+        var (output, consoleOutput) = MainThreadExecutor.RunOnMainThread(
+            () => ExecuteConsoleCommandWithCapture(command),
+            out var err);
 
-            if (err != null)
-                return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message),
-                    code: Localization.CodeOperationFailed));
+        if (err != null)
+            return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message),
+                code: Localization.CodeOperationFailed));
 
-            return (200, Json(true, okText, new { output }));
-        }
-        finally
-        {
-            CommandOutputCapture.EndCapture();
-        }
+        string effectiveOutput = !string.IsNullOrWhiteSpace(output) ? output : (consoleOutput ?? "");
+        return (200, Json(true, okText, new { output = effectiveOutput }));
     }
 
     // ------------------------------------------------------------------
@@ -1156,7 +1206,7 @@ public static partial class ControlController
                         }
                         catch (Exception ex)
                         {
-                            failed.Add(new { name = kv.Key, reason = ex.Message });
+                            failed.Add(new { name = kv.Key, reason = ErrorMessageSanitizer.SanitizeException(ex) });
                         }
                         continue;
                     }
@@ -1173,7 +1223,7 @@ public static partial class ControlController
                         }
                         else
                         {
-                            failed.Add(new { name = kv.Key, reason = errReason });
+                            failed.Add(new { name = kv.Key, reason = ErrorMessageSanitizer.SanitizeForClient(errReason) });
                         }
                         continue;
                     }
@@ -3269,7 +3319,7 @@ public static partial class ControlController
         JsonConvert.SerializeObject(new ControlResponse
         {
             success = success,
-            message = message,
+            message = success ? message : ErrorMessageSanitizer.SanitizeForClient(message),
             data = data,
             code = success ? null : code,
         });

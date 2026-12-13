@@ -523,8 +523,11 @@ public class Sl15CompatRecoveryTests
                 assets: new[] { ("SLDataAPI.dll", "https://example.test/v2.6.3/SLDataAPI.dll") }),
         };
 
-        // 即使传入 4 位版本号 2.6.4.0，也能正确与 2.6.4 归一比较，不会误判 2.6.4 > 2.6.4
-        var pick = Sl15CompatRecovery.SelectRecoveryCandidate(latest, list, new Version(2, 6, 4, 0), is15: true);
+        // 默认策略（allowPreRelease=false）不选预发布
+        Assert.Null(Sl15CompatRecovery.SelectRecoveryCandidate(latest, list, new Version(2, 6, 4, 0), is15: true));
+
+        // 显式开启 allowPreRelease=true 时，即使传入 4 位版本号 2.6.4.0，也能正确与 2.6.4 归一比较并选中预发布 15.0 资产
+        var pick = Sl15CompatRecovery.SelectRecoveryCandidate(latest, list, new Version(2, 6, 4, 0), is15: true, allowPreRelease: true);
         Assert.NotNull(pick);
         Assert.Equal("v2.6.5-preview_SL15", pick!.TagName);
         Assert.Equal(new Version(2, 6, 5), pick.Version);
@@ -548,7 +551,7 @@ public class Sl15CompatRecoveryTests
                 publishedAt: "2026-12-10T00:00:00Z"),
         };
 
-        var pick = Sl15CompatRecovery.SelectRecoveryCandidate(null, list, new Version(2, 6, 4), is15: true);
+        var pick = Sl15CompatRecovery.SelectRecoveryCandidate(null, list, new Version(2, 6, 4), is15: true, allowPreRelease: true);
         Assert.NotNull(pick);
         Assert.Equal("v2.6.6-preview_New", pick!.TagName);
         Assert.Equal(new Version(2, 6, 6), pick.Version);
@@ -709,7 +712,8 @@ public class Sl15CompatRecoveryTests
                 selfPath,
                 is15: true,
                 http,
-                logWarn: warns.Add);
+                logWarn: warns.Add,
+                policy: new CompatRecoveryPolicy(autoUpdateInstall: true, allowPreRelease: true));
 
             Assert.Equal(CompatUpdateOutcome.SkippedIdentical, outcome);
             Assert.Contains(Sl15CompatRecovery.LatestReleaseApiUrl, requestedUrls);
@@ -1013,6 +1017,163 @@ public class Sl15CompatRecoveryTests
         {
             CleanupTempDir(dir);
         }
+    }
+
+    // ──────────────────── L-5：auto_update_install 与预发布独立开关 ────────────────────
+
+    [Fact]
+    public async Task AutoUpdateInstallDisabled_OnlyWarnsAndSkipsDownloadAndInstall()
+    {
+        // 1) 构造/早期决策阶段：auto_update_install=false 时仅打告警，绝不触发后台任务
+        int flag = 0;
+        var ctorWarns = new List<string>();
+        int bgStarts = 0;
+        bool handled = Sl15CompatRecovery.TryRunCtorCompatDecision(
+            isIncompatible15Runtime: true,
+            ref flag,
+            new Version(2, 6, 5),
+            new CompatRecoveryPolicy(autoUpdateInstall: false, allowPreRelease: true),
+            ctorWarns.Add,
+            () => bgStarts++);
+
+        Assert.True(handled);
+        Assert.Equal(0, bgStarts);
+        Assert.Single(ctorWarns);
+        Assert.Contains("auto_update_install=false", ctorWarns[0]);
+        Assert.Contains("不自动安装", ctorWarns[0]);
+
+        // 2) 异步执行入口同样遵守 auto_update_install=false：零 HTTP 请求、不触碰磁盘、返回 SkippedInstallDisabled
+        int httpCalls = 0;
+        using var http = new HttpClient(new StubHandler(_ =>
+        {
+            httpCalls++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        var asyncWarns = new List<string>();
+        var outcome = await Sl15CompatRecovery.RunCompatibilityUpdateForTestAsync(
+            new Version(2, 6, 5),
+            selfPath: "/does/not/matter/SLDataAPI.dll",
+            is15: true,
+            http,
+            logWarn: asyncWarns.Add,
+            policy: new CompatRecoveryPolicy(autoUpdateInstall: false, allowPreRelease: true));
+
+        Assert.Equal(CompatUpdateOutcome.SkippedInstallDisabled, outcome);
+        Assert.Equal(0, httpCalls);
+        Assert.Single(asyncWarns);
+        Assert.Contains("auto_update_install=false", asyncWarns[0]);
+    }
+
+    [Fact]
+    public async Task DefaultPolicy_InstallsStableOnly_AndSkipsPrereleaseUnlessExplicitlyEnabled()
+    {
+        string dir = CreateTempDir();
+        try
+        {
+            string selfPath = Path.Combine(dir, "SLDataAPI.dll");
+            byte[] payload = Encoding.UTF8.GetBytes("compat-policy-payload");
+            File.WriteAllBytes(selfPath, payload);
+
+            string latestJson = MakeRelease("v2.6.4_Profundis", prerelease: false, draft: false,
+                assets: new[] { ("SLDataAPI.dll", "https://example.test/v2.6.4/SLDataAPI.dll") }).ToString();
+            string listWithPreOnly = new JArray
+            {
+                MakeRelease("v2.6.5-preview_SL15", prerelease: true, draft: false,
+                    assets: new[] { ("SLDataAPI-15.dll", "https://example.test/v2.6.5-pre/SLDataAPI-15.dll") }),
+            }.ToString();
+
+            // 1) 默认策略（auto_update_install=true, allowPreRelease=false）：跳过预发布 15.0 资产，不发起下载
+            int downloadCalls = 0;
+            using (var http = new HttpClient(new StubHandler(req =>
+            {
+                string url = req.RequestUri!.ToString();
+                if (url == Sl15CompatRecovery.LatestReleaseApiUrl)
+                    return JsonResponse(latestJson);
+                if (url == Sl15CompatRecovery.ReleasesListApiUrl)
+                    return JsonResponse(listWithPreOnly);
+                downloadCalls++;
+                return BytesResponse(payload);
+            })))
+            {
+                var warns = new List<string>();
+                var outcome = await Sl15CompatRecovery.RunCompatibilityUpdateForTestAsync(
+                    new Version(2, 6, 4),
+                    selfPath,
+                    is15: true,
+                    http,
+                    logWarn: warns.Add,
+                    policy: CompatRecoveryPolicy.Default);
+
+                Assert.Equal(CompatUpdateOutcome.NoCompatibleRelease, outcome);
+                Assert.Equal(0, downloadCalls);
+                Assert.Contains(warns, w => w.Contains("auto_update_compat_allow_prerelease"));
+            }
+
+            // 2) 若列表中存在正式版 15.0 资产，默认策略（allowPreRelease=false）正常选中正式版
+            var mixedList = new JArray
+            {
+                MakeRelease("v2.7.0-preview", prerelease: true, draft: false,
+                    assets: new[] { ("SLDataAPI-15.dll", "https://example.test/v2.7.0-pre/SLDataAPI-15.dll") }),
+                MakeRelease("v2.6.6", prerelease: false, draft: false,
+                    assets: new[] { ("SLDataAPI-15.dll", "https://example.test/v2.6.6/SLDataAPI-15.dll") }),
+            };
+            var stablePick = Sl15CompatRecovery.SelectRecoveryCandidate(null, mixedList, new Version(2, 6, 4), is15: true);
+            Assert.NotNull(stablePick);
+            Assert.Equal("v2.6.6", stablePick!.TagName);
+            Assert.False(stablePick.IsPreRelease);
+
+            // 3) 显式开启 allowPreRelease=true 后才允许选中预发布 v2.7.0-preview
+            var prePick = Sl15CompatRecovery.SelectRecoveryCandidate(null, mixedList, new Version(2, 6, 4), is15: true, allowPreRelease: true);
+            Assert.NotNull(prePick);
+            Assert.Equal("v2.7.0-preview", prePick!.TagName);
+            Assert.True(prePick.IsPreRelease);
+        }
+        finally
+        {
+            CleanupTempDir(dir);
+        }
+    }
+
+    [Fact]
+    public void ConfigYamlAndResolveRecoveryPolicy_ParsesKeysAndRespectsPrecedence()
+    {
+        // 解析含注释与引号的 YAML 配置
+        string yaml = @"
+# SLDataAPI config
+auto_update_install: false # 管理员禁用自动安装
+auto_update_compat_allow_prerelease: 'true'
+nested:
+  auto_update_install: true
+";
+        Assert.True(Sl15CompatRecovery.TryReadPolicyFromConfigYaml(yaml, out CompatRecoveryPolicy parsed));
+        Assert.False(parsed.AutoUpdateInstall);
+        Assert.True(parsed.AllowPreRelease);
+
+        // 缺失键保持安全默认值（install=true, allowPre=false）
+        Assert.False(Sl15CompatRecovery.TryReadPolicyFromConfigYaml("debug: true\n", out CompatRecoveryPolicy defaults));
+        Assert.True(defaults.AutoUpdateInstall);
+        Assert.False(defaults.AllowPreRelease);
+
+        // 优先级：已加载 Config > 磁盘 config.yml > 默认策略
+        var liveCfg = new Config { AutoUpdateInstall = false, AutoUpdateCompatAllowPrerelease = false };
+        var fromLive = Sl15CompatRecovery.ResolveRecoveryPolicy(
+            configProvider: () => liveCfg,
+            configPathProvider: () => "/cfg/config.yml",
+            readFileText: _ => "auto_update_install: true\nauto_update_compat_allow_prerelease: true\n");
+        Assert.False(fromLive.AutoUpdateInstall);
+        Assert.False(fromLive.AllowPreRelease);
+
+        var fromDisk = Sl15CompatRecovery.ResolveRecoveryPolicy(
+            configProvider: () => null,
+            configPathProvider: () => "/cfg/config.yml",
+            readFileText: _ => "auto_update_install: false\nauto_update_compat_allow_prerelease: false\n");
+        Assert.False(fromDisk.AutoUpdateInstall);
+        Assert.False(fromDisk.AllowPreRelease);
+
+        var fallback = Sl15CompatRecovery.ResolveRecoveryPolicy(
+            configProvider: () => null,
+            configPathProvider: () => null);
+        Assert.Equal(CompatRecoveryPolicy.Default, fallback);
     }
 
     // ──────────────────── 辅助方法 ────────────────────

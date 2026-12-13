@@ -35,6 +35,7 @@ public static class DisplayKitService
 {
     private sealed class ManagedCanvasEntry
     {
+        public DisplayCanvasKey CompositeKey;
         public string Key = "";
         public long Generation;
         public DisplayCanvas Canvas = null!;
@@ -58,8 +59,7 @@ public static class DisplayKitService
         public bool Destroyed;
     }
 
-    private static readonly object Sync = new();
-    private static readonly Dictionary<string, ManagedCanvasEntry> Entries = new(StringComparer.Ordinal);
+    private static readonly DisplayKitCanvasRegistry<ManagedCanvasEntry> Registry = new(DisplayKitPolicy.MaxManagedCanvases);
     private static long _generationSeq;
 
     /// <summary>当前 15.0 运行时是否具备下发 DisplayKit 画布的条件。</summary>
@@ -90,9 +90,7 @@ public static class DisplayKitService
     public static DisplayKitCompactStatus GetCompactStatus()
     {
         ReapDisconnectedTargets();
-        int managed;
-        lock (Sync)
-            managed = Entries.Count;
+        int managed = Registry.TotalCount;
 
         int serverTotal = 0;
         try { serverTotal = DisplayKitManager.ServerCanvases?.Count ?? 0; }
@@ -107,13 +105,11 @@ public static class DisplayKitService
         };
     }
 
-    /// <summary>获取完整只读托管画布列表（供 <c>POST /control/admin/display</c> 的 <c>list</c> 使用）。</summary>
-    public static DisplayKitStatusSummary GetListStatus()
+    /// <summary>获取归属于指定创建者 <paramref name="ownerKey"/> 的只读托管画布列表（供 <c>POST /control/admin/display</c> 的 <c>list</c> 使用）。</summary>
+    public static DisplayKitStatusSummary GetListStatus(string? ownerKey)
     {
         ReapDisconnectedTargets();
-        List<ManagedCanvasEntry> snapshot;
-        lock (Sync)
-            snapshot = Entries.Values.OrderBy(e => e.Key, StringComparer.Ordinal).ToList();
+        List<ManagedCanvasEntry> snapshot = Registry.SnapshotForOwner(ownerKey);
 
         var infos = new List<DisplayKitEntryInfo>(snapshot.Count);
         foreach (var entry in snapshot)
@@ -126,7 +122,7 @@ public static class DisplayKitService
         return new DisplayKitStatusSummary
         {
             available = IsAvailable,
-            managed_count = infos.Count,
+            managed_count = Registry.TotalCount,
             max_managed = DisplayKitPolicy.MaxManagedCanvases,
             server_total_canvases = serverTotal,
             entries = infos,
@@ -134,11 +130,14 @@ public static class DisplayKitService
     }
 
     /// <summary>
-    /// 创建或覆盖指定 <paramref name="key"/> 的 DisplayKit 画布并下发给全局或单个真实玩家。
-    /// 若新键超出上限 <see cref="DisplayKitPolicy.MaxManagedCanvases"/> 返回 <c>limitReached = true</c>；
-    /// 若单播目标玩家在下发瞬间已断连导致未能加入观察者，返回 <c>targetLost = true</c> 并立即销毁临时画布。
+    /// 在调用方 <paramref name="ownerKey"/> 的隔离命名空间下创建或替换指定 <paramref name="key"/> 的 DisplayKit 画布：
+    ///   - 不同 Key 无法覆盖彼此的画布；
+    ///   - 替换已有画布时严格先创建并下发新画布，成功后再销毁旧画布，避免空窗并在创建失败时保留旧画布；
+    ///   - 新键超出全局上限 <see cref="DisplayKitPolicy.MaxManagedCanvases"/> 返回 <c>limitReached = true</c>；
+    ///   - 单播目标玩家断连导致未能加入观察者时返回 <c>targetLost = true</c> 并立即销毁临时新画布（不破坏旧画布）。
     /// </summary>
     public static bool TryShow(
+        string? ownerKey,
         string key,
         string text,
         Player? targetPlayer,
@@ -172,182 +171,176 @@ public static class DisplayKitService
             }
         }
 
-        ManagedCanvasEntry? previous = null;
-        lock (Sync)
-        {
-            if (Entries.TryGetValue(key, out ManagedCanvasEntry? existing))
+        bool localTargetLost = false;
+        bool ok = Registry.TryShowOrReplace(
+            ownerKey,
+            key,
+            createAndSpawn: compositeKey =>
             {
-                previous = existing;
-                replaced = true;
-            }
-            else if (Entries.Count >= DisplayKitPolicy.MaxManagedCanvases)
-            {
-                limitReached = true;
-                return false;
-            }
-        }
+                DateTime nowUtc = DateTime.UtcNow;
+                long gen = Interlocked.Increment(ref _generationSeq);
+                DisplayCanvas canvas = DisplayCanvas.Create();
+                var entry = new ManagedCanvasEntry
+                {
+                    CompositeKey = compositeKey,
+                    Key = key,
+                    Generation = gen,
+                    Canvas = canvas,
+                    IsGlobal = isGlobal,
+                    TargetConnectionId = connId,
+                    TargetUserId = targetPlayer?.UserId,
+                    TargetNickname = targetPlayer?.Nickname,
+                    TargetPlayerId = targetPlayer?.PlayerId,
+                    IsVisible = visible,
+                    PersistAcrossRounds = persistAcrossRounds,
+                    AnchorName = style.AnchorName,
+                    SortOrder = style.SortOrder,
+                    TextLength = text.Length,
+                    CreatedUtc = nowUtc,
+                    ExpiresUtc = durationSeconds > 0f ? nowUtc.AddSeconds(durationSeconds) : null,
+                };
 
-        // 先销毁同 key 旧画布，再创建并下发新画布，避免客户端出现短暂重叠或 ID 浪费
-        if (previous != null)
-        {
-            lock (Sync)
-                Entries.Remove(key);
-            SafeDestroy(previous);
-        }
-
-        DateTime nowUtc = DateTime.UtcNow;
-        long gen = Interlocked.Increment(ref _generationSeq);
-        DisplayCanvas canvas = DisplayCanvas.Create();
-        var entry = new ManagedCanvasEntry
-        {
-            Key = key,
-            Generation = gen,
-            Canvas = canvas,
-            IsGlobal = isGlobal,
-            TargetConnectionId = connId,
-            TargetUserId = targetPlayer?.UserId,
-            TargetNickname = targetPlayer?.Nickname,
-            TargetPlayerId = targetPlayer?.PlayerId,
-            IsVisible = visible,
-            PersistAcrossRounds = persistAcrossRounds,
-            AnchorName = style.AnchorName,
-            SortOrder = style.SortOrder,
-            TextLength = text.Length,
-            CreatedUtc = nowUtc,
-            ExpiresUtc = durationSeconds > 0f ? nowUtc.AddSeconds(durationSeconds) : null,
-        };
-
-        // 紧随 DisplayCanvas.Create() 进入全流程异常守卫：任何建树/样式/下发异常均立即 SafeDestroy，
-        // 杜绝已注册到 DisplayKitManager.ServerCanvases 与 StaticUnityMethods.OnLateUpdate 的孤儿画布泄漏。
-        try
-        {
-            canvas.SortOrder = style.SortOrder;
-            canvas.DefaultVisibility = visible ? CanvasVisibility.Visible : CanvasVisibility.Hidden;
-
-            // 全屏容器布局（等效 DisplayCanvasExtensions.CreateFullscreen，直接写底层属性以避免 C# 扩展成员依赖）
-            canvas.Flex.Shrink = 0f;
-            canvas.Flex.Grow = 1f;
-            canvas.Flex.Direction = FlexDirection.Column;
-            canvas.Size.Width = Length.Percent(100f);
-            canvas.Size.Height = Length.Percent(100f);
-
-            DisplayAnchorLayout layout = DisplayKitPolicy.GetAnchorLayout(style.Anchor);
-            canvas.Align.JustifyContent = ToJustify(layout.VerticalJustify);
-            canvas.Align.AlignItems = ToAlign(layout.HorizontalAlign);
-
-            // 内层卡片容器（承载背景、边框、内边距、最大宽度、百分比偏移与整体透明度）
-            DisplayElement card = canvas.AddElement();
-            entry.CardElement = card;
-            card.Flex.Direction = FlexDirection.Column;
-            card.Size.MaxWidth = Length.Percent(style.MaxWidthPercent);
-            card.Display.Opacity = style.Opacity;
-
-            if (style.Padding > 0f)
-            {
-                Length pad = new Length(style.Padding, LengthUnit.Pixel);
-                card.Spacing.PaddingTop = pad;
-                card.Spacing.PaddingBottom = pad;
-                card.Spacing.PaddingLeft = pad;
-                card.Spacing.PaddingRight = pad;
-            }
-
-            // 外边距留出安全边距（防止贴边遮挡游戏原生 HUD）
-            Length margin = new Length(24f, LengthUnit.Pixel);
-            card.Spacing.MarginTop = margin;
-            card.Spacing.MarginBottom = margin;
-            card.Spacing.MarginLeft = margin;
-            card.Spacing.MarginRight = margin;
-
-            if (Math.Abs(style.OffsetX) > 0.001f || Math.Abs(style.OffsetY) > 0.001f)
-            {
-                card.Position.Position = Position.Relative;
-                if (Math.Abs(style.OffsetX) > 0.001f)
-                    card.Position.Left = Length.Percent(style.OffsetX);
-                if (Math.Abs(style.OffsetY) > 0.001f)
-                    card.Position.Top = Length.Percent(style.OffsetY);
-            }
-
-            if (style.HasBackground)
-                card.Background.Color = new Color(style.BgR, style.BgG, style.BgB, style.BgA);
-
-            if (style.BorderRadius > 0f)
-                card.Border.Radius = new Length(style.BorderRadius, LengthUnit.Pixel);
-
-            if (style.HasBorder && style.BorderWidth > 0f)
-            {
-                card.Border.Width = style.BorderWidth;
-                card.Border.Color = new Color(style.BorderR, style.BorderG, style.BorderB, style.BorderA);
-            }
-
-            // 文本节点：始终显式写入 Font（规避 15.0 beta TextData 的 StyleKeyword.Null 脏位反转缺陷）
-            DisplayText label = card.AddText(text);
-            entry.TextElement = label;
-            FontType fontType = Enum.TryParse(style.FontName, true, out FontType parsedFont)
-                ? parsedFont
-                : FontType.Default;
-            label.Text.Font = fontType;
-            label.Text.FontSize = new Length(style.FontSize, LengthUnit.Pixel);
-            label.Text.Color = new Color(style.TextR, style.TextG, style.TextB, style.TextA);
-            label.Text.Wrap = WhiteSpace.Normal;
-            label.Text.Align = ToTextAnchor(layout.TextHorizontalAlign);
-
-            if (Enum.TryParse(style.FontStyleName, true, out FontStyle parsedFontStyle))
-                label.Text.FontStyle = parsedFontStyle;
-
-            // 客户端构造握手回调：
-            // 1) 若握手期间发生过可见性切换，立刻补发当前可见状态；
-            // 2) 15.0 beta 客户端在 CreateInstance 中先 Initialize 后设 ParentInstance，导致初次 ConstructCanvasMessage 的
-            //    非零 SortOrder 未写入 UIDocument.sortingOrder；此处重设一次触发增量同步补齐层级。
-            entry.ConstructedHandler = conn =>
-            {
+                // 紧随 DisplayCanvas.Create() 进入全流程异常守卫：任何建树/样式/下发异常均立即 SafeDestroy，
+                // 杜绝已注册到 DisplayKitManager.ServerCanvases 与 StaticUnityMethods.OnLateUpdate 的孤儿画布泄漏，
+                // 同时保持同键旧画布完好无损。
                 try
                 {
-                    if (entry.Destroyed || conn == null)
-                        return;
-                    if (entry.VisibilityToggled)
-                        entry.Canvas.SetVisibility(conn.connectionId, entry.IsVisible);
-                    if (entry.SortOrder != 0)
-                        entry.Canvas.SortOrder = entry.SortOrder;
-                }
-                catch { /* 回调异常隔离，不得干扰游戏主循环 */ }
-            };
-            canvas.OnPlayerCanvasConstructed += entry.ConstructedHandler;
+                    canvas.SortOrder = style.SortOrder;
+                    canvas.DefaultVisibility = visible ? CanvasVisibility.Visible : CanvasVisibility.Hidden;
 
-            if (isGlobal)
-            {
-                canvas.Spawn();
-            }
-            else
-            {
-                canvas.Spawn(connId);
-                if (!canvas.Observers.ContainsKey(connId))
+                    // 全屏容器布局（等效 DisplayCanvasExtensions.CreateFullscreen，直接写底层属性以避免 C# 扩展成员依赖）
+                    canvas.Flex.Shrink = 0f;
+                    canvas.Flex.Grow = 1f;
+                    canvas.Flex.Direction = FlexDirection.Column;
+                    canvas.Size.Width = Length.Percent(100f);
+                    canvas.Size.Height = Length.Percent(100f);
+
+                    DisplayAnchorLayout layout = DisplayKitPolicy.GetAnchorLayout(style.Anchor);
+                    canvas.Align.JustifyContent = ToJustify(layout.VerticalJustify);
+                    canvas.Align.AlignItems = ToAlign(layout.HorizontalAlign);
+
+                    // 内层卡片容器（承载背景、边框、内边距、最大宽度、百分比偏移与整体透明度）
+                    DisplayElement card = canvas.AddElement();
+                    entry.CardElement = card;
+                    card.Flex.Direction = FlexDirection.Column;
+                    card.Size.MaxWidth = Length.Percent(style.MaxWidthPercent);
+                    card.Display.Opacity = style.Opacity;
+
+                    if (style.Padding > 0f)
+                    {
+                        Length pad = new Length(style.Padding, LengthUnit.Pixel);
+                        card.Spacing.PaddingTop = pad;
+                        card.Spacing.PaddingBottom = pad;
+                        card.Spacing.PaddingLeft = pad;
+                        card.Spacing.PaddingRight = pad;
+                    }
+
+                    // 外边距留出安全边距（防止贴边遮挡游戏原生 HUD）
+                    Length margin = new Length(24f, LengthUnit.Pixel);
+                    card.Spacing.MarginTop = margin;
+                    card.Spacing.MarginBottom = margin;
+                    card.Spacing.MarginLeft = margin;
+                    card.Spacing.MarginRight = margin;
+
+                    if (Math.Abs(style.OffsetX) > 0.001f || Math.Abs(style.OffsetY) > 0.001f)
+                    {
+                        card.Position.Position = Position.Relative;
+                        if (Math.Abs(style.OffsetX) > 0.001f)
+                            card.Position.Left = Length.Percent(style.OffsetX);
+                        if (Math.Abs(style.OffsetY) > 0.001f)
+                            card.Position.Top = Length.Percent(style.OffsetY);
+                    }
+
+                    if (style.HasBackground)
+                        card.Background.Color = new Color(style.BgR, style.BgG, style.BgB, style.BgA);
+
+                    if (style.BorderRadius > 0f)
+                        card.Border.Radius = new Length(style.BorderRadius, LengthUnit.Pixel);
+
+                    if (style.HasBorder && style.BorderWidth > 0f)
+                    {
+                        card.Border.Width = style.BorderWidth;
+                        card.Border.Color = new Color(style.BorderR, style.BorderG, style.BorderB, style.BorderA);
+                    }
+
+                    // 文本节点：始终显式写入 Font（规避 15.0 beta TextData 的 StyleKeyword.Null 脏位反转缺陷）
+                    DisplayText label = card.AddText(text);
+                    entry.TextElement = label;
+                    FontType fontType = Enum.TryParse(style.FontName, true, out FontType parsedFont)
+                        ? parsedFont
+                        : FontType.Default;
+                    label.Text.Font = fontType;
+                    label.Text.FontSize = new Length(style.FontSize, LengthUnit.Pixel);
+                    label.Text.Color = new Color(style.TextR, style.TextG, style.TextB, style.TextA);
+                    label.Text.Wrap = WhiteSpace.Normal;
+                    label.Text.Align = ToTextAnchor(layout.TextHorizontalAlign);
+
+                    if (Enum.TryParse(style.FontStyleName, true, out FontStyle parsedFontStyle))
+                        label.Text.FontStyle = parsedFontStyle;
+
+                    // 客户端构造握手回调：
+                    // 1) 若握手期间发生过可见性切换，立刻补发当前可见状态；
+                    // 2) 15.0 beta 客户端在 CreateInstance 中先 Initialize 后设 ParentInstance，导致初次 ConstructCanvasMessage 的
+                    //    非零 SortOrder 未写入 UIDocument.sortingOrder；此处重设一次触发增量同步补齐层级。
+                    entry.ConstructedHandler = conn =>
+                    {
+                        try
+                        {
+                            if (entry.Destroyed || conn == null)
+                                return;
+                            if (entry.VisibilityToggled)
+                                entry.Canvas.SetVisibility(conn.connectionId, entry.IsVisible);
+                            if (entry.SortOrder != 0)
+                                entry.Canvas.SortOrder = entry.SortOrder;
+                        }
+                        catch { /* 回调异常隔离，不得干扰游戏主循环 */ }
+                    };
+                    canvas.OnPlayerCanvasConstructed += entry.ConstructedHandler;
+
+                    if (isGlobal)
+                    {
+                        canvas.Spawn();
+                    }
+                    else
+                    {
+                        canvas.Spawn(connId);
+                        if (!canvas.Observers.ContainsKey(connId))
+                        {
+                            SafeDestroy(entry);
+                            localTargetLost = true;
+                            return null;
+                        }
+                    }
+
+                    if (durationSeconds > 0f)
+                        ScheduleExpiration(entry, durationSeconds);
+
+                    return entry;
+                }
+                catch
                 {
                     SafeDestroy(entry);
-                    targetLost = true;
-                    return false;
+                    throw;
                 }
-            }
-        }
-        catch
-        {
-            SafeDestroy(entry);
-            throw;
-        }
+            },
+            destroy: SafeDestroy,
+            out ManagedCanvasEntry? activeEntry,
+            out replaced,
+            out limitReached);
 
-        if (durationSeconds > 0f)
-            ScheduleExpiration(entry, durationSeconds);
+        targetLost = localTargetLost;
+        if (!ok || activeEntry == null)
+            return false;
 
-        lock (Sync)
-            Entries[key] = entry;
-
-        info = ToEntryInfo(entry);
+        info = ToEntryInfo(activeEntry);
         return true;
     }
 
     /// <summary>
-    /// 增量更新已有画布的文本与可选字号/配色/透明度/层级/可见性/自动销毁时长（不重建整棵节点树，零闪烁）。
+    /// 增量更新归属于 <paramref name="ownerKey"/> 的已有画布（不重建整棵节点树，零闪烁；不可更新其它 Key 创建的画布）。
     /// </summary>
     public static bool TryUpdate(
+        string? ownerKey,
         string key,
         string? newText,
         float? newFontSize,
@@ -363,11 +356,7 @@ public static class DisplayKitService
         info = null;
         ReapDisconnectedTargets();
 
-        ManagedCanvasEntry? entry;
-        lock (Sync)
-            Entries.TryGetValue(key, out entry);
-
-        if (entry == null || entry.Destroyed)
+        if (!Registry.TryGet(ownerKey, key, out ManagedCanvasEntry? entry) || entry == null || entry.Destroyed)
             return false;
 
         if (newText != null)
@@ -419,17 +408,13 @@ public static class DisplayKitService
         return true;
     }
 
-    /// <summary>切换指定托管画布的显示/隐藏状态。</summary>
-    public static bool TrySetVisibility(string key, bool visible, out DisplayKitEntryInfo? info)
+    /// <summary>切换归属于 <paramref name="ownerKey"/> 的指定托管画布的显示/隐藏状态。</summary>
+    public static bool TrySetVisibility(string? ownerKey, string key, bool visible, out DisplayKitEntryInfo? info)
     {
         info = null;
         ReapDisconnectedTargets();
 
-        ManagedCanvasEntry? entry;
-        lock (Sync)
-            Entries.TryGetValue(key, out entry);
-
-        if (entry == null || entry.Destroyed)
+        if (!Registry.TryGet(ownerKey, key, out ManagedCanvasEntry? entry) || entry == null || entry.Destroyed)
             return false;
 
         ApplyVisibility(entry, visible);
@@ -437,33 +422,32 @@ public static class DisplayKitService
         return true;
     }
 
-    /// <summary>移除并销毁指定托管画布。</summary>
-    public static bool TryRemove(string key, out int removedCanvasId)
+    /// <summary>仅允许创建者 <paramref name="ownerKey"/> 移除并销毁其名下的指定托管画布。</summary>
+    public static bool TryRemove(string? ownerKey, string key, out int removedCanvasId)
     {
         removedCanvasId = -1;
-        ManagedCanvasEntry? entry;
-        lock (Sync)
-        {
-            if (!Entries.TryGetValue(key, out entry))
-                return false;
-            Entries.Remove(key);
-        }
+        if (!Registry.TryRemove(ownerKey, key, out ManagedCanvasEntry? entry) || entry == null)
+            return false;
 
         removedCanvasId = entry.Canvas.Id ?? -1;
         SafeDestroy(entry);
         return true;
     }
 
-    /// <summary>销毁全部由 SLDataAPI 托管的画布（不影响其它插件创建的画布）。</summary>
+    /// <summary>销毁归属于 <paramref name="ownerKey"/> 的全部托管画布（绝不影响其它 Key 或其它插件的画布）。</summary>
+    public static int ClearOwner(string? ownerKey)
+    {
+        List<ManagedCanvasEntry> toDestroy = Registry.ClearOwner(ownerKey);
+        foreach (var entry in toDestroy)
+            SafeDestroy(entry);
+
+        return toDestroy.Count;
+    }
+
+    /// <summary>销毁全部由 SLDataAPI 托管的画布（插件停用用，不影响其它插件创建的画布）。</summary>
     public static int ClearAll()
     {
-        List<ManagedCanvasEntry> toDestroy;
-        lock (Sync)
-        {
-            toDestroy = Entries.Values.ToList();
-            Entries.Clear();
-        }
-
+        List<ManagedCanvasEntry> toDestroy = Registry.ClearAll();
         foreach (var entry in toDestroy)
             SafeDestroy(entry);
 
@@ -475,14 +459,7 @@ public static class DisplayKitService
     {
         try
         {
-            List<ManagedCanvasEntry> toDestroy;
-            lock (Sync)
-            {
-                toDestroy = Entries.Values.Where(e => !e.PersistAcrossRounds).ToList();
-                foreach (var entry in toDestroy)
-                    Entries.Remove(entry.Key);
-            }
-
+            List<ManagedCanvasEntry> toDestroy = Registry.RemoveWhere(e => !e.PersistAcrossRounds);
             foreach (var entry in toDestroy)
                 SafeDestroy(entry);
         }
@@ -505,17 +482,10 @@ public static class DisplayKitService
             try { leftPid = player.PlayerId; } catch { /* 忽略 */ }
             try { leftConnId = player.ReferenceHub?.connectionToClient?.connectionId; } catch { /* 忽略 */ }
 
-            List<ManagedCanvasEntry> toDestroy;
-            lock (Sync)
-            {
-                toDestroy = Entries.Values.Where(e =>
-                    !e.IsGlobal &&
-                    ((leftConnId.HasValue && e.TargetConnectionId == leftConnId.Value) ||
-                     (leftPid.HasValue && e.TargetPlayerId.HasValue && e.TargetPlayerId.Value == leftPid.Value)))
-                    .ToList();
-                foreach (var entry in toDestroy)
-                    Entries.Remove(entry.Key);
-            }
+            List<ManagedCanvasEntry> toDestroy = Registry.RemoveWhere(e =>
+                !e.IsGlobal &&
+                ((leftConnId.HasValue && e.TargetConnectionId == leftConnId.Value) ||
+                 (leftPid.HasValue && e.TargetPlayerId.HasValue && e.TargetPlayerId.Value == leftPid.Value)));
 
             foreach (var entry in toDestroy)
                 SafeDestroy(entry);
@@ -549,20 +519,17 @@ public static class DisplayKitService
 
     private static void ScheduleExpiration(ManagedCanvasEntry entry, float durationSeconds)
     {
-        string key = entry.Key;
+        DisplayCanvasKey compositeKey = entry.CompositeKey;
         long expectedGen = entry.Generation;
         entry.ExpireHandle = Timing.CallDelayed(durationSeconds, () =>
         {
             try
             {
-                ManagedCanvasEntry? current;
-                lock (Sync)
+                if (Registry.TryRemoveIf(compositeKey, cur => cur.Generation == expectedGen, out ManagedCanvasEntry? current) &&
+                    current != null)
                 {
-                    if (!Entries.TryGetValue(key, out current) || current.Generation != expectedGen)
-                        return;
-                    Entries.Remove(key);
+                    SafeDestroy(current);
                 }
-                SafeDestroy(current);
             }
             catch (Exception ex)
             {
@@ -585,42 +552,25 @@ public static class DisplayKitService
 
     private static void ReapDisconnectedTargets()
     {
-        List<ManagedCanvasEntry>? dead = null;
-        lock (Sync)
+        List<ManagedCanvasEntry> dead = Registry.RemoveWhere(entry =>
         {
-            foreach (var entry in Entries.Values)
+            if (entry.IsGlobal)
+                return false;
+
+            bool stillObserved;
+            try
             {
-                if (entry.IsGlobal)
-                    continue;
-
-                bool stillObserved = false;
-                try
-                {
-                    stillObserved = entry.TargetConnectionId >= 0 &&
-                                    entry.Canvas.Observers.ContainsKey(entry.TargetConnectionId) &&
-                                    NetworkServer.connections.ContainsKey(entry.TargetConnectionId);
-                }
-                catch { stillObserved = false; }
-
-                if (!stillObserved)
-                {
-                    dead ??= new List<ManagedCanvasEntry>();
-                    dead.Add(entry);
-                }
+                stillObserved = entry.TargetConnectionId >= 0 &&
+                                entry.Canvas.Observers.ContainsKey(entry.TargetConnectionId) &&
+                                NetworkServer.connections.ContainsKey(entry.TargetConnectionId);
             }
+            catch { stillObserved = false; }
 
-            if (dead != null)
-            {
-                foreach (var entry in dead)
-                    Entries.Remove(entry.Key);
-            }
-        }
+            return !stillObserved;
+        });
 
-        if (dead != null)
-        {
-            foreach (var entry in dead)
-                SafeDestroy(entry);
-        }
+        for (int i = 0; i < dead.Count; i++)
+            SafeDestroy(dead[i]);
     }
 
     private static void SafeDestroy(ManagedCanvasEntry entry)

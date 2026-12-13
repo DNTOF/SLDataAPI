@@ -3,9 +3,7 @@
 // Original project: https://github.com/DNTOF/SLDataAPI
 
 using System;
-using System.Collections.Generic;
 using System.Reflection;
-using System.Text;
 using HarmonyLib;
 
 namespace SLDataAPI.Capture;
@@ -16,18 +14,13 @@ namespace SLDataAPI.Capture;
 /// 背景：Server.RunCommand 只返回命令的直接返回值，而插件注册的命令
 /// （如 SLPlayer 的 .m 系列、游戏内控制台命令）通过 CommandSender 消息通道
 /// 输出 —— 最终都汇聚到 ServerConsole.AddLog（LocalAdmin 上看到的就是它）。
-/// 这里用 Harmony Postfix patch AddLog，在命令执行窗口内把日志行追加到缓冲，
-/// 随 /control/command 响应一起返回，让 WebUI 控制台能看到完整回显。
-///
-/// 线程模型：AddLog 在 Unity 主线程被调用；Begin/End 在 HttpServer 的请求线程，
-/// 用 lock 保护缓冲。
+/// 这里用 Harmony Postfix patch AddLog 与 CommandSender.Respond/Print，
+/// 并通过 <see cref="CommandOutputCaptureRouter"/> 按发送者实例与执行线程严格隔离会话，
+/// 仅收集本次远程命令执行上下文产生的输出，防止无关控制台输出混入及并发执行串号。
 /// </summary>
 public static class CommandOutputCapture
 {
-    private static readonly object Lock = new object();
-    // 会话栈：并发 /control/command（多请求同时捕获）各自独立缓冲，End 弹栈取回自己的输出——
-    // 修复"全局单缓冲串台"（A 的输出被 B 的 End 取走）
-    private static readonly Stack<StringBuilder> CaptureStack = new Stack<StringBuilder>();
+    private static readonly CommandOutputCaptureRouter Router = new();
 
     private static Harmony? _harmony;
 
@@ -54,7 +47,7 @@ public static class CommandOutputCapture
             // 通道 2：CommandSender.Respond / Print —— 命令系统响应主通道。
             // 注意：这些是 CommandSender 基类声明的虚方法，Harmony 规定虚方法
             // 必须在声明类型上 patch（在子类上 patch 会抛 ArgumentException）。
-            // 在基类声明处 patch 能捕获所有子类（ServerConsoleSender / PlayerCommandSender 等）的响应。
+            // 在基类声明处 patch 并在 Postfix 中按 __instance 过滤，仅捕获当前远程命令发送者实例的输出。
             Type? senderType = typeof(ServerConsole).Assembly.GetType("CommandSender")
                 ?? SLDataAPI.Services.ReflectionLookup.FindType("CommandSender");
             if (senderType != null)
@@ -117,6 +110,7 @@ public static class CommandOutputCapture
     /// <summary>服务器关闭时调用（Plugin.Disable）。</summary>
     public static void Shutdown()
     {
+        Router.Clear();
         if (_harmony == null)
             return;
         try
@@ -127,44 +121,23 @@ public static class CommandOutputCapture
         _harmony = null;
     }
 
-    /// <summary>开始捕获（命令执行前调用）；支持并发嵌套（栈式，各会话独立缓冲）。</summary>
-    public static void BeginCapture()
-    {
-        lock (Lock)
-        {
-            CaptureStack.Push(new StringBuilder());
-        }
-    }
-
-    /// <summary>结束捕获并返回本会话积累的输出（命令执行后调用）。</summary>
-    public static string EndCapture()
-    {
-        lock (Lock)
-        {
-            if (CaptureStack.Count == 0) return "";
-            return CaptureStack.Pop().ToString().TrimEnd('\r', '\n');
-        }
-    }
+    /// <summary>
+    /// 在命令实际执行线程上开启一个隔离捕获会话，绑定至本次命令专用的发送者实例；
+    /// 退出 using 块或调用 <see cref="CommandCaptureSession.Complete"/> 即精确回收本会话输出。
+    /// </summary>
+    public static CommandCaptureSession BeginSession(object? sender = null) =>
+        Router.BeginSession(sender);
 
     // Harmony Postfix：AddLog(string message, ConsoleColor color, bool fromConsole)
     private static void OnAddLogPostfix(string __0)
     {
-        Append(__0);
+        Router.RecordConsoleLog(__0);
     }
 
-    // Harmony Postfix：ServerConsoleSender.Respond(string, bool) / Print(...)
-    // __0 始终是消息文本（不带 "[UNENCRYPTED FROM SERVER]" 前缀，前缀是 Print 内部加的）
-    private static void OnMessagePostfix(string __0)
+    // Harmony Postfix：CommandSender.Respond(string, bool) / Print(...)
+    // __instance 为发送者实例，__0 始终是消息文本（不带 "[UNENCRYPTED FROM SERVER]" 前缀）
+    private static void OnMessagePostfix(object __instance, string __0)
     {
-        Append(__0);
-    }
-
-    private static void Append(string message)
-    {
-        lock (Lock)
-        {
-            if (CaptureStack.Count > 0 && message != null)
-                CaptureStack.Peek().AppendLine(message);
-        }
+        Router.RecordSenderOutput(__instance, __0);
     }
 }

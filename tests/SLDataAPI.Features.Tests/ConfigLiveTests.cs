@@ -302,4 +302,20 @@ public class ConfigLiveTests
         Assert.Equal(new[] { "trusted_proxies", "ws_control_max_sessions_per_key" }, diff.Applied.ToArray());
         Assert.Empty(diff.RestartRequired);
     }
+
+    [Fact]
+    public void AutoUpdateCompatAllowPrerelease_DefaultsFalse_AndRequiresRestart()
+    {
+        var before = new Config();
+        Assert.False(before.AutoUpdateCompatAllowPrerelease);
+        Assert.Equal("auto_update_compat_allow_prerelease",
+            ConfigReloadDiff.ToYamlKey(nameof(Config.AutoUpdateCompatAllowPrerelease)));
+        Assert.Contains("auto_update_compat_allow_prerelease", ConfigReloadDiff.RestartOnly);
+
+        var after = ConfigReloadDiff.Clone(before);
+        after.AutoUpdateCompatAllowPrerelease = true;
+        ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, before);
+        Assert.Empty(diff.Applied);
+        Assert.Equal(new[] { "auto_update_compat_allow_prerelease" }, diff.RestartRequired.ToArray());
+    }
 }

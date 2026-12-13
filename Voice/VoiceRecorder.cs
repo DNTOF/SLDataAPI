@@ -864,9 +864,9 @@ public static class VoiceRecorder
         if (_timeline == null) return;
         string t = (Now - _roundStartTime).ToString("F3", CultureInfo.InvariantCulture);
         _timeline.Append(t).Append('\t').Append(DateTime.Now.ToString("HH:mm:ss.fff")).Append('\t')
-                 .Append(evt);
+                 .Append(LogSanitizer.SanitizeLine(evt));
         if (detail.Length > 0)
-            _timeline.Append('\t').Append(detail);
+            _timeline.Append('\t').Append(LogSanitizer.SanitizeLine(detail, preserveTab: true));
         _timeline.AppendLine();
     }
 

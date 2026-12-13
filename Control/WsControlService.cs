@@ -375,12 +375,13 @@ public static class WsControlService
     {
         try
         {
+            string safeMessage = ErrorMessageSanitizer.SanitizeForClient(message);
             string json = JsonConvert.SerializeObject(new ControlResponse
             {
                 success = false,
-                message = message,
+                message = safeMessage,
                 data = data,
-                code = errorCode ?? Localization.ErrorCodeFor(code, message),
+                code = errorCode ?? Localization.ErrorCodeFor(code, safeMessage),
             });
             byte[] body = Encoding.UTF8.GetBytes(json);
             string reason = code switch
@@ -981,7 +982,7 @@ public static class WsControlService
             SendJson(new JObject
             {
                 ["type"] = "error",
-                ["message"] = message,
+                ["message"] = ErrorMessageSanitizer.SanitizeForClient(message),
                 ["code"] = code,
                 ["lang"] = Localization.Language,
             });

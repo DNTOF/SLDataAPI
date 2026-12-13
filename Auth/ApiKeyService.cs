@@ -723,12 +723,7 @@ public static class ApiKeyService
             .Build();
         string yaml = "# apikey.config — 由 SLDataAPI 管理；明文 Key 不会出现在此文件\n" +
                       serializer.Serialize(root);
-        string tmp = _path + ".tmp";
-        File.WriteAllText(tmp, yaml, new UTF8Encoding(false));
-        PathPermissionHardener.TryHardenSensitiveFile(tmp);
-        if (File.Exists(_path)) File.Delete(_path);
-        File.Move(tmp, _path);
-        PathPermissionHardener.TryHardenSensitiveFile(_path);
+        PathPermissionHardener.WriteSensitiveFileAtomically(_path, new UTF8Encoding(false).GetBytes(yaml));
     }
 
     private static Dictionary<object, object> BuildTemplatesForSave()

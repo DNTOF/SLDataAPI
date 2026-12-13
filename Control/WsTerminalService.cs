@@ -790,7 +790,7 @@ public static class WsTerminalService
             SendJson(new JObject
             {
                 ["type"] = "error",
-                ["message"] = message,
+                ["message"] = ErrorMessageSanitizer.SanitizeForClient(message),
                 ["code"] = code,
                 ["lang"] = Localization.Language,
             });

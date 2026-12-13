@@ -481,7 +481,8 @@ public static class ScpSl15FacilityLogic
 
     /// <summary>
     /// 清洗并校验 15.0 广播台屏幕覆盖文案（<c>IntercomRoom.OverrideDisplayText</c>）：
-    /// 统一换行符、过滤 NUL 与非换行/制表控制字符，允许空串以清除覆盖恢复原生状态文案，上限 512 字符。
+    /// 清除 Unicode <c>Cf</c> 不可见字符、NUL 与非换行/制表控制字符，剥离全部 TMP 富文本标签，
+    /// 统一换行符为 <c>\n</c>，允许空串以清除覆盖恢复原生状态文案，上限 512 字符。
     /// </summary>
     public static bool TrySanitizeIntercomDisplayText(string? rawText, out string sanitized)
     {
@@ -489,21 +490,20 @@ public static class ScpSl15FacilityLogic
         if (rawText == null)
             return false;
 
-        string normalized = rawText.Replace("\r\n", "\n").Replace('\r', '\n');
-        var sb = new System.Text.StringBuilder(Math.Min(normalized.Length, MaxIntercomDisplayTextLength));
-        for (int i = 0; i < normalized.Length; i++)
-        {
-            char c = normalized[i];
-            if (c == '\0')
-                continue;
-            if (char.IsControl(c) && c != '\n' && c != '\t')
-                continue;
-            sb.Append(c);
-            if (sb.Length > MaxIntercomDisplayTextLength)
-                return false;
-        }
+        string stripped = RichTextSanitizer.StripControlAndFormatChars(
+            rawText,
+            allowNewlines: true,
+            allowTabs: true,
+            maxOutputLength: MaxIntercomDisplayTextLength * 4,
+            out bool exceededRaw);
+        if (exceededRaw)
+            return false;
 
-        sanitized = sb.ToString();
+        string result = RichTextSanitizer.StripAllTmpTags(stripped);
+        if (result.Length > MaxIntercomDisplayTextLength)
+            return false;
+
+        sanitized = result;
         return true;
     }
 

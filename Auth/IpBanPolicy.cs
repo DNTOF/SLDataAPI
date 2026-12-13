@@ -532,29 +532,7 @@ public sealed class IpBanPolicy
             };
 
             byte[] bytes = Utf8NoBom.GetBytes(root.ToString(Formatting.Indented));
-            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                fs.Write(bytes, 0, bytes.Length);
-                fs.Flush();
-            }
-            PathPermissionHardener.TryHardenSensitiveFile(tmpPath);
-
-            if (File.Exists(_filePath))
-            {
-                try
-                {
-                    File.Replace(tmpPath, _filePath, destinationBackupFileName: null);
-                }
-                catch (FileNotFoundException)
-                {
-                    File.Move(tmpPath, _filePath);
-                }
-            }
-            else
-            {
-                File.Move(tmpPath, _filePath);
-            }
-            PathPermissionHardener.TryHardenSensitiveFile(_filePath);
+            PathPermissionHardener.WriteSensitiveFileAtomically(_filePath, bytes);
 
             return true;
         }

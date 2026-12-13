@@ -74,7 +74,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 Version,
                 GetSelfFilePathSafe,
                 CompatLogWarn,
-                CompatLogInfo);
+                CompatLogInfo,
+                GetConfigSafe,
+                GetConfigPathSafe);
         }
         catch
         {
@@ -88,29 +90,43 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch { return null; }
     }
 
+    private Config? GetConfigSafe()
+    {
+        try { return Config; }
+        catch { return null; }
+    }
+
+    private string? GetConfigPathSafe()
+    {
+        try { return ConfigurationLoader.GetConfigPath(this, ConfigFileName); }
+        catch { return null; }
+    }
+
     private static void CompatLogWarn(string message)
     {
+        string safe = LogSanitizer.SanitizeLine(message);
         try
         {
-            LabApi.Features.Console.Logger.Warn(message);
+            LabApi.Features.Console.Logger.Warn(safe);
         }
         catch
         {
             // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + message); } catch { /* 兜底忽略 */ }
+            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
         }
     }
 
     private static void CompatLogInfo(string message)
     {
+        string safe = LogSanitizer.SanitizeLine(message);
         try
         {
-            LabApi.Features.Console.Logger.Info(message);
+            LabApi.Features.Console.Logger.Info(safe);
         }
         catch
         {
             // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + message); } catch { /* 兜底忽略 */ }
+            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
         }
     }
 
@@ -135,7 +151,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                         FilePath,
                         GetSelfFilePathSafe,
                         CompatLogWarn,
-                        CompatLogInfo))
+                        CompatLogInfo,
+                        GetConfigSafe,
+                        GetConfigPathSafe))
                 {
                     CompatLogWarn(
                         $"启用阶段捕获运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
@@ -664,6 +682,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         server?.Stop();
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
         ControlController.ClearFileUploads();  // 丢弃未完成的分块上传
+        ControlController.ResetCassieGuard();  // 重置 CASSIE 限频窗口
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         WsTerminalService.ShutdownAll();
         TerminalService.Shutdown();

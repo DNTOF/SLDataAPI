@@ -132,7 +132,7 @@
   - 门操作（`action: "doors"`）：`scope=all` / `scope=all_not_list` 自动跳过 `DummyDoor` 与标记 `IgnoreRemoteAdmin` 的 `NonInteractableDoor`，响应附带 `skipped` 计数；单门查找在 `DoorName`/`NameTag` 未命中时回退匹配对象名与房间名（如 `Garage`、`SzGarage`、`HczCheckpointC`、`BulkDoor`）。
   - 电梯操作（`action: "elevators"`）：`scope=all` 过滤已销毁/预制体电梯并自动跳过地表小波次重生演出电梯（`MiniwaveElevatorChamber` / `SzMiniwaveSpawn*`），响应附带 `skipped` 计数（显式按 `elevator_type` 指定时仍允许操作）；无楼层门（0 层）的电梯统一计入 `invalid` 跳过。
   - **广播台屏幕与状态控制（`action: "intercom"`）**：基于 `IntercomRoom` 与 `IntercomDisplay`（须至少提供以下参数之一；广播台缺失返回 `409 intercom_not_found`，显示屏未就绪返回 `409 intercom_display_unavailable`）：
-    - `display_text`（字符串，≤ 512 字符）：覆盖广播台实体显示屏文案（`IntercomRoom.OverrideDisplayText`）；传入空串 `""` 清除覆盖并恢复游戏原生状态文案；
+    - `display_text`（字符串，≤ 512 字符）：覆盖广播台实体显示屏文案（`IntercomRoom.OverrideDisplayText`）；自动过滤 Unicode `Cf` 不可见格式字符、控制字符与 TMP 富文本标签（`<...>`）；传入空串 `""` 清除覆盖并恢复游戏原生状态文案；
     - `reset`（布尔）：设为 `true` 时立即将广播台重置为 `Ready` 状态并清零冷却；
     - `cooldown_seconds`（非负浮点，上限 `600`）：设置冷却秒数（`0` 等效立即 `Ready`）；成功返回最新 `intercom` 状态快照。
 
@@ -151,6 +151,7 @@
   - `"status"`：返回与 `/control/map/status` 一致的 `cassie` 队列只读快照（不计入写操作审计）。
 - **`isSubtitles: true` 自动字幕修复**：当 `translation` 为空且 `isSubtitles` 为 `true` 时，构造 `CassieTtsPayload(message, autoGenerateSubtitles: true, playBackground)` 启用游戏内置自动字幕；提供 `translation` 时沿用自定义字幕模式。
 - **队列参数**：可选 `priority`（默认 `0`，钳制 `-1000..1000`）与 `glitch_scale`（默认 `1`，钳制 `0..10`）；非有限数值返回 `400 invalid_argument`。
+- **字幕净化与播报流控（14.x / 15.0 通用）**：`translation`（字幕/翻译文本）上限 `500` 字符并过滤控制字符与 Unicode `Cf` 不可见字符（超长返回 `400 cassie_invalid_translation`）；全局待播队列上限默认 `16`（超限返回 `429 cassie_queue_full` 且不消耗 Key 限频配额），单 API Key 滑动窗口默认每 `30` 秒最多 `5` 次播报（超限返回 `429 cassie_rate_limited` 并附带 `retry_after_seconds`）。
 
 ### 4.2 `POST /control/admin/outline`（仅 15.0 构建可用）
 
@@ -165,16 +166,16 @@
 
 ### 4.3 `POST /control/admin/display`（仅 15.0 构建可用）
 
-归属既有 `/control/admin/` 权限前缀（`admin` 默认可用、`duty` 默认拒绝；`show`/`update`/`visibility`/`remove`/`clear` 记入控制审计，`list` 只读；14.x 构建未注册该路径）。基于 SCP:SL 15.0 原生 `DisplayKit`（Unity UIElements 网络同步屏幕画布），由 SLDataAPI 按逻辑 `key` 独立托管（上限 `16` 个，绝不触碰其它插件的画布）：
+归属既有 `/control/admin/` 权限前缀（`admin` 默认可用、`duty` 默认拒绝；`show`/`update`/`visibility`/`remove`/`clear` 记入控制审计，`list` 只读；14.x 构建未注册该路径）。基于 SCP:SL 15.0 原生 `DisplayKit`（Unity UIElements 网络同步屏幕画布），由 SLDataAPI 按创建者 Key 与逻辑 `key` 独立隔离托管（全局上限 `16` 个，不同 API Key 不可互相查看、修改、覆盖或删除彼此的画布，绝不触碰其它插件的画布）：
 
 | `action` | 必填 / 可选参数 | 说明 / Description |
 |---|---|---|
-| `list` | 无 | 返回 `{ available, managed_count, max_managed: 16, server_total_canvases, entries: [...] }`（不含 IP） |
-| `show` | `key`（1..64 位 `[A-Za-z0-9._:-]`）、`text`（≤ 2048 字符）；可选 `target`（省略 / `all` / `*` 表示全局，否则单播真实已连接玩家，Host/NPC/假人返回 `409 display_unsupported_target`）、`visible`（默认 `true`）、`duration`（秒，`0` 表示本回合内持久，上限 `3600`）、`persist_across_rounds`（默认 `false`）、`anchor`（9 宫格：`top_left`/`top_center`/`top_right`/`middle_left`/`center`/`middle_right`/`bottom_left`/`bottom_center`/`bottom_right`，默认 `top_center`）、`font`（15.0 全部 22 个官方 `FontType`，默认 `Default`）、`font_style`（`Normal`/`Bold`/`Italic`/`BoldAndItalic`）、`font_size`（`8..120`，默认 `20`）、`color`（默认 `#FFFFFF`）、`background_color`（默认半透明深色，支持 `none`/`transparent`）、`border_color`、`border_width`（`0..16`）、`border_radius`（`0..64`，默认 `6`）、`padding`（`0..100`，默认 `10`）、`max_width_percent`（`10..100`，默认 `60`）、`opacity`（`0..1`，默认 `1`）、`offset_x`/`offset_y`（`-50..50`）、`sort_order`（`-1000..1000`） | 创建或覆盖同 `key` 画布；新键超限返回 `409 display_limit_reached`；`DisplayKitManager` 未就绪返回 `503 display_kit_unavailable` |
-| `update` | `key`；至少提供 `text` / `font_size` / `color` / `background_color` / `opacity` / `sort_order` / `visible` / `duration` 之一 | 原地增量更新已有画布（经 `UpdateCanvasMessage` 零闪烁同步）；不存在返回 `404 display_not_found` |
-| `visibility` | `key`、`visible`（布尔） | 切换指定托管画布显隐（同步更新 `DefaultVisibility` 并兜底构建握手窗口期）；不存在返回 `404 display_not_found` |
-| `remove` | `key` | 销毁并移除单个托管画布；不存在返回 `404 display_not_found` |
-| `clear` | 无 | 销毁全部由 SLDataAPI 托管的画布（不影响其它插件创建的画布） |
+| `list` | 无 | 返回当前调用者 Key 名下的托管画布摘要 `{ available, managed_count, max_managed: 16, server_total_canvases, entries: [...] }`（不含 IP） |
+| `show` | `key`（1..64 位 `[A-Za-z0-9._:-]`）、`text`（≤ 2048 字符，自动清除 Unicode `Cf` 不可见字符与 TMP 富文本标签，拒绝净化后无可见内容的载荷）；可选 `target`（省略 / `all` / `*` 表示全局，否则单播真实已连接玩家，Host/NPC/假人返回 `409 display_unsupported_target`）、`visible`（默认 `true`）、`duration`（秒，`0` 表示本回合内持久，上限 `3600`）、`persist_across_rounds`（默认 `false`）、`anchor`（9 宫格：`top_left`/`top_center`/`top_right`/`middle_left`/`center`/`middle_right`/`bottom_left`/`bottom_center`/`bottom_right`，默认 `top_center`）、`font`（15.0 全部 22 个官方 `FontType`，默认 `Default`）、`font_style`（`Normal`/`Bold`/`Italic`/`BoldAndItalic`）、`font_size`（`8..120`，默认 `20`）、`color`（默认 `#FFFFFF`）、`background_color`（默认半透明深色，支持 `none`/`transparent`）、`border_color`、`border_width`（`0..16`）、`border_radius`（`0..64`，默认 `6`）、`padding`（`0..100`，默认 `10`）、`max_width_percent`（`10..100`，默认 `60`）、`opacity`（`0..1`，默认 `1`）、`offset_x`/`offset_y`（`-50..50`）、`sort_order`（`-1000..1000`） | 创建或平滑替换本 Key 同 `key` 画布（先创建新画布再销毁旧画布，避免闪烁空窗，新建失败时保留旧画布）；新键超限返回 `409 display_limit_reached`；`DisplayKitManager` 未就绪返回 `503 display_kit_unavailable` |
+| `update` | `key`；至少提供 `text` / `font_size` / `color` / `background_color` / `opacity` / `sort_order` / `visible` / `duration` 之一 | 原地增量更新本 Key 已有画布（经 `UpdateCanvasMessage` 零闪烁同步）；不存在或归属其它 Key 返回 `404 display_not_found` |
+| `visibility` | `key`、`visible`（布尔） | 切换本 Key 指定托管画布显隐（同步更新 `DefaultVisibility` 并兜底构建握手窗口期）；不存在或归属其它 Key 返回 `404 display_not_found` |
+| `remove` | `key` | 销毁并移除本 Key 单个托管画布；不存在或归属其它 Key 返回 `404 display_not_found` |
+| `clear` | 无 | 销毁当前调用者 Key 托管的全部画布（不影响其它 Key 或其它插件创建的画布） |
 
 > 权限与生命周期说明：`/control/cassie`（`action: "status"`）、`/control/admin/outline`（`action: "list"`）与 `/control/admin/display`（`action: "list"`）在 15.0 构建下均支持只读 `endpoints_override`（`{ read: true, write: false }`），并经顶层 JSON 键值扫描防止嵌套/转义字段伪造绕过；写操作审计会自动摘要超过 200 字符的长文本。单玩家画布在目标离线或下发瞬间断连时自动回收槽位；`persist_across_rounds: false` 的画布在 `WaitingForPlayers` 回合切换时自动清理；插件停用或重载时销毁全部托管画布并取消到期协程。客户端本地 HUD 开关与 `DisplayKitElements` 选项可覆盖显示。
 
@@ -223,11 +224,12 @@
 
 ---
 
-## 6. 命中部位统计配置与规则 / Hitbox Statistics Configuration & Rules
+## 6. 15.0 扩展配置与规则 / 15.0 Configuration & Rules
 
 | 配置键 (`config.yml`) | 默认值 | 热重载 / Hot Reload | 可用范围 / Availability | 说明 / Description |
 |---|---|---|---|---|
 | `hitbox_fine_use_hitreg_event` | `false` | 支持 / Yes | **仅 15.0 构建可用** | 关闭时保持既有 Harmony 前置采集路径；开启时在 15.0 构建下优先订阅 LabAPI 1.2 原生事件 `PlayerEvents.HitregApplyingDamage` 并经有界短 TTL 队列对接 `PlayerEvents.Hurt`（订阅失败自动告警并回退 Harmony）。在 14.x 下保持忽略 |
+| `auto_update_compat_allow_prerelease` | `false` | 需重启 / Restart | **15.0 兼容恢复通用** | 15.0 兼容自愈逻辑同样严格遵守 `auto_update_install`（关闭时只记录告警，绝不自动下载或替换 DLL）；当 `auto_update_install: true` 时默认仅拉取正式版，需显式将本开关设为 `true` 才允许自动安装预发布版兼容包 |
 
 - **载具排除规则**：`DrivableChaosCar`（归属 `Team.OtherAlive`）与全部 `Scp*` 角色（含 `Scp953`）均自动排除于 `/get_hitbox_stats` 人体枪械命中统计之外。
 

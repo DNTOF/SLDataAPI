@@ -314,6 +314,23 @@ public static class Localization
         return roomName ?? "";
     }
 
+    // SCP:SL 15.0 多层房间垂直子层（MapGeneration.Rooms.RoomLevelName）展示映射
+    private static readonly Dictionary<string, (string Zh, string En)> RoomLevelNames =
+        new(StringComparer.Ordinal)
+        {
+            ["Main"] = ("主层", "Main Level"),
+            ["NukeSilo"] = ("核弹井层", "Warhead Silo"),
+            ["Hcz049Sublevel"] = ("SCP-049 地下层", "SCP-049 Sublevel"),
+        };
+
+    /// <summary>多层房间垂直子层显示文本；未知或空值回退为 RoomLevelName 枚举成员名。</summary>
+    public static string RoomLevelText(string? levelName)
+    {
+        if (levelName != null && RoomLevelNames.TryGetValue(levelName, out var v))
+            return T(v.Zh, v.En);
+        return levelName ?? "";
+    }
+
     // 电梯组展示映射（覆盖 14.x 全部电梯与 15.0 新增 8 个电梯组）
     private static readonly Dictionary<string, (string Zh, string En)> ElevatorNames =
         new(StringComparer.Ordinal)

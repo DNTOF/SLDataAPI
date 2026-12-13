@@ -2489,9 +2489,18 @@ public static partial class ControlController
             bool isChaosCar = ScpSl15EntityBridge.TryGetChaosCarState(
                 p, includeDriver: true, out var carSnap, out var carPos, out _, out var carRoom, out var carZone);
             var effectivePos = isChaosCar ? carPos : p.Position;
-            string effectiveRoom = isChaosCar
-                ? (carRoom?.Name.ToString() ?? "")
-                : (p.Room?.Name.ToString() ?? "");
+            Room? effectiveRoomObj = isChaosCar ? carRoom : p.Room;
+            string effectiveRoom = effectiveRoomObj?.Name.ToString() ?? "";
+            string? roomSublevel = null;
+#if SCPSL15
+            try
+            {
+                if (effectiveRoomObj?.Base is global::MapGeneration.Rooms.MultiLevelRoomIdentifier mlr &&
+                    mlr.TryGetLevel(effectivePos, out var levelName))
+                    roomSublevel = levelName.ToString();
+            }
+            catch { /* 多层房间子层读取失败时省略 */ }
+#endif
 
             var data = new Dictionary<string, object?>
             {
@@ -2507,7 +2516,7 @@ public static partial class ControlController
                 ["effect_door_permissions"] = effectDoor.ToString(),
             };
             // 扩展字段（逐项容错，读取失败为 null；不含 IP）
-            foreach (var kv in PlayerDataExtras(p, carSnap, isChaosCar ? carZone.ToString() : null))
+            foreach (var kv in PlayerDataExtras(p, carSnap, isChaosCar ? carZone.ToString() : null, roomSublevel))
                 data[kv.Key] = kv.Value;
             return (200, Json(true, "ok", data));
         }, out var err);
@@ -2730,9 +2739,26 @@ public static partial class ControlController
                         : req.scope.Trim().ToLowerInvariant();
 
                     List<Elevator> targets;
+#if SCPSL15
+                    int skipped = 0;
+#endif
                     if (escope == "all")
                     {
+#if SCPSL15
+                        var allElevators = Elevator.List.Where(e => e != null && !e.IsDestroyed && !e.IsPrefab).ToList();
+                        targets = new List<Elevator>(allElevators.Count);
+                        foreach (var e in allElevators)
+                        {
+                            if (ScpSl15FacilityProbe.ShouldSkipInBulkElevatorScope(e))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            targets.Add(e);
+                        }
+#else
                         targets = Elevator.List.ToList();
+#endif
                     }
                     else
                     {
@@ -2752,8 +2778,14 @@ public static partial class ControlController
                                 req.elevator_type));
 
                         targets = Elevator.List
+#if SCPSL15
+                            .Where(e => e != null && !e.IsDestroyed && !e.IsPrefab &&
+                                        ((asGroup && e.Group == group) ||
+                                         (asAlias && aliasGroups.Contains(e.Group))))
+#else
                             .Where(e => (asGroup && e.Group == group) ||
                                         (asAlias && aliasGroups.Contains(e.Group)))
+#endif
                             .ToList();
                         if (targets.Count == 0)
                             throw new InvalidOperationException(Localization.F("未找到电梯: {0}", "Elevator not found: {0}", req.elevator_type));
@@ -2783,6 +2815,12 @@ public static partial class ControlController
                         {
                             // 楼层数只取一次（el.Doors = 该组电梯的楼层门数，即可用层数）
                             int floorCount = el.Doors.Count();
+                            if (floorCount <= 0)
+                            {
+                                invalid++;
+                                Log.Warn($"[SLDataAPI][Control] 电梯 {el.Group} 无可用楼层门（共 0 层），已跳过");
+                                continue;
+                            }
 
                             if (sendMode)
                             {
@@ -2828,6 +2866,9 @@ public static partial class ControlController
                             moved,
                             invalid,
                             total = targets.Count,
+#if SCPSL15
+                            skipped,
+#endif
                         }));
                 }
 

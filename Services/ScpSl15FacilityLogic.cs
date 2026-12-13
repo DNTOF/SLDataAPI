@@ -125,6 +125,48 @@ public sealed class ScpSl15HazardEntry
     public double z { get; set; }
 }
 
+/// <summary>广播台当前发言者标识（仅含昵称/UserId/PlayerId，绝不含 IP）。</summary>
+public sealed class IntercomSpeakerInfo
+{
+    public string nickname { get; set; } = "";
+    public string userid { get; set; } = "";
+    public int player_id { get; set; }
+}
+
+/// <summary>SCP:SL 15.0 广播台（<c>IntercomRoom</c>）只读状态快照（用于 <c>/control/map/status</c> 的 <c>intercom</c> 段）。</summary>
+public sealed class IntercomStatusSnapshot
+{
+    public bool exists { get; set; }
+    public string state { get; set; } = "NotFound";
+    public bool in_use { get; set; }
+    public double remaining_time { get; set; }
+    public bool bypass_mode { get; set; }
+    public string override_display_text { get; set; } = "";
+    public IntercomSpeakerInfo? speaker { get; set; }
+}
+
+/// <summary>SCP:SL 15.0 设施座机电话位置与实时状态条目（<c>LandlinePhone</c>）。</summary>
+public sealed class ScpSl15LandlinePhoneEntry
+{
+    public string name { get; set; } = "";
+    public string state { get; set; } = "";
+    public string room { get; set; } = "";
+    public string zone { get; set; } = "";
+    public double x { get; set; }
+    public double y { get; set; }
+    public double z { get; set; }
+}
+
+/// <summary>SCP:SL 15.0 设施座机电话汇总快照。</summary>
+public sealed class ScpSl15LandlineSummary
+{
+    public int total { get; set; }
+    public int in_call { get; set; }
+    public int ringing { get; set; }
+    public int active_users { get; set; }
+    public List<ScpSl15LandlinePhoneEntry> list { get; set; } = new();
+}
+
 /// <summary>SCP:SL 15.0 新增设施只读快照（用于 <c>/control/map/status</c> 与 <c>/control/map/export</c> 的 <c>facilities_15</c>）。</summary>
 public sealed class ScpSl15FacilitiesSnapshot
 {
@@ -137,6 +179,7 @@ public sealed class ScpSl15FacilitiesSnapshot
     public List<ScpSl15HazardEntry> metal_gate_hazards { get; set; } = new();
     public int emergency_door_release_count { get; set; }
     public int environmental_hazard_count { get; set; }
+    public ScpSl15LandlineSummary landline_phones { get; set; } = new();
 }
 
 /// <summary>
@@ -306,6 +349,95 @@ public static class ScpSl15FacilityLogic
             string.Equals(wrapperTypeName, "NonInteractableDoor", StringComparison.OrdinalIgnoreCase))
             return true;
         return false;
+    }
+
+    /// <summary>
+    /// 判断在批量电梯操作（<c>scope=all</c>）中是否应跳过该电梯：
+    /// 15.0 新增的地表小波次重生演出电梯（<c>MiniwaveElevatorChamber</c> / <c>SzMiniwaveSpawn01..05</c>）由波次生成序列驱动，
+    /// 其 <c>IsReadyForUserInput</c> 恒为 <c>false</c>，不应在 <c>scope=all</c> 时被一并触发移动（按组名显式指定时仍允许操作）。
+    /// </summary>
+    public static bool ShouldSkipInBulkElevatorScope(string? chamberTypeName, string? groupName)
+    {
+        if (!string.IsNullOrWhiteSpace(chamberTypeName) &&
+            string.Equals(chamberTypeName!.Trim(), "MiniwaveElevatorChamber", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(groupName) &&
+            groupName!.Trim().StartsWith("SzMiniwaveSpawn", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
+    }
+
+    /// <summary>判断广播台状态是否处于正在起呼或播报中（仅此时 <c>Intercom._curSpeaker</c> 有效，避免残留上一位发言者）。</summary>
+    public static bool IsIntercomSpeakingState(string? state)
+    {
+        if (string.IsNullOrWhiteSpace(state))
+            return false;
+
+        string s = state!.Trim();
+        return string.Equals(s, "Starting", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(s, "InUse", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>构造规整的广播台只读状态快照（纯逻辑，清洗非有限剩余秒数并屏蔽非播报期的残留 speaker）。</summary>
+    public static IntercomStatusSnapshot BuildIntercomStatus(
+        bool exists,
+        string? state,
+        double remainingTime,
+        bool bypassMode,
+        string? overrideDisplayText,
+        IntercomSpeakerInfo? activeSpeaker = null)
+    {
+        string cleanState = exists && !string.IsNullOrWhiteSpace(state)
+            ? state!.Trim()
+            : "NotFound";
+        bool speaking = exists && IsIntercomSpeakingState(cleanState);
+
+        return new IntercomStatusSnapshot
+        {
+            exists = exists,
+            state = cleanState,
+            in_use = exists && string.Equals(cleanState, "InUse", StringComparison.OrdinalIgnoreCase),
+            remaining_time = exists ? RoundNonNegative(remainingTime, 1) : 0.0,
+            bypass_mode = exists && bypassMode,
+            override_display_text = exists ? (overrideDisplayText ?? "") : "",
+            speaker = speaking ? activeSpeaker : null,
+        };
+    }
+
+    /// <summary>汇总 15.0 设施座机电话状态（统计总数、通话中、振铃/拨出中与当前通话玩家数）。</summary>
+    public static ScpSl15LandlineSummary SummarizeLandlinePhones(
+        IEnumerable<ScpSl15LandlinePhoneEntry>? entries,
+        int? activeUsers)
+    {
+        var list = new List<ScpSl15LandlinePhoneEntry>();
+        int inCall = 0;
+        int ringing = 0;
+
+        if (entries != null)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry == null)
+                    continue;
+                list.Add(entry);
+                if (string.Equals(entry.state, "InCall", StringComparison.OrdinalIgnoreCase))
+                    inCall++;
+                else if (string.Equals(entry.state, "Ringing", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(entry.state, "DialingOut", StringComparison.OrdinalIgnoreCase))
+                    ringing++;
+            }
+        }
+
+        return new ScpSl15LandlineSummary
+        {
+            total = list.Count,
+            in_call = inCall,
+            ringing = ringing,
+            active_users = activeUsers.HasValue && activeUsers.Value > 0 ? activeUsers.Value : 0,
+            list = list,
+        };
     }
 
     /// <summary>

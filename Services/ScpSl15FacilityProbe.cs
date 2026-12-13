@@ -3,12 +3,14 @@
 // Original project: https://github.com/DNTOF/SLDataAPI
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using LabApi.Features.Enums;
 using UnityEngine;
 using Door = LabApi.Features.Wrappers.Door;
+using Elevator = LabApi.Features.Wrappers.Elevator;
 using Generator = LabApi.Features.Wrappers.Generator;
 using Hazard = LabApi.Features.Wrappers.Hazard;
 using Room = LabApi.Features.Wrappers.Room;
@@ -41,6 +43,18 @@ public static class ScpSl15FacilityProbe
     private static readonly Lazy<Type?> EmergencyDoorReleaseType = new(() => ReflectionLookup.FindType("Interactables.Interobjects.EmergencyDoorRelease"));
     private static readonly Lazy<FieldInfo?> MultipleDoorDoorsField = new(() =>
         MultipleDoorType.Value?.GetField("_doors", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance));
+
+    // 进程级缓存 15.0 设施座机电话反射成员（LandlinePhone.AllInstances 为静态列表，无需场景扫描）
+    private static readonly Lazy<Type?> LandlinePhoneType = new(() =>
+        ReflectionLookup.FindType("PlayerRoles.Voice.LandlinePhones.LandlinePhone"));
+    private static readonly Lazy<MemberInfo?> LandlineAllInstancesMember = new(() =>
+        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "AllInstances") : null);
+    private static readonly Lazy<MemberInfo?> LandlinePhoneNameMember = new(() =>
+        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "PhoneName") : null);
+    private static readonly Lazy<MemberInfo?> LandlineCurStateMember = new(() =>
+        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "CurState") : null);
+    private static readonly Lazy<MemberInfo?> LandlinePositionMember = new(() =>
+        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "Position") : null);
 
     /// <summary>清空本回合静态场景设施缓存（回合开始 / 等待玩家 / 布局重置时调用）。</summary>
     public static void InvalidateRoundCache()
@@ -95,6 +109,24 @@ public static class ScpSl15FacilityProbe
                     ignoreRa = b;
             }
             return ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope(wrapperName, ignoreRa);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>判断电梯是否应被批量电梯操作（<c>scope=all</c>）跳过（例如 15.0 地表小波次重生演出电梯）。</summary>
+    public static bool ShouldSkipInBulkElevatorScope(Elevator? elevator)
+    {
+        if (elevator == null)
+            return true;
+
+        try
+        {
+            string? chamberTypeName = elevator.Base?.GetType().Name;
+            string groupName = elevator.Group.ToString();
+            return ScpSl15FacilityLogic.ShouldSkipInBulkElevatorScope(chamberTypeName, groupName);
         }
         catch
         {
@@ -170,6 +202,7 @@ public static class ScpSl15FacilityProbe
         int envHazards = 0;
         try { envHazards = Hazard.List.Count(h => h != null && !h.IsDestroyed); }
         catch { envHazards = 0; }
+        var landlinePhones = CollectLandlinePhones();
 
         return new ScpSl15FacilitiesSnapshot
         {
@@ -182,7 +215,66 @@ public static class ScpSl15FacilityProbe
             metal_gate_hazards = metalGates,
             emergency_door_release_count = emergencyReleases,
             environmental_hazard_count = envHazards,
+            landline_phones = landlinePhones,
         };
+    }
+
+    /// <summary>收集 15.0 场景座机电话实时状态快照（读取静态 <c>LandlinePhone.AllInstances</c>，零场景扫描）。</summary>
+    public static ScpSl15LandlineSummary CollectLandlinePhones()
+    {
+        var entries = new List<ScpSl15LandlinePhoneEntry>();
+        try
+        {
+            if (ReflectionLookup.TryGetValue(LandlineAllInstancesMember.Value, null, out object? rawList) &&
+                rawList is IEnumerable phones)
+            {
+                MemberInfo? nameMember = LandlinePhoneNameMember.Value;
+                MemberInfo? stateMember = LandlineCurStateMember.Value;
+                MemberInfo? posMember = LandlinePositionMember.Value;
+
+                foreach (object? phone in phones)
+                {
+                    if (phone == null)
+                        continue;
+                    if (phone is UnityEngine.Object uo && uo == null)
+                        continue;
+
+                    try
+                    {
+                        string phoneName = ReflectionLookup.TryGetValue(nameMember, phone, out object? rawName)
+                            ? (rawName?.ToString() ?? "")
+                            : "";
+                        string state = ReflectionLookup.TryGetValue(stateMember, phone, out object? rawState)
+                            ? (rawState?.ToString() ?? "")
+                            : "";
+
+                        Vector3 pos = Vector3.zero;
+                        if (ReflectionLookup.TryGetValue(posMember, phone, out object? rawPos) && rawPos is Vector3 vp)
+                            pos = vp;
+                        else if (phone is Component comp && comp != null)
+                            pos = comp.transform.position;
+
+                        Room? room = null;
+                        try { Room.TryGetRoomAtPosition(pos, out room); } catch { }
+
+                        entries.Add(new ScpSl15LandlinePhoneEntry
+                        {
+                            name = phoneName,
+                            state = state,
+                            room = room?.Name.ToString() ?? "",
+                            zone = room?.Zone.ToString() ?? "",
+                            x = Math.Round(pos.x, 1),
+                            y = Math.Round(pos.y, 1),
+                            z = Math.Round(pos.z, 1),
+                        });
+                    }
+                    catch { /* 单台座机读取异常跳过 */ }
+                }
+            }
+        }
+        catch { /* 忽略 */ }
+
+        return ScpSl15FacilityLogic.SummarizeLandlinePhones(entries, LandlineCallProbe.TryGetActiveUserCount());
     }
 
     private static ScpSl15DoorSummary CollectDoorSummary()

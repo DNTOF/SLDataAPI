@@ -379,6 +379,7 @@ public static partial class ControlController
                 ["holiday"] = SafeValue(HolidayRuntime.Snapshot),
             };
 #if SCPSL15
+            data["intercom"] = SafeValue<object>(ReadIntercomStatus);
             data["facilities_15"] = SafeValue<object>(ScpSl15FacilityProbe.CollectSnapshot);
 #endif
             return (200, Json(true, "ok", data));
@@ -403,6 +404,59 @@ public static partial class ControlController
                 ReflectionLookup.FindMember(scp914Type, "KnobSetting"),
                 ReflectionLookup.FindMember(scp914Type, "IsUpgrading"));
         });
+
+#if SCPSL15
+    private static readonly Lazy<System.Reflection.MemberInfo?> IntercomCurSpeakerMember =
+        new Lazy<System.Reflection.MemberInfo?>(() =>
+            ReflectionLookup.FindMember(typeof(PlayerRoles.Voice.Intercom), "_curSpeaker"));
+
+    /// <summary>
+    /// 读取 SCP:SL 15.0 广播台（<c>LabApi.Features.Wrappers.IntercomRoom</c>）只读状态快照；
+    /// 仅在 <c>Starting</c> / <c>InUse</c> 时附加当前发言者标识（不含 IP），规避冷却/就绪阶段 <c>_curSpeaker</c> 残留。
+    /// </summary>
+    private static IntercomStatusSnapshot ReadIntercomStatus()
+    {
+        var icomRoom = LabApi.Features.Wrappers.IntercomRoom.Instance;
+        var icomBase = icomRoom?.IntercomBase;
+        if (icomRoom == null || icomBase == null)
+            return ScpSl15FacilityLogic.BuildIntercomStatus(false, null, 0.0, false, "");
+
+        string state = icomRoom.State.ToString();
+        double remaining = icomBase.RemainingTime;
+        bool bypass = icomBase.BypassMode;
+        string overrideText = "";
+        try
+        {
+            if (icomRoom.DisplayBase != null)
+                overrideText = icomRoom.OverrideDisplayText ?? "";
+        }
+        catch { /* 显示屏未就绪时忽略 */ }
+
+        IntercomSpeakerInfo? speaker = null;
+        if (ScpSl15FacilityLogic.IsIntercomSpeakingState(state) &&
+            ReflectionLookup.TryGetValue(IntercomCurSpeakerMember.Value, icomBase, out object? rawHub) &&
+            rawHub is ReferenceHub hub &&
+            hub != null)
+        {
+            try
+            {
+                var sp = Player.Get(hub);
+                if (sp != null)
+                {
+                    speaker = new IntercomSpeakerInfo
+                    {
+                        nickname = sp.Nickname ?? "",
+                        userid = sp.UserId ?? "",
+                        player_id = sp.PlayerId,
+                    };
+                }
+            }
+            catch { /* 发言者已离线或销毁时省略 */ }
+        }
+
+        return ScpSl15FacilityLogic.BuildIntercomStatus(true, state, remaining, bypass, overrideText, speaker);
+    }
+#endif
 
     /// <summary>
     /// 跨版本读取 LCZ 净化计时：15.0（LabAPI 1.2）改名为 <c>ElapsedTime (float)</c>，
@@ -655,7 +709,8 @@ public static partial class ControlController
     private static Dictionary<string, object?> PlayerDataExtras(
         Player p,
         ChaosCarStateSnapshot? chaosCar = null,
-        string? zoneOverride = null)
+        string? zoneOverride = null,
+        string? roomSublevel = null)
     {
         var extras = new Dictionary<string, object?>
         {
@@ -690,6 +745,14 @@ public static partial class ControlController
         };
 #if SCPSL15
         extras["is_global_intercom_enabled"] = SafeValue<object>(() => p.IsGlobalIntercomEnabled);
+        extras["noclip_active"] = SafeValue<object>(() => p.IsNoclipActive);
+        string? lastRole = SafeValue(() => p.LastRole?.ToString());
+        if (!string.IsNullOrEmpty(lastRole))
+            extras["last_role"] = lastRole;
+        if (!string.IsNullOrEmpty(roomSublevel))
+            extras["room_sublevel"] = roomSublevel;
+#else
+        _ = roomSublevel;
 #endif
 
         bool? onLandline = LandlineCallProbe.TryIsOnLandline(p.ReferenceHub);

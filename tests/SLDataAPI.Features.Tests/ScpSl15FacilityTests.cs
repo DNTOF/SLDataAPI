@@ -251,4 +251,111 @@ public sealed class ScpSl15FacilityTests
         Assert.Equal("EmergencyGenerator", outGens[1]!["type"]!.Value<string>());
         Assert.Equal("SzGateB", outGens[1]!["room"]!.Value<string>());
     }
+
+    // ────────────── 15.0 广播台状态快照（IntercomRoom） ──────────────
+
+    [Fact]
+    public void BuildIntercomStatus_OnlyExposesSpeakerDuringStartingOrInUse()
+    {
+        var sp = new IntercomSpeakerInfo { nickname = "Alice", userid = "123@steam", player_id = 7 };
+
+        Assert.True(ScpSl15FacilityLogic.IsIntercomSpeakingState("Starting"));
+        Assert.True(ScpSl15FacilityLogic.IsIntercomSpeakingState("InUse"));
+        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState("Ready"));
+        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState("Cooldown"));
+        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState("NotFound"));
+        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState(null));
+
+        // 正在播报：保留发言者与有效剩余秒数
+        var inUse = ScpSl15FacilityLogic.BuildIntercomStatus(
+            exists: true, state: "InUse", remainingTime: 14.26, bypassMode: false, overrideDisplayText: "LIVE", activeSpeaker: sp);
+        Assert.True(inUse.exists);
+        Assert.Equal("InUse", inUse.state);
+        Assert.True(inUse.in_use);
+        Assert.Equal(14.3, inUse.remaining_time);
+        Assert.Equal("LIVE", inUse.override_display_text);
+        Assert.NotNull(inUse.speaker);
+        Assert.Equal("Alice", inUse.speaker!.nickname);
+        Assert.Equal(7, inUse.speaker.player_id);
+
+        // 起呼阶段：in_use=false 但允许返回发言者
+        var starting = ScpSl15FacilityLogic.BuildIntercomStatus(
+            exists: true, state: "Starting", remainingTime: 1.5, bypassMode: true, overrideDisplayText: null, activeSpeaker: sp);
+        Assert.False(starting.in_use);
+        Assert.True(starting.bypass_mode);
+        Assert.Equal("", starting.override_display_text);
+        Assert.NotNull(starting.speaker);
+
+        // 冷却/就绪阶段：即使底层 _curSpeaker 残留旧引用，也必须屏蔽为 null
+        var cooldown = ScpSl15FacilityLogic.BuildIntercomStatus(
+            exists: true, state: "Cooldown", remainingTime: 98.44, bypassMode: false, overrideDisplayText: "", activeSpeaker: sp);
+        Assert.False(cooldown.in_use);
+        Assert.Equal(98.4, cooldown.remaining_time);
+        Assert.Null(cooldown.speaker);
+
+        var ready = ScpSl15FacilityLogic.BuildIntercomStatus(
+            exists: true, state: "Ready", remainingTime: -3.2, bypassMode: false, overrideDisplayText: "", activeSpeaker: sp);
+        Assert.Equal(0.0, ready.remaining_time);
+        Assert.Null(ready.speaker);
+
+        // 不存在或非有限值安全降级
+        var missing = ScpSl15FacilityLogic.BuildIntercomStatus(
+            exists: false, state: "InUse", remainingTime: double.NaN, bypassMode: true, overrideDisplayText: "X", activeSpeaker: sp);
+        Assert.False(missing.exists);
+        Assert.Equal("NotFound", missing.state);
+        Assert.False(missing.in_use);
+        Assert.False(missing.bypass_mode);
+        Assert.Equal(0.0, missing.remaining_time);
+        Assert.Equal("", missing.override_display_text);
+        Assert.Null(missing.speaker);
+    }
+
+    // ────────────── 15.0 设施座机电话汇总（LandlinePhone） ──────────────
+
+    [Fact]
+    public void SummarizeLandlinePhones_CountsStatesAndClampsActiveUsers()
+    {
+        var empty = ScpSl15FacilityLogic.SummarizeLandlinePhones(null, null);
+        Assert.Equal(0, empty.total);
+        Assert.Equal(0, empty.in_call);
+        Assert.Equal(0, empty.ringing);
+        Assert.Equal(0, empty.active_users);
+        Assert.Empty(empty.list);
+
+        var phones = new[]
+        {
+            new ScpSl15LandlinePhoneEntry { name = "Gate A", state = "InCall", room = "SzGateA", zone = "Surface" },
+            new ScpSl15LandlinePhoneEntry { name = "Entrance", state = "InCall", room = "EzIntercom", zone = "Entrance" },
+            new ScpSl15LandlinePhoneEntry { name = "Office", state = "Ringing", room = "EzPcs", zone = "Entrance" },
+            new ScpSl15LandlinePhoneEntry { name = "Garage", state = "DialingOut", room = "SzGarage", zone = "Surface" },
+            new ScpSl15LandlinePhoneEntry { name = "Armory", state = "Idle", room = "LczArmory", zone = "LightContainment" },
+            new ScpSl15LandlinePhoneEntry { name = "Warhead", state = "Disconnected", room = "HczWarhead", zone = "HeavyContainment" },
+        };
+
+        var summary = ScpSl15FacilityLogic.SummarizeLandlinePhones(phones, activeUsers: 2);
+        Assert.Equal(6, summary.total);
+        Assert.Equal(2, summary.in_call);
+        Assert.Equal(2, summary.ringing);
+        Assert.Equal(2, summary.active_users);
+        Assert.Equal(6, summary.list.Count);
+
+        var clamped = ScpSl15FacilityLogic.SummarizeLandlinePhones(phones, activeUsers: -4);
+        Assert.Equal(0, clamped.active_users);
+    }
+
+    // ────────────── 15.0 批量电梯操作过滤（跳过 MiniwaveElevatorChamber） ──────────────
+
+    [Theory]
+    [InlineData("MiniwaveElevatorChamber", "SzMiniwaveSpawn01", true)]
+    [InlineData("MiniwaveElevatorChamber", "GateA01", true)]
+    [InlineData("StandardElevatorChamber", "SzMiniwaveSpawn03", true)]
+    [InlineData("StandardElevatorChamber", "GateA01", false)]
+    [InlineData("StandardElevatorChamber", "Scp914", false)]
+    [InlineData("StandardElevatorChamber", "LczC01", false)]
+    [InlineData("DiagonalCargoElevatorChamber", "Nuke01", false)]
+    [InlineData(null, null, false)]
+    public void ShouldSkipInBulkElevatorScope_SkipsMiniwaveChambersOnly(string? chamberType, string? groupName, bool expected)
+    {
+        Assert.Equal(expected, ScpSl15FacilityLogic.ShouldSkipInBulkElevatorScope(chamberType, groupName));
+    }
 }

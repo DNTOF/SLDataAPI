@@ -25,9 +25,8 @@ using SLDataAPI.Capture;
 using SLDataAPI.Data;
 using SLDataAPI.Integrations;
 using SLDataAPI.Map;
-using SLDataAPI.Replay;
+using SLDataAPI.Modules;
 using SLDataAPI.Services;
-using SLDataAPI.Voice;
 using UnityEngine;
 using VoiceChat;
 // 游戏原生的封禁系统（全局命名空间的类型）
@@ -79,7 +78,7 @@ public static partial class ControlController
                     isRoot: isRoot);
                 if (!gate.Allowed)
                 {
-                    DangerAuditService.RecordGateDenial(gate, actor, remoteAddress, path, body);
+                    SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, actor, remoteAddress, path, body);
                     return (gate.Status, Json(false, gate.Message, new { code = gate.Code }, code: gate.Code));
                 }
                 dangerGatePassed = true;
@@ -133,39 +132,18 @@ public static partial class ControlController
                 "/control/logs/status" => LogsStatusAction(),
                 "/control/reports" => ReportsAction(body),
                 "/control/audit/list" => AuditListAction(body, actor),
-                // 危险区（仅限 danger_zone_enabled=true + 原生 TLS + root Key）
-                "/control/danger/files/list" => DangerFilesAction(body, "list"),
-                "/control/danger/files/stat" => DangerFilesAction(body, "stat"),
-                "/control/danger/files/read" => DangerFilesAction(body, "read"),
-                "/control/danger/files/read_chunk" => DangerFilesAction(body, "read_chunk"),
-                "/control/danger/files/write" => DangerFilesAction(body, "write"),
-                "/control/danger/files/write_chunk" => DangerFilesAction(body, "write_chunk"),
-                "/control/danger/files/delete" => DangerFilesAction(body, "delete"),
-                "/control/danger/files/mkdir" => DangerFilesAction(body, "mkdir"),
-                "/control/danger/files/move" => DangerFilesAction(body, "move"),
-                "/control/danger/files/upload_status" => DangerFilesAction(body, "upload_status"),
-                "/control/danger/files/upload_abort" => DangerFilesAction(body, "upload_abort"),
-                DangerZoneGate.StatusPath => DangerStatusAction(actor, isTls),
+                // 危险区 / 回放 / 录音：委托仓内模块宿主或外部独立插件桥接，未加载统一返回 503 module_not_loaded
                 DangerZoneGate.WhoAmIPath => WhoAmIAction(actor),
-                "/control/danger/terminal/exec" => TerminalExecAction(body, actor, remoteAddress),
-                "/control/danger/terminal/ws" => (400, Json(false, Localization.T("该端点仅支持 WebSocket GET 升级（请通过原生 TLS 连接 /control/danger/terminal/ws）", "This endpoint only supports WebSocket GET upgrade (connect to /control/danger/terminal/ws over native TLS)"), code: Localization.CodeBadRequest)),
-                "/control/danger/audit/query" => DangerAuditQueryAction(body),
-                "/control/danger/audit/export" => DangerAuditExportAction(),
-                "/control/danger/recordings/list" => DangerRecordingsAction(body, "list"),
-                "/control/danger/recordings/timeline" => DangerRecordingsAction(body, "timeline"),
-                "/control/danger/recordings/read_chunk" => DangerRecordingsAction(body, "read_chunk"),
-                "/control/danger/recordings/stream" => (405, Json(false, Localization.T("Method Not Allowed（该端点仅支持原生 TLS HTTP GET / HEAD 字节流）", "Method Not Allowed (this endpoint only supports native TLS HTTP GET / HEAD streaming)"), code: Localization.CodeMethodNotAllowed)),
-                "/control/danger/replays/list" => DangerReplaysAction(body, "list"),
-                "/control/danger/replays/frames" => DangerReplaysAction(body, "frames"),
-                "/control/danger/replays/map" => DangerReplaysAction(body, "map"),
-                "/control/danger/replays/read_chunk" => DangerReplaysAction(body, "read_chunk"),
-                "/control/danger/replays/stream" => (405, Json(false, Localization.T("Method Not Allowed（该端点仅支持原生 TLS HTTP GET / HEAD 字节流）", "Method Not Allowed (this endpoint only supports native TLS HTTP GET / HEAD streaming)"), code: Localization.CodeMethodNotAllowed)),
-                "/control/danger/plugins/upload_chunk" => DangerPluginsAction(body, "upload_chunk", actor, remoteAddress),
-                "/control/danger/plugins/upload_status" => DangerPluginsAction(body, "upload_status", actor, remoteAddress),
-                "/control/danger/plugins/upload_abort" => DangerPluginsAction(body, "upload_abort", actor, remoteAddress),
-                "/control/danger/plugins/inspect" => DangerPluginsAction(body, "inspect", actor, remoteAddress),
-                "/control/danger/plugins/install" => DangerPluginsAction(body, "install", actor, remoteAddress),
-                "/control/danger/plugins/restart" => DangerPluginsAction(body, "restart", actor, remoteAddress),
+                "/control/danger/recordings/list" => DispatchRecordingsBridge("recordings_list", body, actor, path),
+                "/control/danger/recordings/timeline" => DispatchRecordingsBridge("recordings_timeline", body, actor, path),
+                "/control/danger/recordings/read_chunk" => DispatchRecordingsBridge("recordings_read_chunk", body, actor, path),
+                "/control/danger/recordings/stream" => SLDataApiModuleHost.BuildModuleNotLoadedResponse("EchoExpress", path),
+                "/control/danger/replays/list"
+                    or "/control/danger/replays/frames"
+                    or "/control/danger/replays/map"
+                    or "/control/danger/replays/read_chunk"
+                    or "/control/danger/replays/stream" => DispatchReplayModule(path, body, actor, remoteAddress, isTls),
+                _ when path.StartsWith("/control/danger/", StringComparison.Ordinal) => DispatchDangerZoneModule(path, body, actor, remoteAddress, isTls),
                 // file_root_ws：分块读写 + stat（HTTP / WS call 共用）
                 "/control/files/stat" => FilesChunkAction(body, "stat", actor),
                 "/control/files/read_chunk" => FilesChunkAction(body, "read_chunk", actor),
@@ -181,7 +159,7 @@ public static partial class ControlController
             {
                 Log.Error($"[SLDataAPI][Control] 端点 {path} 返回了无效结果 (status={status})——内部错误未正确传播，已兜底为 500");
                 if (isDanger && dangerGatePassed)
-                    DangerAuditService.Record(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
+                    SLDataApiModuleHost.DangerZone?.RecordAudit(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
                 return (500, Json(false, Localization.InternalError, code: Localization.CodeInternalError));
             }
 
@@ -196,7 +174,7 @@ public static partial class ControlController
                 bool ok = status >= 200 && status < 300;
                 string msg = "";
                 try { msg = JObject.Parse(json)["message"]?.ToString() ?? ""; } catch { /* 解析失败留空 */ }
-                DangerAuditService.Record(actor, remoteAddress, path, body, ok, status, msg);
+                SLDataApiModuleHost.DangerZone?.RecordAudit(actor, remoteAddress, path, body, ok, status, msg);
             }
             else if (!IsReadOnlyOperation(path, body))
             {
@@ -212,7 +190,7 @@ public static partial class ControlController
         {
             Log.Error($"[SLDataAPI][Control] 顶层异常: {ex}");
             if (isDanger && dangerGatePassed)
-                DangerAuditService.Record(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
+                SLDataApiModuleHost.DangerZone?.RecordAudit(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
             // 不向客户端回显异常细节（可能含服务器路径等敏感信息），细节只进服务器日志
             return (500, Json(false, Localization.InternalError, code: Localization.CodeInternalError));
         }
@@ -1464,9 +1442,7 @@ public static partial class ControlController
         {
             LogUsageStatusReport report = LogUsageService.ScanNow(broadcastIfChanged: true);
             JObject data = report.ToDataJObject();
-            var recStatus = RecordingUsageService.GetLatestOrScan();
-            if (recStatus != null)
-                data["recordings"] = recStatus.ToWsEventPayload();
+            // 录音目录大小告警已随 EchoExpress 独立拆分
             string json = JsonConvert.SerializeObject(new ControlResponse
             {
                 success = true,
@@ -1648,7 +1624,7 @@ public static partial class ControlController
                 {
                     string? rawText = (string?)v;
                     if (rawText != null && rawText.Length > 200)
-                        o["text"] = DisplayKitPolicy.SummarizeAuditText(rawText, maxPreview: 120);
+                        o["text"] = rawText.Substring(0, 120) + "...(len=" + rawText.Length + ")";
                 }
                 return o.ToString(Formatting.None);
             }
@@ -1664,205 +1640,6 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // /control/danger/files/* —— 危险区无沙箱全文件系统（仅 root + 原生 TLS）
     // ------------------------------------------------------------------
-    private static (int, string) DangerFilesAction(string body, string kind)
-    {
-        JObject req;
-        try
-        {
-            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
-        }
-        catch
-        {
-            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
-                code: Localization.CodeBadRequest));
-        }
-
-        var cfg = Plugin.Instance?.Config;
-        DangerLimits limits = cfg != null
-            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes)
-            : DangerLimits.Default;
-
-        DangerFileResult res;
-        switch (kind)
-        {
-            case "list":
-                res = DangerFileService.List(req["path"]?.ToString());
-                break;
-
-            case "stat":
-                res = DangerFileService.Stat(req["path"]?.ToString());
-                break;
-
-            case "read":
-                res = DangerFileService.Read(req["path"]?.ToString(), limits);
-                break;
-
-            case "read_chunk":
-            {
-                long offset;
-                int? length = null;
-                try
-                {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
-                    if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
-                        length = req["length"]!.Value<int>();
-                }
-                catch
-                {
-                    return (400, Json(false, Localization.T("offset 或 length 参数格式非法", "Invalid offset or length parameter"),
-                        code: Localization.CodeBadRequest));
-                }
-                res = DangerFileService.ReadChunk(req["path"]?.ToString(), offset, length, limits);
-                break;
-            }
-
-            case "write":
-            {
-                bool overwrite = req["overwrite"]?.Value<bool?>() ?? false;
-                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
-                    ? req["data_base64"]!.Value<string>()
-                    : null;
-                res = DangerFileService.Write(req["path"]?.ToString(), dataB64, overwrite, limits);
-                break;
-            }
-
-            case "write_chunk":
-            {
-                long offset;
-                try
-                {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
-                }
-                catch
-                {
-                    return (400, Json(false, Localization.T("offset 参数格式非法", "Invalid offset parameter"),
-                        code: Localization.CodeBadRequest));
-                }
-                bool truncate = req["truncate"]?.Value<bool?>() ?? false;
-                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
-                    ? req["data_base64"]!.Value<string>()
-                    : null;
-
-                bool hasUploadId = req["upload_id"] != null && req["upload_id"]!.Type != JTokenType.Null;
-                bool hasUploadOnlyField =
-                    (req["final"] != null && req["final"]!.Type != JTokenType.Null) ||
-                    (req["sha256"] != null && req["sha256"]!.Type != JTokenType.Null);
-                if (!hasUploadId && hasUploadOnlyField)
-                {
-                    return (400, Json(false, Localization.T(
-                        "final / sha256 仅能与 upload_id 一起使用",
-                        "final / sha256 can only be used together with upload_id"),
-                        code: Localization.CodeBadRequest));
-                }
-
-                if (hasUploadId)
-                {
-                    bool finalChunk;
-                    bool overwriteOnCommit;
-                    try
-                    {
-                        finalChunk = req["final"]?.Value<bool?>() ?? false;
-                        overwriteOnCommit = req["overwrite"]?.Value<bool?>() ?? false;
-                    }
-                    catch
-                    {
-                        return (400, Json(false, Localization.T("final 或 overwrite 参数格式非法", "Invalid final or overwrite parameter"),
-                            code: Localization.CodeBadRequest));
-                    }
-                    res = DangerFileService.WriteChunkUpload(
-                        req["path"]?.ToString(),
-                        req["upload_id"]?.ToString(),
-                        offset,
-                        dataB64,
-                        finalChunk,
-                        req["sha256"]?.ToString(),
-                        overwriteOnCommit,
-                        limits);
-                    break;
-                }
-
-                res = DangerFileService.WriteChunk(req["path"]?.ToString(), offset, dataB64, truncate, limits);
-                break;
-            }
-
-            case "upload_status":
-                res = DangerFileService.UploadStatus(req["path"]?.ToString(), req["upload_id"]?.ToString());
-                break;
-
-            case "upload_abort":
-                res = DangerFileService.UploadAbort(req["path"]?.ToString(), req["upload_id"]?.ToString());
-                break;
-
-            case "delete":
-            {
-                bool recursive = req["recursive"]?.Value<bool?>() ?? false;
-                res = DangerFileService.Delete(req["path"]?.ToString(), recursive);
-                break;
-            }
-
-            case "mkdir":
-                res = DangerFileService.Mkdir(req["path"]?.ToString());
-                break;
-
-            case "move":
-            {
-                bool overwrite = req["overwrite"]?.Value<bool?>() ?? false;
-                res = DangerFileService.Move(req["from"]?.ToString(), req["to"]?.ToString(), overwrite);
-                break;
-            }
-
-            default:
-                return (400, Json(false, Localization.T("未知文件操作", "Unknown file operation"), code: Localization.CodeBadRequest));
-        }
-
-        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
-    }
-
-    // ------------------------------------------------------------------
-    // /control/danger/status 与 /control/whoami —— 任意已鉴权 Key 可调用的探测端点（不写审计）
-    // ------------------------------------------------------------------
-    private static (int, string) DangerStatusAction(string? actor, bool isTls)
-    {
-        var cfg = Plugin.Instance?.Config;
-        bool master = cfg?.DangerZoneEnabled == true;
-        bool isRoot = false;
-        if (!string.IsNullOrEmpty(actor) && ApiKeyService.TryGetTemplate(actor, out string tmpl))
-            isRoot = RootKeyPolicy.IsRootTemplate(tmpl);
-
-        DangerLimits limits = cfg != null
-            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes, cfg.DangerRecordingChunkBytes, cfg.DangerPluginMaxBytes)
-            : DangerLimits.Default;
-
-        return (200, Json(true, "ok", new
-        {
-            enabled = master,
-            files_enabled = master && cfg?.DangerFilesEnabled == true,
-            terminal_enabled = master && cfg?.DangerTerminalEnabled == true,
-            recordings_enabled = master && cfg?.DangerRecordingsEnabled == true,
-            plugins_enabled = master && cfg?.DangerPluginsEnabled == true,
-            replays_enabled = master && cfg?.DangerReplaysEnabled == true,
-            replay_recording_enabled = cfg?.RoundReplay == true,
-            native_tls = isTls,
-            root_key_exists = ApiKeyService.RootKeyExists,
-            caller_is_root = isRoot,
-            limits = new
-            {
-                whole_file_bytes = limits.MaxWholeFileBytes,
-                chunk_bytes = limits.MaxChunkBytes,
-                body_bytes = limits.MaxBodyBytes,
-                recording_chunk_bytes = limits.RecordingChunkBytes,
-                plugin_max_bytes = limits.PluginMaxBytes,
-                replay_chunk_bytes = limits.RecordingChunkBytes,
-                replay_max_frame_bytes = ReplayFiles.ClampMaxFrameBytes(cfg?.ReplayMaxFrameBytes ?? ReplayFiles.DefaultMaxFrameBytes),
-                replay_max_frames = ReplayCatalog.MaxFramesPerRequest,
-            },
-        }));
-    }
-
     private static (int, string) WhoAmIAction(string? actor)
     {
         if (string.IsNullOrEmpty(actor) || !ApiKeyService.TryGetTemplate(actor, out string tmpl))
@@ -1874,686 +1651,40 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // /control/danger/recordings/* —— 危险区语音录音只读 API（仅 root + 原生 TLS + danger_recordings_enabled）
     // ------------------------------------------------------------------
-    private static readonly object RecordingCatalogLock = new object();
-    private static RecordingCatalog? _recordingCatalog;
-    private static string _recordingCatalogRawDir = "";
-
-    internal static RecordingCatalog GetRecordingCatalog()
+    private static (int, string) DispatchDangerZoneModule(string path, string body, string? actor, string? remoteAddress, bool isTls)
     {
-        string dir = VoiceRecorder.EffectiveDir;
-        lock (RecordingCatalogLock)
-        {
-            if (_recordingCatalog == null || !string.Equals(_recordingCatalogRawDir, dir, StringComparison.Ordinal))
-            {
-                _recordingCatalog = new RecordingCatalog(dir);
-                _recordingCatalogRawDir = dir;
-            }
-            return _recordingCatalog;
-        }
+        var mod = SLDataApiModuleHost.DangerZone;
+        if (mod == null)
+            return SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+        return mod.TryHandleControl(path, body, actor, remoteAddress, isTls, out var res)
+            ? res
+            : (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
     }
 
-    private static (int, string) DangerRecordingsAction(string body, string kind)
+    private static (int, string) DispatchReplayModule(string path, string body, string? actor, string? remoteAddress, bool isTls)
     {
-        JObject req;
-        try
-        {
-            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
-        }
-        catch
-        {
-            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
-                code: Localization.CodeBadRequest));
-        }
-
-        var cfg = Plugin.Instance?.Config;
-        RecordingCatalog catalog = GetRecordingCatalog();
-        string currentRound = VoiceRecorder.CurrentRoundBase;
-
-        RecordingCatalogResult res;
-        switch (kind)
-        {
-            case "list":
-            {
-                int? limit = null;
-                if (req["limit"] != null && req["limit"]!.Type != JTokenType.Null)
-                {
-                    if (req["limit"]!.Type != JTokenType.Integer)
-                    {
-                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
-                            code: Localization.CodeInvalidArgument));
-                    }
-                    try
-                    {
-                        limit = req["limit"]!.Value<int>();
-                    }
-                    catch
-                    {
-                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
-                            code: Localization.CodeInvalidArgument));
-                    }
-                }
-
-                bool recordingEnabled = cfg != null && cfg.VoiceEnabled && cfg.VoiceRecordEnabled;
-                res = catalog.List(limit, recordingEnabled, currentRound);
-                break;
-            }
-
-            case "timeline":
-            {
-                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
-                if (!TryParseTrackSelectorArray(req["include"], out List<string>? include) ||
-                    !TryParseTrackSelectorArray(req["exclude"], out List<string>? exclude))
-                {
-                    return (400, Json(false,
-                        Localization.T("无效的 include 或 exclude 参数（需为字符串或整数数组）", "Invalid include or exclude parameter (must be an array of strings or integers)"),
-                        code: Localization.CodeInvalidArgument));
-                }
-                res = catalog.GetTimeline(id, include, exclude, currentRound);
-                break;
-            }
-
-            case "read_chunk":
-            {
-                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
-                string? file = req["file"]?.Type == JTokenType.String ? req["file"]!.Value<string>() : null;
-                string? trackId = null;
-                if (req["track_id"] != null && req["track_id"]!.Type != JTokenType.Null)
-                {
-                    if (req["track_id"]!.Type != JTokenType.String)
-                    {
-                        return (400, Json(false,
-                            Localization.T("缺少或无效的 track_id 参数（需匹配 p<PlayerId> 或 n<netId>）", "Missing or invalid track_id parameter (must match p<PlayerId> or n<netId>)"),
-                            code: Localization.CodeInvalidArgument));
-                    }
-                    trackId = req["track_id"]!.Value<string>();
-                }
-                if (!TryParseTrackSelectorArray(req["include"], out List<string>? include) ||
-                    !TryParseTrackSelectorArray(req["exclude"], out List<string>? exclude))
-                {
-                    return (400, Json(false,
-                        Localization.T("无效的 include 或 exclude 参数（需为字符串或整数数组）", "Invalid include or exclude parameter (must be an array of strings or integers)"),
-                        code: Localization.CodeInvalidArgument));
-                }
-                long offset;
-                int? length = null;
-                try
-                {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
-                    if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
-                        length = req["length"]!.Value<int>();
-                }
-                catch
-                {
-                    return (400, Json(false, Localization.T("offset 或 length 参数格式非法", "Invalid offset or length parameter"),
-                        code: Localization.CodeBadRequest));
-                }
-
-                int cap = cfg != null
-                    ? DangerLimits.ClampRecordingChunkBytes(cfg.DangerRecordingChunkBytes)
-                    : DangerLimits.DefaultRecordingChunkBytes;
-                res = catalog.ReadChunk(id, file, offset, length, cap, trackId, include, exclude, currentRound);
-                break;
-            }
-
-            default:
-                return (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
-        }
-
-        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
+        var mod = SLDataApiModuleHost.Replay;
+        if (mod == null)
+            return SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.Replay", path);
+        return mod.TryHandleControl(path, body, actor, remoteAddress, isTls, out var res)
+            ? res
+            : (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
     }
 
-    private static bool TryParseTrackSelectorArray(JToken? token, out List<string>? selectors)
+    private static (int, string) DispatchRecordingsBridge(string actionName, string body, string? actor, string path)
     {
-        selectors = null;
-        if (token == null || token.Type == JTokenType.Null)
-            return true;
-        if (token is not JArray arr)
-            return false;
-
-        var list = new List<string>(arr.Count);
-        for (int i = 0; i < arr.Count; i++)
-        {
-            JToken item = arr[i];
-            if (item.Type == JTokenType.String)
-            {
-                list.Add(item.Value<string>() ?? "");
-            }
-            else if (item.Type == JTokenType.Integer)
-            {
-                try { list.Add(item.Value<long>().ToString(System.Globalization.CultureInfo.InvariantCulture)); }
-                catch { return false; }
-            }
-            else
-            {
-                return false;
-            }
-        }
-        selectors = list;
-        return true;
+        if (SLDataApiModuleHost.TryBridgeExternalAction(new[] { "dntof.echoexpress", "dntof.voice" }, actionName, body, actor, "http", out var bridged))
+            return bridged;
+        return SLDataApiModuleHost.BuildModuleNotLoadedResponse("EchoExpress", path);
     }
 
-    // ------------------------------------------------------------------
-    // /control/danger/replays/* —— 危险区回合移动回放只读 API（仅 root + 原生 TLS + danger_replays_enabled）
-    // ------------------------------------------------------------------
-    private static readonly object ReplayCatalogLock = new object();
-    private static ReplayCatalog? _replayCatalog;
-    private static string _replayCatalogRawDir = "";
+    public static string FormatJson(bool success, string message, object data = null!, string? code = null) =>
+        Json(success, message, data, code);
 
-    internal static ReplayCatalog GetReplayCatalog()
-    {
-        string dir = ReplayRecorder.EffectiveDir;
-        lock (ReplayCatalogLock)
-        {
-            if (_replayCatalog == null || !string.Equals(_replayCatalogRawDir, dir, StringComparison.Ordinal))
-            {
-                _replayCatalog = new ReplayCatalog(dir);
-                _replayCatalogRawDir = dir;
-            }
-            return _replayCatalog;
-        }
-    }
+    public static Player? FindPlayerPublic(string? query) => FindPlayer(query);
+    public static Player? FindPlayerWithoutIpPublic(string? query) => FindPlayerWithoutIp(query);
 
-    private static (int, string) DangerReplaysAction(string body, string kind)
-    {
-        JObject req;
-        try
-        {
-            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
-        }
-        catch
-        {
-            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
-                code: Localization.CodeBadRequest));
-        }
-
-        var cfg = Plugin.Instance?.Config;
-        ReplayCatalog catalog = GetReplayCatalog();
-        string currentRound = ReplayRecorder.CurrentRoundBase;
-
-        ReplayCatalogResult res;
-        switch (kind)
-        {
-            case "list":
-            {
-                int? limit = null;
-                if (req["limit"] != null && req["limit"]!.Type != JTokenType.Null)
-                {
-                    if (req["limit"]!.Type != JTokenType.Integer)
-                    {
-                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
-                            code: Localization.CodeInvalidArgument));
-                    }
-                    try
-                    {
-                        limit = req["limit"]!.Value<int>();
-                    }
-                    catch
-                    {
-                        return (400, Json(false, Localization.T("limit 参数格式非法", "Invalid limit parameter"),
-                            code: Localization.CodeInvalidArgument));
-                    }
-                }
-
-                res = catalog.List(limit, cfg?.RoundReplay == true, currentRound);
-                break;
-            }
-
-            case "frames":
-            {
-                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
-                long fromMs = 0L;
-                long? toMs = null;
-                int? maxFrames = null;
-                try
-                {
-                    if (req["from_ms"] != null && req["from_ms"]!.Type != JTokenType.Null)
-                    {
-                        if (req["from_ms"]!.Type != JTokenType.Integer)
-                            throw new FormatException();
-                        fromMs = req["from_ms"]!.Value<long>();
-                    }
-                    if (req["to_ms"] != null && req["to_ms"]!.Type != JTokenType.Null)
-                    {
-                        if (req["to_ms"]!.Type != JTokenType.Integer)
-                            throw new FormatException();
-                        toMs = req["to_ms"]!.Value<long>();
-                    }
-                    if (req["max_frames"] != null && req["max_frames"]!.Type != JTokenType.Null)
-                    {
-                        if (req["max_frames"]!.Type != JTokenType.Integer)
-                            throw new FormatException();
-                        maxFrames = req["max_frames"]!.Value<int>();
-                    }
-                }
-                catch
-                {
-                    return (400, Json(false, Localization.T("from_ms、to_ms 或 max_frames 参数格式非法", "Invalid from_ms, to_ms, or max_frames parameter"),
-                        code: Localization.CodeInvalidArgument));
-                }
-
-                res = catalog.GetFrames(id, fromMs, toMs, maxFrames, currentRound);
-                break;
-            }
-
-            case "map":
-            {
-                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
-                res = catalog.GetMap(id, currentRound);
-                break;
-            }
-
-            case "read_chunk":
-            {
-                string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
-                string? file = req["file"]?.Type == JTokenType.String ? req["file"]!.Value<string>() : null;
-                long offset;
-                int? length = null;
-                try
-                {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
-                    if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
-                        length = req["length"]!.Value<int>();
-                }
-                catch
-                {
-                    return (400, Json(false, Localization.T("offset 或 length 参数格式非法", "Invalid offset or length parameter"),
-                        code: Localization.CodeBadRequest));
-                }
-
-                int cap = cfg != null
-                    ? DangerLimits.ClampRecordingChunkBytes(cfg.DangerRecordingChunkBytes)
-                    : DangerLimits.DefaultRecordingChunkBytes;
-                res = catalog.ReadChunk(id, file, offset, length, cap, currentRound);
-                break;
-            }
-
-            default:
-                return (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
-        }
-
-        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
-    }
-
-    // ------------------------------------------------------------------
-    // /control/danger/plugins/* —— 危险区插件上传 / 检查 / 安装 / 确认重启（仅 root + 原生 TLS + danger_plugins_enabled）
-    // ------------------------------------------------------------------
-    private static (int, string) DangerPluginsAction(string body, string kind, string? actor, string? remoteAddress)
-    {
-        JObject req;
-        try
-        {
-            req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body);
-        }
-        catch
-        {
-            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
-                code: Localization.CodeBadRequest));
-        }
-
-        if (kind == "restart")
-        {
-            string? confirm = req["confirm"]?.Type == JTokenType.String ? req["confirm"]!.Value<string>() : null;
-            if (!PluginInspector.IsRestartConfirmed(confirm))
-            {
-                return (400, Json(false,
-                    PluginInspector.RestartConfirmationRequiredMessage(),
-                    new { code = Localization.CodeRestartConfirmationRequired },
-                    code: Localization.CodeRestartConfirmationRequired));
-            }
-
-            SchedulePluginServerRestart("manual", PluginInspector.RestartDelaySeconds, actor, remoteAddress);
-            return (200, Json(true,
-                Localization.F("已计划在 {0} 秒后重启服务器", "Server restart scheduled in {0} seconds", PluginInspector.RestartDelaySeconds),
-                new
-                {
-                    restart_scheduled = true,
-                    restart_in_seconds = PluginInspector.RestartDelaySeconds,
-                }));
-        }
-
-        var cfg = Plugin.Instance?.Config;
-        DangerLimits limits = cfg != null
-            ? new DangerLimits(cfg.DangerMaxWholeFileBytes, cfg.DangerMaxChunkBytes, cfg.DangerMaxBodyBytes, cfg.DangerRecordingChunkBytes, cfg.DangerPluginMaxBytes)
-            : DangerLimits.Default;
-        string stagingDir = PluginInspector.ResolveStagingDir(ApiKeyService.ConfigDirectory);
-
-        PluginOperationResult res;
-        switch (kind)
-        {
-            case "upload_chunk":
-            {
-                long offset;
-                bool finalChunk;
-                try
-                {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
-                    finalChunk = req["final"]?.Value<bool?>() ?? false;
-                }
-                catch
-                {
-                    return (400, Json(false, Localization.T("offset 或 final 参数格式非法", "Invalid offset or final parameter"),
-                        code: Localization.CodeBadRequest));
-                }
-
-                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
-                    ? req["data_base64"]!.Value<string>()
-                    : null;
-
-                res = PluginInspector.UploadChunk(
-                    stagingDir,
-                    req["upload_id"]?.ToString(),
-                    offset,
-                    dataB64,
-                    finalChunk,
-                    req["sha256"]?.ToString(),
-                    limits);
-                break;
-            }
-
-            case "upload_status":
-                res = PluginInspector.UploadStatus(stagingDir, req["upload_id"]?.ToString());
-                break;
-
-            case "upload_abort":
-                res = PluginInspector.UploadAbort(stagingDir, req["upload_id"]?.ToString());
-                break;
-
-            case "inspect":
-            {
-                string? selfPath = Plugin.Instance?.FilePath;
-                string? labApiDir = string.IsNullOrWhiteSpace(selfPath) ? null : Path.GetDirectoryName(selfPath);
-                string? exiledDir = ExiledInterop.GetPluginsDirectory();
-                res = PluginInspector.InspectStaged(
-                    stagingDir,
-                    req["upload_id"]?.ToString(),
-                    req["target"]?.ToString(),
-                    labApiDir,
-                    exiledDir,
-                    selfPath);
-                break;
-            }
-
-            case "install":
-            {
-                bool overwrite;
-                bool restart;
-                try
-                {
-                    overwrite = req["overwrite"]?.Value<bool?>() ?? false;
-                    restart = req["restart"]?.Value<bool?>() ?? false;
-                }
-                catch
-                {
-                    return (400, Json(false, Localization.T("overwrite 或 restart 参数格式非法", "Invalid overwrite or restart parameter"),
-                        code: Localization.CodeBadRequest));
-                }
-
-                string? confirm = req["confirm"]?.Type == JTokenType.String ? req["confirm"]!.Value<string>() : null;
-                string? expectedSha256 = req["expected_sha256"]?.Type == JTokenType.String
-                    ? req["expected_sha256"]!.Value<string>()
-                    : null;
-
-                string? selfPath = Plugin.Instance?.FilePath;
-                string? labApiDir = string.IsNullOrWhiteSpace(selfPath) ? null : Path.GetDirectoryName(selfPath);
-                string? exiledDir = ExiledInterop.GetPluginsDirectory();
-
-                res = PluginInspector.InstallStaged(
-                    stagingDir,
-                    req["upload_id"]?.ToString(),
-                    req["target"]?.ToString(),
-                    overwrite,
-                    expectedSha256,
-                    restart,
-                    confirm,
-                    labApiDir,
-                    exiledDir,
-                    selfPath);
-
-                if (res.Success && res.Install != null)
-                {
-                    DangerAuditService.Record(
-                        keyId: actor,
-                        ip: remoteAddress,
-                        endpoint: PluginInspector.AuditEndpointInstall,
-                        body: PluginInspector.BuildInstallAuditBody(res.Install),
-                        success: true,
-                        status: 200,
-                        message: res.Message);
-
-                    Log.Warn($"[SLDataAPI][DangerPlugins] 已安装插件 {res.Install.Name} v{res.Install.Version} -> {res.Install.TargetPath} (sha256={res.Install.Sha256}, replaced={res.Install.Replaced}, by={TerminalRedactor.SanitizeKeyId(actor)})。");
-
-                    if (res.Install.RestartScheduled)
-                    {
-                        SchedulePluginServerRestart(
-                            "plugin_install",
-                            PluginInspector.RestartDelaySeconds,
-                            actor,
-                            remoteAddress,
-                            res.Install.UploadId,
-                            res.Install.Name);
-                    }
-                }
-                break;
-            }
-
-            default:
-                return (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
-        }
-
-        return (res.Status, Json(res.Success, res.Message, res.Data!, code: res.Code));
-    }
-
-    private static void SchedulePluginServerRestart(
-        string reason,
-        int delaySeconds,
-        string? actor,
-        string? remoteAddress,
-        string? uploadId = null,
-        string? pluginName = null)
-    {
-        string byKeyId = TerminalRedactor.SanitizeKeyId(actor);
-        try
-        {
-            WsControlService.BroadcastServerRestartScheduled(
-                PluginInspector.BuildRestartScheduledEventData(reason, delaySeconds, byKeyId));
-        }
-        catch (Exception ex)
-        {
-            Log.Debug($"[SLDataAPI][DangerPlugins] 广播 server.restart_scheduled 异常（忽略）: {ex.Message}");
-        }
-
-        Log.Warn($"[SLDataAPI][DangerPlugins] 已由 {byKeyId} 计划在 {delaySeconds} 秒后重启服务器（原因: {reason}）。");
-
-        DangerAuditService.Record(
-            keyId: actor,
-            ip: remoteAddress,
-            endpoint: PluginInspector.AuditEndpointRestart,
-            body: PluginInspector.BuildRestartAuditBody(reason, delaySeconds, byKeyId, uploadId, pluginName),
-            success: true,
-            status: 200,
-            message: Localization.F("已计划在 {0} 秒后重启服务器", "Server restart scheduled in {0} seconds", delaySeconds));
-
-        Action triggerRestart = () =>
-        {
-            try
-            {
-                Log.Warn($"[SLDataAPI][DangerPlugins] 正在执行计划的服务器重启（原因: {reason}，触发者: {byKeyId}）...");
-                Server.Restart();
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"[SLDataAPI][DangerPlugins] 执行计划的服务器重启失败: {ex}");
-            }
-        };
-
-        try
-        {
-            MEC.Timing.CallDelayed((float)delaySeconds, triggerRestart);
-        }
-        catch
-        {
-            System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(delaySeconds)).ContinueWith(_ =>
-            {
-                MainThreadExecutor.RunOnMainThread(triggerRestart, out var err);
-                if (err != null)
-                    Log.Error($"[SLDataAPI][DangerPlugins] 派发主线程重启失败: {err}");
-            });
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // /control/danger/audit/{query|export} —— 危险区全量合并审计检索与导出（仅 root + 原生 TLS）
-    // ------------------------------------------------------------------
-    private static (int, string) DangerAuditQueryAction(string body)
-    {
-        if (!DangerAuditQuery.TryParseQueryFilter(body, out var filter, out string parseErr))
-            return (400, Json(false, parseErr, code: Localization.CodeBadRequest));
-
-        var items = DangerAuditQuery.LoadFromFiles(
-            ControlLogService.FilePath,
-            TerminalService.CurrentSettings.AuditLogPath,
-            DangerAuditService.FilePath);
-
-        if (!DangerAuditQuery.TryExecuteQuery(items, filter, out var page, out string queryErr) || page == null)
-            return (400, Json(false, queryErr, code: Localization.CodeBadRequest));
-
-        return (200, Json(true, "ok", page.ToDataJObject()));
-    }
-
-    private static (int, string) DangerAuditExportAction()
-    {
-        var items = DangerAuditQuery.LoadFromFiles(
-            ControlLogService.FilePath,
-            TerminalService.CurrentSettings.AuditLogPath,
-            DangerAuditService.FilePath);
-
-        var exported = DangerAuditQuery.ExecuteExport(items, DateTime.UtcNow);
-        return (200, Json(true, "ok", exported.ToDataJObject()));
-    }
-
-    // ------------------------------------------------------------------
-    // /control/danger/terminal/exec —— 危险区远程系统命令单次执行（仅 root + 原生 TLS）
-    // ------------------------------------------------------------------
-    private static (int, string) TerminalExecAction(string body, string? actor, string? remoteAddress)
-    {
-        var cfg = Plugin.Instance?.Config;
-        TerminalSettings settings = cfg != null ? TerminalService.BuildSettings(cfg) : TerminalService.CurrentSettings;
-        if (!settings.Enabled)
-        {
-            return (404, Json(false, Localization.DangerTerminalDisabled,
-                new { code = Localization.CodeDangerTerminalDisabled },
-                code: Localization.CodeDangerTerminalDisabled));
-        }
-
-        TerminalExecRequest? req;
-        try
-        {
-            req = string.IsNullOrWhiteSpace(body) ? null : JsonConvert.DeserializeObject<TerminalExecRequest>(body);
-        }
-        catch
-        {
-            return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
-                code: Localization.CodeInvalidArgument));
-        }
-
-        if (req == null || string.IsNullOrWhiteSpace(req.command))
-            return (400, Json(false, Localization.T("缺少 command 字段", "Missing command field"),
-                code: Localization.CodeInvalidArgument));
-
-        int? requestedTimeout = req.timeout_seconds ?? req.timeout;
-        if (!TerminalPolicy.TryResolveExecTimeout(requestedTimeout, settings.ExecTimeoutSeconds,
-                out int effectiveTimeout, out string timeoutErr))
-        {
-            return (400, Json(false, timeoutErr, code: Localization.CodeInvalidArgument));
-        }
-
-        bool ran = TerminalRunner.TryExecute(
-            settings,
-            req.command,
-            effectiveTimeout,
-            out TerminalExecResult? result,
-            out string runErr,
-            out string runErrCode);
-
-        if (!ran || result == null)
-        {
-            if (!TerminalAuditLogger.TryAppendToFile(settings.AuditLogPath, new TerminalAuditEntry
-                {
-                    Utc = DateTime.UtcNow,
-                    Event = TerminalAuditLogger.EventExec,
-                    KeyId = actor ?? "",
-                    RemoteAddress = remoteAddress ?? "unknown",
-                    SessionId = null,
-                    Command = req.command,
-                    ExitCode = null,
-                    DurationMs = 0,
-                    TimedOut = false,
-                    Truncated = false,
-                    Reason = TerminalPolicy.AuditReasonForFailure(runErrCode),
-                }, out string? failAuditErr) && !string.IsNullOrEmpty(failAuditErr))
-            {
-                Log.Warn($"[SLDataAPI][Terminal] 写入终端审计日志失败: {failAuditErr}");
-            }
-
-            if (runErrCode == Localization.CodeTooManyRequests)
-            {
-                return (429, Json(false, runErr,
-                    new { code = Localization.CodeTooManyRequests, max_sessions = settings.MaxSessions },
-                    code: Localization.CodeTooManyRequests));
-            }
-
-            if (runErrCode == Localization.CodeDangerZoneDisabled)
-            {
-                return (404, Json(false, runErr,
-                    new { code = Localization.CodeDangerZoneDisabled },
-                    code: Localization.CodeDangerZoneDisabled));
-            }
-
-            int failStatus = runErrCode == Localization.CodeInvalidArgument ? 400 : 500;
-            return (failStatus, Json(false, runErr, code: runErrCode));
-        }
-
-        if (!TerminalAuditLogger.TryAppendToFile(settings.AuditLogPath, new TerminalAuditEntry
-            {
-                Utc = DateTime.UtcNow,
-                Event = TerminalAuditLogger.EventExec,
-                KeyId = actor ?? "",
-                RemoteAddress = remoteAddress ?? "unknown",
-                SessionId = null,
-                Command = req.command,
-                ExitCode = result.ExitCode,
-                DurationMs = result.DurationMs,
-                TimedOut = result.TimedOut,
-                Truncated = result.Truncated,
-            }, out string? auditErr) && !string.IsNullOrEmpty(auditErr))
-        {
-            Log.Warn($"[SLDataAPI][Terminal] 写入终端审计日志失败: {auditErr}");
-        }
-
-        return (200, Json(true, "ok", new
-        {
-            stdout = result.Stdout,
-            stderr = result.Stderr,
-            exit_code = result.ExitCode,
-            timed_out = result.TimedOut,
-            truncated = result.Truncated,
-            duration_ms = result.DurationMs,
-        }));
-    }
-
-    // ------------------------------------------------------------------
-    // adapted_plugin_actions：POST /control/adapted/<plugin_id>/<action>
-    // 鉴权 / ACL 已在传输层完成（HttpServer / WsControlService：API Key + EndpointAcl，默认拒绝）；
-    // 一律按写操作计（IsWriteOperation 默认 true），经 Handle 统一写入 control_log。
-    // 处理器在主线程执行（MainThreadExecutor，超时 3s）。
-    // ------------------------------------------------------------------
-    internal const string AdaptedActionPrefix = "/control/adapted/";
+    private const string AdaptedActionPrefix = "/control/plugins/adapted/";
 
     private static (int, string) AdaptedPluginAction(string path, string body, string? actor)
     {

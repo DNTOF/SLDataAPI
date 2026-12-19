@@ -151,6 +151,12 @@
     <None Remove="tests\**\*" />
     <EmbeddedResource Remove="tests\**\*" />
     <Compile Remove="_write_*.py" />
+    <Compile Remove="modules\**\*.cs" />
+    <None Remove="modules\**\*" />
+    <EmbeddedResource Remove="modules\**\*" />
+    <Compile Remove="isolated\**\*.cs" />
+    <None Remove="isolated\**\*" />
+    <EmbeddedResource Remove="isolated\**\*" />
   </ItemGroup>
 
 

@@ -14,8 +14,8 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Data;
 using SLDataAPI.Auth;
+using SLDataAPI.Modules;
 using SLDataAPI.Services;
-using SLDataAPI.Voice;
 
 namespace SLDataAPI.Control;
 
@@ -280,7 +280,7 @@ public static class WsControlService
         Session[] snapshot;
         lock (RegistryLock) snapshot = Sessions.ToArray();
         foreach (var s in snapshot)
-            s.PushSystemEvent(PluginInspector.WsEventRestartScheduled, data);
+            s.PushSystemEvent("server.restart_scheduled", data);
     }
 
     /// <summary>
@@ -555,7 +555,7 @@ public static class WsControlService
         {
             if (_closed || !_currentPrincipal.Allows("/control/logs/status", wantWrite: false))
                 return;
-            SendEventFrame(RecordingUsagePolicy.WsEventName, data);
+            SendEventFrame("recordings.size_warning", data);
         }
 
         /// <summary>向该会话推送系统级事件（如 server.restart_scheduled，不要求 subscribe_events，非阻塞入队）。</summary>
@@ -608,9 +608,7 @@ public static class WsControlService
                     if (latest != null && latest.Warning)
                         PushLogUsageWarning(latest.ToDataJObject());
 
-                    var recLatest = RecordingUsageService.Latest;
-                    if (recLatest != null && recLatest.Exceeded)
-                        PushRecordingsSizeWarning(recLatest.ToWsEventPayload());
+                    // 语音录音占用告警已随 EchoExpress 独立拆分，不再由 Core 直接推送
                 }
             }
             catch (Exception ex)
@@ -913,7 +911,7 @@ public static class WsControlService
                     isRoot: livePrincipal.IsRoot);
                 if (!gate.Allowed)
                 {
-                    DangerAuditService.RecordGateDenial(gate, livePrincipal.Id, _remoteIp, path, bodyJson);
+                    SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, livePrincipal.Id, _remoteIp, path, bodyJson);
                     WsCallGate.Exit(ref _pendingCalls);
                     SendResult(reqId, ok: false, status: gate.Status, message: gate.Message, code: gate.Code);
                     return;

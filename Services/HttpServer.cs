@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using SLDataAPI.Control;
 using SLDataAPI.Data;
+using SLDataAPI.Modules;
 using SLDataAPI.Integrations;
 
 namespace SLDataAPI.Services;
@@ -172,13 +173,13 @@ public class HttpServer
                                 if (headEnd >= 0) break;
                                 if (unchecked(Environment.TickCount - startTick) > RequestDeadlineMs)
                                 {
-                                    SendJson(stream, 408, Err(Localization.TimeoutRequestHeaders, Localization.CodeTimeout));
+                                    SendJsonPublic(stream, 408, ErrPublic(Localization.TimeoutRequestHeaders, Localization.CodeTimeout));
                                     return;
                                 }
                             }
                         if (headEnd < 0)
                         {
-                            SendJson(stream, 431, Err(Localization.T("请求头过大或格式非法", "Request headers too large or malformed"), Localization.CodeRequestHeaderTooLarge));
+                            SendJsonPublic(stream, 431, ErrPublic(Localization.T("请求头过大或格式非法", "Request headers too large or malformed"), Localization.CodeRequestHeaderTooLarge));
                             return;
                         }
 
@@ -186,7 +187,7 @@ public class HttpServer
                         string[] headLines = headText.Split('\n');
                         if (headLines.Length == 0)
                         {
-                            SendJson(stream, 400, Err(Localization.T("bad request", "bad request"), Localization.CodeBadRequest));
+                            SendJsonPublic(stream, 400, ErrPublic(Localization.T("bad request", "bad request"), Localization.CodeBadRequest));
                             return;
                         }
 
@@ -194,7 +195,7 @@ public class HttpServer
                         var parts = requestLine.Split(' ');
                         if (parts.Length < 2)
                         {
-                            SendJson(stream, 400, Err(Localization.T("bad request", "bad request"), Localization.CodeBadRequest));
+                            SendJsonPublic(stream, 400, ErrPublic(Localization.T("bad request", "bad request"), Localization.CodeBadRequest));
                             return;
                         }
 
@@ -256,10 +257,10 @@ public class HttpServer
                                 ? normIp
                                 : remoteIp;
                             LogNoiseService.Warn(displayIp, "ip_banned", $"已拦截被封禁 IP 的请求: {displayIp} ({method} {path})");
-                            SendJson(
+                            SendJsonPublic(
                                 stream,
                                 403,
-                                Err(Localization.IpBanned, Localization.CodeIpBanned, new { code = Localization.CodeIpBanned }),
+                                ErrPublic(Localization.IpBanned, Localization.CodeIpBanned, new { code = Localization.CodeIpBanned }),
                                 omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
                             return;
                         }
@@ -267,7 +268,7 @@ public class HttpServer
                         // ---- tls_mode: required：明文 HTTP 与明文 WS 升级一律 426（data.code = tls_required）----
                         if (TlsPolicy.IsPlaintextRejected(tlsMode, isTls))
                         {
-                            SendJson(stream, 426, TlsPolicy.BuildTlsRequiredJson());
+                            SendJsonPublic(stream, 426, TlsPolicy.BuildTlsRequiredJson());
                             return;
                         }
 
@@ -281,7 +282,7 @@ public class HttpServer
                                 out long contentLength,
                                 out string clErr))
                         {
-                            SendJson(stream, 400, Err(clErr, Localization.CodeBadRequest));
+                            SendJsonPublic(stream, 400, ErrPublic(clErr, Localization.CodeBadRequest));
                             return;
                         }
 
@@ -290,7 +291,7 @@ public class HttpServer
                         {
                             if (!DangerLimits.IsLargeBodyDangerPath(path))
                             {
-                                SendJson(stream, 413, Err(
+                                SendJsonPublic(stream, 413, ErrPublic(
                                     Localization.PayloadTooLargeWithLimit(DangerLimits.StandardHttpBodyLimitBytes),
                                     Localization.CodePayloadTooLarge,
                                     new { code = Localization.CodePayloadTooLarge, limit_bytes = DangerLimits.StandardHttpBodyLimitBytes }));
@@ -300,12 +301,12 @@ public class HttpServer
                             // 仅在危险区文件写入先通过 control_enabled / transport / auth / POST / DangerZoneGate 后才校验大请求体上限（防止未鉴权内存 DoS）
                             if (!_config.ControlEnabled)
                             {
-                                SendJson(stream, 404, Err(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
+                                SendJsonPublic(stream, 404, ErrPublic(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
                                 return;
                             }
                             if (RuntimeSettings.IsWsTransport)
                             {
-                                SendJson(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
+                                SendJsonPublic(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
                                 {
                                     success = false,
                                     message = Localization.T("控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled"),
@@ -318,12 +319,12 @@ public class HttpServer
                             if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, preKey, out var prePrincipal, out string preErr, out string preCode) || prePrincipal == null)
                             {
                                 LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {preErr}");
-                                SendJson(stream, 401, Err(preErr, preCode));
+                                SendJsonPublic(stream, 401, ErrPublic(preErr, preCode));
                                 return;
                             }
                             if (method != "POST")
                             {
-                                SendJson(stream, 405, Err(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
+                                SendJsonPublic(stream, 405, ErrPublic(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
                                 return;
                             }
                             DangerZoneDecision preGate = DangerZoneGate.EvaluateForPath(
@@ -339,16 +340,16 @@ public class HttpServer
                                 isRoot: prePrincipal.IsRoot);
                             if (!preGate.Allowed)
                             {
-                                DangerAuditService.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
+                                SLDataApiModuleHost.DangerZone?.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
                                 LogNoiseService.Warn(remoteIp, "gate:" + preGate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={prePrincipal.Id} template={prePrincipal.Template} tls={isTls} code={preGate.Code} path={path}");
-                                SendJson(stream, preGate.Status, Err(preGate.Message, preGate.Code, new { code = preGate.Code }));
+                                SendJsonPublic(stream, preGate.Status, ErrPublic(preGate.Message, preGate.Code, new { code = preGate.Code }));
                                 return;
                             }
                             int maxDangerBody = DangerLimits.ClampBodyBytes(_config.DangerMaxBodyBytes);
                             if (contentLength > maxDangerBody)
                             {
                                 string tooLargeMsg = Localization.PayloadTooLargeWithLimit(maxDangerBody);
-                                DangerAuditService.Record(
+                                SLDataApiModuleHost.DangerZone?.RecordAudit(
                                     prePrincipal.Id,
                                     remoteIp,
                                     path,
@@ -356,7 +357,7 @@ public class HttpServer
                                     success: false,
                                     status: 413,
                                     message: tooLargeMsg);
-                                SendJson(stream, 413, Err(
+                                SendJsonPublic(stream, 413, ErrPublic(
                                     tooLargeMsg,
                                     Localization.CodePayloadTooLarge,
                                     new { code = Localization.CodePayloadTooLarge, limit_bytes = maxDangerBody }));
@@ -386,7 +387,7 @@ public class HttpServer
                                 total += n;
                                 if (!allowLargeDangerUpload && unchecked(Environment.TickCount - startTick) > RequestDeadlineMs)
                                 {
-                                    SendJson(stream, 408, Err(Localization.TimeoutRequestBody, Localization.CodeTimeout));
+                                    SendJsonPublic(stream, 408, ErrPublic(Localization.TimeoutRequestBody, Localization.CodeTimeout));
                                     return;
                                 }
                             }
@@ -399,17 +400,41 @@ public class HttpServer
                         if (WsControlService.TryHandle(client, stream, method, path, query, headers, remoteIp, _config, isTls))
                             return;
 
-                        // ---- 危险区交互式终端 WebSocket 升级（WSS GET /control/danger/terminal/ws，仅限 root Key + 原生 TLS）----
-                        if (WsTerminalService.TryHandle(client, stream, method, path, query, headers, remoteIp, _config, isTls))
-                            return;
+                        // ---- 危险区交互式终端 WebSocket 升级（委托 SLDataAPI.Module.DangerZone）----
+                        if (path.Equals("/control/danger/terminal/ws", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var dz = SLDataApiModuleHost.DangerZone;
+                            if (dz == null)
+                            {
+                                var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+                                SendJsonPublic(stream, st, body503);
+                                return;
+                            }
+                            if (dz.TryHandleHttpUpgrade(client, stream, method, path, query, headers, remoteIp, _config, isTls))
+                                return;
+                        }
 
-                        // ---- 危险区录音流式下载/预览（GET/HEAD /control/danger/recordings/stream，支持 HTTP Range，仅限 root + 原生 TLS + danger_recordings_enabled；忽略 control_transport）----
-                        if (TryHandleRecordingStream(stream, method, path, query, headers, remoteIp, isTls))
+                        // ---- 录音流式端点（EchoExpress 已独立拆分，未安装时返回 503 module_not_loaded）----
+                        if (path.Equals("/control/danger/recordings/stream", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("EchoExpress", path);
+                            SendJsonPublic(stream, st, body503, omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
                             return;
+                        }
 
-                        // ---- 危险区回放流式下载（GET/HEAD /control/danger/replays/stream，支持 HTTP Range，仅限 root + 原生 TLS + danger_replays_enabled；忽略 control_transport）----
-                        if (TryHandleReplayStream(stream, method, path, query, headers, remoteIp, isTls))
-                            return;
+                        // ---- 回放流式下载（委托 SLDataAPI.Module.Replay）----
+                        if (path.Equals("/control/danger/replays/stream", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var rp = SLDataApiModuleHost.Replay;
+                            if (rp == null)
+                            {
+                                var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.Replay", path);
+                                SendJsonPublic(stream, st, body503, omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
+                                return;
+                            }
+                            if (rp.TryHandleHttpStream(stream, method, path, query, headers, remoteIp, _config, isTls))
+                                return;
+                        }
 
                         Route(stream, remoteIp, method, path, query, headers, body, isTls);
                     }
@@ -447,7 +472,7 @@ public class HttpServer
             {
                 if (method != "GET")
                 {
-                    SendJson(stream, 405, Err(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
                     return;
                 }
 
@@ -456,52 +481,30 @@ public class HttpServer
 
                 // 快照模式：BuildJson 只读 volatile 快照 + 局部 Clone + 主线程派发，无共享可变状态，无需加锁
                 string json = DataCollector.BuildJson();
-                SendJson(stream, 200, json);
+                SendJsonPublic(stream, 200, json);
                 return;
             }
 
-            // ---- 命中部位统计只读数据接口（与 /get_sl_data 同源鉴权，不阻塞主线程） ----
+            // ---- 命中部位统计只读数据接口（HitINF 已独立拆分：通过 PluginEndpointRegistry 桥接，未加载返回 503） ----
             if (path == "/get_hitbox_stats")
             {
                 if (method != "GET")
                 {
-                    SendJson(stream, 405, Err(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
                     return;
                 }
 
                 if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "命中统计接口"))
                     return;
 
-                string playerIdRaw;
-                string userIdRaw;
-                string userIdAltRaw;
-                string recentRaw;
-                try
+                if (SLDataApiModuleHost.TryBridgeExternalRoute(new[] { "dntof.hitinf", "dntof.hitbox11" }, "stats", out int hbStatus, out string hbJson))
                 {
-                    playerIdRaw = ExtractQueryValue(query, "player_id");
-                    userIdRaw = ExtractQueryValue(query, "userid");
-                    userIdAltRaw = ExtractQueryValue(query, "user_id");
-                    recentRaw = ExtractQueryValue(query, "recent");
-                }
-                catch (UriFormatException)
-                {
-                    SendJson(stream, 400, Err(
-                        Localization.T("URL 查询参数格式非法", "Invalid URL query string encoding"),
-                        Localization.CodeInvalidArgument));
+                    SendJsonPublic(stream, hbStatus, EnsureRootLang(hbJson));
                     return;
                 }
 
-                if (!HitboxStatsQuery.TryParse(playerIdRaw, userIdRaw, userIdAltRaw, recentRaw, out HitboxStatsQuery parsed, out string? parseErr))
-                {
-                    SendJson(stream, 400, Err(parseErr!, Localization.CodeInvalidArgument));
-                    return;
-                }
-
-                var snapshot = SLDataAPI.Capture.HitboxStatsBridge.BuildSnapshot(
-                    parsed.PlayerId,
-                    parsed.UserId,
-                    parsed.IncludeRecent);
-                SendJson(stream, 200, snapshot.ToString(Newtonsoft.Json.Formatting.None));
+                var (st503, json503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("HitINF", "/get_hitbox_stats");
+                SendJsonPublic(stream, st503, json503);
                 return;
             }
 
@@ -511,7 +514,7 @@ public class HttpServer
             {
                 if (method != "GET")
                 {
-                    SendJson(stream, 405, Err(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
                     return;
                 }
 
@@ -520,7 +523,7 @@ public class HttpServer
 
                 // Authoritative full list: use latest main-thread snapshot from DataCollector.
                 var snapAp = DataCollector.CachedData?.adapted_plugins ?? PluginEndpointRegistry.Snapshot(includeLiveStatus: false);
-                SendJson(stream, 200, Newtonsoft.Json.JsonConvert.SerializeObject(new
+                SendJsonPublic(stream, 200, Newtonsoft.Json.JsonConvert.SerializeObject(new
                 {
                     success = true,
                     adapted_plugins = snapAp,
@@ -534,7 +537,7 @@ public class HttpServer
             {
                 if (method != "GET")
                 {
-                    SendJson(stream, 405, Err(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
                     return;
                 }
 
@@ -546,7 +549,7 @@ public class HttpServer
                 string[] segs = rest.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
                 if (segs.Length != 2)
                 {
-                    SendJson(stream, 404, Err(Localization.T("路径不存在（需要 /plugins/<plugin_id>/<route>）", "Path not found (expected /plugins/<plugin_id>/<route>)"), Localization.CodeNotFound));
+                    SendJsonPublic(stream, 404, ErrPublic(Localization.T("路径不存在（需要 /plugins/<plugin_id>/<route>）", "Path not found (expected /plugins/<plugin_id>/<route>)"), Localization.CodeNotFound));
                     return;
                 }
 
@@ -556,7 +559,7 @@ public class HttpServer
                 // Path traversal / charset guards also inside HandleRouteOnMainThread
                 if (pluginId.Contains("..") || routePath.Contains(".."))
                 {
-                    SendJson(stream, 400, Err(Localization.T("invalid path", "invalid path"), Localization.CodeInvalidArgument));
+                    SendJsonPublic(stream, 400, ErrPublic(Localization.T("invalid path", "invalid path"), Localization.CodeInvalidArgument));
                     return;
                 }
 
@@ -568,18 +571,18 @@ public class HttpServer
                 if (routeEx != null)
                 {
                     Log.Warn($"[SLDataAPI] adapted route dispatch failed: {routeEx.Message}");
-                    SendJson(stream, 504, Err(Localization.T("route timeout or dispatch failed", "route timeout or dispatch failed"), Localization.CodeTimeout));
+                    SendJsonPublic(stream, 504, ErrPublic(Localization.T("route timeout or dispatch failed", "route timeout or dispatch failed"), Localization.CodeTimeout));
                     return;
                 }
 
                 if (st == 204)
                 {
-                    SendJson(stream, 200, "{\"lang\":\"" + Localization.Language + "\"}");
+                    SendJsonPublic(stream, 200, "{\"lang\":\"" + Localization.Language + "\"}");
                     return;
                 }
 
-                SendJson(stream, st, string.IsNullOrEmpty(routeBody)
-                    ? Err(Localization.T("empty", "empty"), "empty_response")
+                SendJsonPublic(stream, st, string.IsNullOrEmpty(routeBody)
+                    ? ErrPublic(Localization.T("empty", "empty"), "empty_response")
                     : EnsureRootLang(routeBody));
                 return;
             }
@@ -589,7 +592,7 @@ public class HttpServer
             {
                 if (!_config.ControlEnabled)
                 {
-                    SendJson(stream, 404, Err(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
+                    SendJsonPublic(stream, 404, ErrPublic(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
                     return;
                 }
 
@@ -599,7 +602,7 @@ public class HttpServer
                 // 收到后应改走 /ws/control 的 call 通道重试。
                 if (RuntimeSettings.IsWsTransport)
                 {
-                    SendJson(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
+                    SendJsonPublic(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
                     {
                         success = false,
                         message = Localization.T("控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled"),
@@ -614,13 +617,13 @@ public class HttpServer
                 if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, apiKey, out var principal, out string authErr, out string authCode))
                 {
                     LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
-                    SendJson(stream, 401, Err(authErr, authCode));
+                    SendJsonPublic(stream, 401, ErrPublic(authErr, authCode));
                     return;
                 }
 
                 if (method != "POST")
                 {
-                    SendJson(stream, 405, Err(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
+                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
                     return;
                 }
 
@@ -630,7 +633,7 @@ public class HttpServer
                     // 仍先做 JSON 对象规范化校验，杜绝畸形或非对象请求体进入控制器。
                     if (!ControlRequestBodyNormalizer.TryNormalizeJsonObjectBody(body, out string normalizedAuthBody, out string authBodyErr))
                     {
-                        SendJson(stream, 400, Err(authBodyErr, Localization.CodeBadRequest));
+                        SendJsonPublic(stream, 400, ErrPublic(authBodyErr, Localization.CodeBadRequest));
                         return;
                     }
                     body = normalizedAuthBody;
@@ -650,16 +653,16 @@ public class HttpServer
                         isRoot: principal?.IsRoot == true);
                     if (!gate.Allowed)
                     {
-                        DangerAuditService.RecordGateDenial(gate, principal?.Id, remoteIp, path, body);
+                        SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, principal?.Id, remoteIp, path, body);
                         LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={principal?.Id} template={principal?.Template} tls={isTls} code={gate.Code} path={path}");
-                        SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }));
+                        SendJsonPublic(stream, gate.Status, ErrPublic(gate.Message, gate.Code, new { code = gate.Code }));
                         return;
                     }
 
                     if (!ControlRequestBodyNormalizer.TryNormalizeJsonObjectBody(body, out string normalizedDangerBody, out string dangerBodyErr))
                     {
-                        DangerAuditService.Record(principal?.Id, remoteIp, path, body, success: false, status: 400, message: dangerBodyErr);
-                        SendJson(stream, 400, Err(dangerBodyErr, Localization.CodeBadRequest));
+                        SLDataApiModuleHost.DangerZone?.RecordAudit(principal?.Id, remoteIp, path, body, success: false, status: 400, message: dangerBodyErr);
+                        SendJsonPublic(stream, 400, ErrPublic(dangerBodyErr, Localization.CodeBadRequest));
                         return;
                     }
                     body = normalizedDangerBody;
@@ -670,7 +673,7 @@ public class HttpServer
                     // 防止单引号/无引号键/注释/尾随 NUL 等非标准 JSON 变体制造解析差异绕过读写判定。
                     if (!ControlRequestBodyNormalizer.TryNormalizeJsonObjectBody(body, out string normalizedBody, out string bodyErr))
                     {
-                        SendJson(stream, 400, Err(bodyErr, Localization.CodeBadRequest));
+                        SendJsonPublic(stream, 400, ErrPublic(bodyErr, Localization.CodeBadRequest));
                         return;
                     }
                     body = normalizedBody;
@@ -679,22 +682,22 @@ public class HttpServer
                     if (principal == null || !principal.Allows(path, wantWrite))
                     {
                         LogNoiseService.Warn(remoteIp, "acl", $"[SLDataAPI][Control] 端点未授权 key={principal?.Id} path={path} write={wantWrite}");
-                        SendJson(stream, 403, Err(Localization.Forbidden, Localization.CodeForbidden));
+                        SendJsonPublic(stream, 403, ErrPublic(Localization.Forbidden, Localization.CodeForbidden));
                         return;
                     }
                 }
 
                 var (status, json) = ControlController.Handle(path, body, principal!.Id, remoteIp, isTls);
-                SendJson(stream, status, json);
+                SendJsonPublic(stream, status, json);
                 return;
             }
 
-            SendJson(stream, 404, Err(Localization.NotFound, Localization.CodeNotFound));
+            SendJsonPublic(stream, 404, ErrPublic(Localization.NotFound, Localization.CodeNotFound));
         }
         catch (Exception ex)
         {
             Log.Error($"[SLDataAPI] 路由处理异常: {ex}");
-            try { SendJson(stream, 500, Err(Localization.InternalError, Localization.CodeInternalError)); } catch { }
+            try { SendJsonPublic(stream, 500, ErrPublic(Localization.InternalError, Localization.CodeInternalError)); } catch { }
         }
     }
 
@@ -707,7 +710,7 @@ public class HttpServer
     {
         if (!ControlAuth.IsAcceptableVerifyToken(_config.VerifyToken))
         {
-            SendJson(stream, 503, Err(
+            SendJsonPublic(stream, 503, ErrPublic(
                 Localization.T("数据接口已关闭：verify_token 未设置为强随机值（禁止出厂默认/空/弱口令）。请修改 config.yml 后重启。", "Data API is disabled: verify_token is not a strong random value (factory default, empty, and weak values are rejected). Update config.yml and restart."), Localization.CodeTokenNotConfigured));
             return false;
         }
@@ -724,726 +727,14 @@ public class HttpServer
         {
             SLDataAPI.Auth.IpBanService.RecordAuthRejection(remoteIp);
             LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI] {logTag} 鉴权失败 from {remoteIp}: {err} {ControlAuth.DescribeMismatch(reqToken, _config.VerifyToken)}");
-            SendJson(stream, 403, Err(err, Localization.ErrorCodeFor(403, err)));
+            SendJsonPublic(stream, 403, ErrPublic(err, Localization.ErrorCodeFor(403, err)));
             return false;
         }
 
         return true;
     }
 
-    private const string RecordingStreamPath = "/control/danger/recordings/stream";
-    private const string ReplayStreamPath = "/control/danger/replays/stream";
-
-    /// <summary>
-    /// 危险区录音流式读取（<c>GET/HEAD /control/danger/recordings/stream?id=&lt;id&gt;&amp;file=mix|track|zip[&amp;track_id=][&amp;include=][&amp;exclude=][&amp;t_ms=]</c>）。
-    /// 顺序：control_enabled (404) → 仅请求头 API Key (401) → DangerZoneGate (含全部子开关) → GET/HEAD (405) → 参数与录音状态校验 → Range/t_ms 流式传输。
-    /// 故意忽略 <c>control_transport</c>（字节流端点而非控制面 RPC 调用）。
-    /// </summary>
-    private bool TryHandleRecordingStream(
-        Stream stream,
-        string method,
-        string path,
-        string query,
-        Dictionary<string, string> headers,
-        string remoteIp,
-        bool isTls)
-    {
-        if (!path.Equals(RecordingStreamPath, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        bool isHead = string.Equals(method, "HEAD", StringComparison.Ordinal);
-        bool isGet = string.Equals(method, "GET", StringComparison.Ordinal);
-
-        try
-        {
-            if (!_config.ControlEnabled)
-            {
-                SendJson(stream, 404, Err(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound), omitBody: isHead);
-                return true;
-            }
-
-            // 仅接受请求头 API Key，严禁从 query string 读取凭据
-            string? apiKey = SLDataAPI.Auth.ApiKeyService.ExtractKeyFromHeaders(headers);
-            if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, apiKey, out var principal, out string authErr, out string authCode) ||
-                principal == null)
-            {
-                LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
-                SendJson(stream, 401, Err(authErr, authCode), omitBody: isHead);
-                return true;
-            }
-
-            DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
-                RecordingStreamPath,
-                authenticated: true,
-                dangerZoneEnabled: _config.DangerZoneEnabled,
-                filesEnabled: _config.DangerFilesEnabled,
-                terminalEnabled: _config.DangerTerminalEnabled,
-                recordingsEnabled: _config.DangerRecordingsEnabled,
-                pluginsEnabled: _config.DangerPluginsEnabled,
-                replaysEnabled: _config.DangerReplaysEnabled,
-                isNativeTls: isTls,
-                isRoot: principal.IsRoot);
-            if (!gate.Allowed)
-            {
-                DangerAuditService.RecordGateDenial(gate, principal.Id, remoteIp, RecordingStreamPath, "");
-                LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} path={RecordingStreamPath}");
-                SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }), omitBody: isHead);
-                return true;
-            }
-
-            headers.TryGetValue("Range", out string? rangeHeader);
-
-            if (!isGet && !isHead)
-            {
-                string msg405 = Localization.T("Method Not Allowed（该端点仅支持 GET / HEAD）", "Method Not Allowed (this endpoint only supports GET / HEAD)");
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        BuildRecordingStreamAuditBody("", "", "", "", "", "", rangeHeader),
-                        success: false,
-                        status: 405,
-                        message: msg405);
-                }
-                SendJson(stream, 405, Err(msg405, Localization.CodeMethodNotAllowed), extraHeaders: "Allow: GET, HEAD\r\n");
-                return true;
-            }
-
-            string id;
-            string file;
-            string trackId;
-            string includeRaw;
-            string excludeRaw;
-            string tMsRaw;
-            try
-            {
-                id = ExtractQueryValue(query, "id");
-                file = ExtractQueryValue(query, "file");
-                trackId = ExtractQueryValue(query, "track_id");
-                includeRaw = ExtractQueryValue(query, "include");
-                excludeRaw = ExtractQueryValue(query, "exclude");
-                tMsRaw = ExtractQueryValue(query, "t_ms");
-            }
-            catch (UriFormatException)
-            {
-                string badQueryMsg = Localization.T("URL 查询参数格式非法", "Invalid URL query string encoding");
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        BuildRecordingStreamAuditBody("", "", "", "", "", "", rangeHeader),
-                        success: false,
-                        status: 400,
-                        message: badQueryMsg);
-                }
-                SendJson(stream, 400, Err(badQueryMsg, Localization.CodeBadRequest), omitBody: isHead);
-                return true;
-            }
-
-            bool hasRangeHeader = !string.IsNullOrWhiteSpace(rangeHeader);
-            bool useTimeSeek = false;
-            double timeSeekMs = 0.0;
-            if (!hasRangeHeader && !string.IsNullOrWhiteSpace(tMsRaw))
-            {
-                if (!HttpRange.TryParseTimeSeekMs(tMsRaw, out timeSeekMs))
-                {
-                    string badTMsMsg = Localization.T("无效的 t_ms 参数（需为非负数值）", "Invalid t_ms parameter (must be a non-negative number)");
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        BuildRecordingStreamAuditBody(id, file, trackId, includeRaw, excludeRaw, tMsRaw, rangeHeader),
-                        success: false,
-                        status: 400,
-                        message: badTMsMsg);
-                    SendJson(stream, 400, Err(badTMsMsg, Localization.CodeInvalidArgument), omitBody: isHead);
-                    return true;
-                }
-                useTimeSeek = true;
-            }
-
-            var catalog = ControlController.GetRecordingCatalog();
-            var includeList = SLDataAPI.Voice.RecordingMixer.ParseCsvSelectors(includeRaw);
-            var excludeList = SLDataAPI.Voice.RecordingMixer.ParseCsvSelectors(excludeRaw);
-            var resolved = catalog.ResolveFileForStream(
-                id,
-                file,
-                trackId,
-                includeList,
-                excludeList,
-                SLDataAPI.Voice.VoiceRecorder.CurrentRoundBase);
-            if (!resolved.Success)
-            {
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        BuildRecordingStreamAuditBody(id, file, trackId, includeRaw, excludeRaw, tMsRaw, rangeHeader),
-                        success: false,
-                        status: resolved.ErrorStatus,
-                        message: resolved.ErrorMessage);
-                }
-                SendJson(
-                    stream,
-                    resolved.ErrorStatus,
-                    Err(resolved.ErrorMessage, resolved.ErrorCode, new { code = resolved.ErrorCode }),
-                    omitBody: isHead);
-                return true;
-            }
-
-            if (useTimeSeek && resolved.FileKind == SLDataAPI.Voice.RecordingCatalog.KindZip)
-            {
-                string badTMsZipMsg = Localization.T("t_ms 参数不支持用于 zip 文件", "The t_ms parameter is not supported for zip files");
-                DangerAuditService.Record(
-                    principal.Id,
-                    remoteIp,
-                    RecordingStreamPath,
-                    BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, resolved.TrackId, includeRaw, excludeRaw, tMsRaw, rangeHeader),
-                    success: false,
-                    status: 400,
-                    message: badTMsZipMsg);
-                SendJson(stream, 400, Err(badTMsZipMsg, Localization.CodeInvalidArgument), omitBody: isHead);
-                return true;
-            }
-
-            string auditBody = BuildRecordingStreamAuditBody(resolved.Id, resolved.FileKind, resolved.TrackId, includeRaw, excludeRaw, tMsRaw, rangeHeader);
-
-            if (resolved.IsMix)
-            {
-                var mixPlan = resolved.MixPlan!;
-                long totalLength = mixPlan.TotalBytes;
-                HttpRangeSelection selection = useTimeSeek
-                    ? HttpRange.SelectForWavTimeSeek(timeSeekMs, totalLength)
-                    : HttpRange.Select(rangeHeader, totalLength);
-
-                if (selection.Status == 416)
-                {
-                    SendRecordingRangeNotSatisfiable(stream, principal.Id, remoteIp, auditBody, selection, totalLength, isHead);
-                    return true;
-                }
-
-                if (selection.ShouldAudit)
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        auditBody,
-                        success: true,
-                        status: selection.Status,
-                        message: "ok");
-                }
-
-                WriteRecordingStreamHeaders(stream, resolved, selection);
-
-                if (!isHead && selection.Length > 0)
-                {
-                    using var mixSession = catalog.OpenMixSession(resolved.Id, mixPlan);
-                    byte[] block = new byte[65536];
-                    long cursor = selection.Start;
-                    long remaining = selection.Length;
-                    while (remaining > 0)
-                    {
-                        int want = (int)Math.Min(block.Length, remaining);
-                        int produced = mixSession.ReadBytes(cursor, block, 0, want);
-                        if (produced <= 0)
-                            break;
-                        stream.Write(block, 0, produced);
-                        cursor += produced;
-                        remaining -= produced;
-                    }
-                }
-
-                stream.Flush();
-                return true;
-            }
-
-            FileStream? fs = null;
-            try
-            {
-                fs = new FileStream(resolved.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            }
-            catch (FileNotFoundException)
-            {
-                bool isTrack = resolved.FileKind == SLDataAPI.Voice.RecordingCatalog.KindTrack;
-                string missingCode = isTrack ? Localization.CodeRecordingTrackNotFound : Localization.CodeRecordingFileMissing;
-                string missingMsg = isTrack
-                    ? Localization.F("找不到指定音轨（{0}）: {1}", "Recording track not found ({0}): {1}", resolved.TrackId, resolved.Id)
-                    : Localization.F("录音文件不存在（{0}）: {1}", "Recording file not found ({0}): {1}", resolved.FileKind, resolved.Id);
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        auditBody,
-                        success: false,
-                        status: 404,
-                        message: missingMsg);
-                }
-                SendJson(
-                    stream,
-                    404,
-                    Err(missingMsg, missingCode, new { code = missingCode }),
-                    omitBody: isHead);
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            {
-                Log.Debug($"[SLDataAPI][RecordingsStream] 打开录音文件失败 id={resolved.Id} file={resolved.FileKind}: {ex.Message}");
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        auditBody,
-                        success: false,
-                        status: 500,
-                        message: Localization.InternalError);
-                }
-                SendJson(stream, 500, Err(Localization.InternalError, Localization.CodeInternalError), omitBody: isHead);
-                return true;
-            }
-
-            using (fs)
-            {
-                long totalLength = fs.Length;
-                HttpRangeSelection selection = useTimeSeek
-                    ? HttpRange.SelectForWavTimeSeek(timeSeekMs, totalLength)
-                    : HttpRange.Select(rangeHeader, totalLength);
-
-                if (selection.Status == 416)
-                {
-                    SendRecordingRangeNotSatisfiable(stream, principal.Id, remoteIp, auditBody, selection, totalLength, isHead);
-                    return true;
-                }
-
-                // 仅在无 Range 或起始偏移为 0 时记一条危险区审计（避免媒体播放器连续 Range 分片刷屏）
-                if (selection.ShouldAudit)
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        RecordingStreamPath,
-                        auditBody,
-                        success: true,
-                        status: selection.Status,
-                        message: "ok");
-                }
-
-                WriteRecordingStreamHeaders(stream, resolved, selection);
-
-                if (!isHead && selection.Length > 0)
-                {
-                    fs.Seek(selection.Start, SeekOrigin.Begin);
-                    byte[] block = new byte[65536];
-                    long remaining = selection.Length;
-                    while (remaining > 0)
-                    {
-                        int want = (int)Math.Min(block.Length, remaining);
-                        int read = fs.Read(block, 0, want);
-                        if (read <= 0)
-                            break;
-                        stream.Write(block, 0, read);
-                        remaining -= read;
-                    }
-                }
-
-                stream.Flush();
-                return true;
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Debug($"[SLDataAPI][RecordingsStream] 流式响应中断或异常 from {remoteIp}: {ex.Message}");
-            return true;
-        }
-    }
-
-    private static void SendRecordingRangeNotSatisfiable(
-        Stream stream,
-        string actorKeyId,
-        string remoteIp,
-        string auditBody,
-        HttpRangeSelection selection,
-        long totalLength,
-        bool isHead)
-    {
-        string msg416 = Localization.F("请求的字节范围超出文件大小（总计 {0} 字节）", "Requested byte range exceeds file size (total {0} bytes)", totalLength);
-        if (selection.ShouldAudit)
-        {
-            DangerAuditService.Record(
-                actorKeyId,
-                remoteIp,
-                RecordingStreamPath,
-                auditBody,
-                success: false,
-                status: 416,
-                message: msg416);
-        }
-
-        string extra416 =
-            $"Content-Range: {selection.ContentRangeHeader}\r\n" +
-            "Accept-Ranges: bytes\r\n" +
-            "Cache-Control: no-store\r\n" +
-            "X-Content-Type-Options: nosniff\r\n";
-        SendJson(
-            stream,
-            416,
-            Err(msg416, Localization.CodeRangeNotSatisfiable, new { code = Localization.CodeRangeNotSatisfiable, total_bytes = totalLength }),
-            extraHeaders: extra416,
-            omitBody: isHead);
-    }
-
-    private static void WriteRecordingStreamHeaders(
-        Stream stream,
-        SLDataAPI.Voice.RecordingFileResolution resolved,
-        HttpRangeSelection selection)
-    {
-        // 复用既有 30s 写超时，防止卡死客户端永久占用工作线程
-        try
-        {
-            if (stream.CanTimeout)
-                stream.WriteTimeout = 30000;
-        }
-        catch { /* 仍受底层 Socket.SendTimeout 约束 */ }
-
-        var sb = new StringBuilder();
-        sb.Append("HTTP/1.1 ").Append(selection.Status).Append(' ').Append(ReasonPhrase(selection.Status)).Append("\r\n");
-        sb.Append("Content-Type: ").Append(resolved.ContentType).Append("\r\n");
-        if (selection.ContentRangeHeader != null)
-            sb.Append("Content-Range: ").Append(selection.ContentRangeHeader).Append("\r\n");
-        sb.Append("Content-Length: ").Append(selection.Length).Append("\r\n");
-        sb.Append("Accept-Ranges: bytes\r\n");
-        sb.Append("Cache-Control: no-store\r\n");
-        sb.Append("X-Content-Type-Options: nosniff\r\n");
-        sb.Append("Content-Disposition: ").Append(resolved.ContentDisposition).Append("\r\n");
-        sb.Append("Connection: close\r\n");
-        sb.Append("\r\n");
-
-        byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
-        stream.Write(headerBytes, 0, headerBytes.Length);
-    }
-
-    private static string BuildRecordingStreamAuditBody(
-        string? id,
-        string? file,
-        string? trackId,
-        string? include,
-        string? exclude,
-        string? tMs,
-        string? rangeHeader)
-    {
-        var obj = new Newtonsoft.Json.Linq.JObject
-        {
-            ["id"] = id ?? "",
-            ["file"] = file ?? "",
-            ["range"] = string.IsNullOrWhiteSpace(rangeHeader)
-                ? Newtonsoft.Json.Linq.JValue.CreateNull()
-                : new Newtonsoft.Json.Linq.JValue(rangeHeader!.Trim()),
-        };
-        if (!string.IsNullOrWhiteSpace(trackId))
-            obj["track_id"] = trackId!.Trim();
-        if (!string.IsNullOrWhiteSpace(include))
-            obj["include"] = include!.Trim();
-        if (!string.IsNullOrWhiteSpace(exclude))
-            obj["exclude"] = exclude!.Trim();
-        if (!string.IsNullOrWhiteSpace(tMs))
-            obj["t_ms"] = tMs!.Trim();
-        return obj.ToString(Newtonsoft.Json.Formatting.None);
-    }
-
-    /// <summary>
-    /// 危险区回放流式读取（<c>GET/HEAD /control/danger/replays/stream?id=&lt;id&gt;&amp;file=zip|map|frames</c>）。
-    /// 顺序与审计策略同录音流式端点：control_enabled (404) → 仅请求头 API Key (401) → DangerZoneGate → GET/HEAD (405) → Range 流式传输。
-    /// 故意忽略 <c>control_transport</c>；<c>zip</c> 直接文件 seek，<c>map</c>/<c>frames</c> 解压条目并按 Range 跳过前导字节。
-    /// </summary>
-    private bool TryHandleReplayStream(
-        Stream stream,
-        string method,
-        string path,
-        string query,
-        Dictionary<string, string> headers,
-        string remoteIp,
-        bool isTls)
-    {
-        if (!path.Equals(ReplayStreamPath, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        bool isHead = string.Equals(method, "HEAD", StringComparison.Ordinal);
-        bool isGet = string.Equals(method, "GET", StringComparison.Ordinal);
-
-        try
-        {
-            if (!_config.ControlEnabled)
-            {
-                SendJson(stream, 404, Err(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound), omitBody: isHead);
-                return true;
-            }
-
-            // 仅接受请求头 API Key，严禁从 query string 读取凭据
-            string? apiKey = SLDataAPI.Auth.ApiKeyService.ExtractKeyFromHeaders(headers);
-            if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, apiKey, out var principal, out string authErr, out string authCode) ||
-                principal == null)
-            {
-                LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
-                SendJson(stream, 401, Err(authErr, authCode), omitBody: isHead);
-                return true;
-            }
-
-            DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
-                ReplayStreamPath,
-                authenticated: true,
-                dangerZoneEnabled: _config.DangerZoneEnabled,
-                filesEnabled: _config.DangerFilesEnabled,
-                terminalEnabled: _config.DangerTerminalEnabled,
-                recordingsEnabled: _config.DangerRecordingsEnabled,
-                pluginsEnabled: _config.DangerPluginsEnabled,
-                replaysEnabled: _config.DangerReplaysEnabled,
-                isNativeTls: isTls,
-                isRoot: principal.IsRoot);
-            if (!gate.Allowed)
-            {
-                DangerAuditService.RecordGateDenial(gate, principal.Id, remoteIp, ReplayStreamPath, "");
-                LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={principal.Id} template={principal.Template} tls={isTls} code={gate.Code} path={ReplayStreamPath}");
-                SendJson(stream, gate.Status, Err(gate.Message, gate.Code, new { code = gate.Code }), omitBody: isHead);
-                return true;
-            }
-
-            headers.TryGetValue("Range", out string? rangeHeader);
-
-            if (!isGet && !isHead)
-            {
-                string msg405 = Localization.T("Method Not Allowed（该端点仅支持 GET / HEAD）", "Method Not Allowed (this endpoint only supports GET / HEAD)");
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        ReplayStreamPath,
-                        BuildReplayStreamAuditBody("", "", rangeHeader),
-                        success: false,
-                        status: 405,
-                        message: msg405);
-                }
-                SendJson(stream, 405, Err(msg405, Localization.CodeMethodNotAllowed), extraHeaders: "Allow: GET, HEAD\r\n");
-                return true;
-            }
-
-            string id;
-            string file;
-            try
-            {
-                id = ExtractQueryValue(query, "id");
-                file = ExtractQueryValue(query, "file");
-            }
-            catch (UriFormatException)
-            {
-                string badQueryMsg = Localization.T("URL 查询参数格式非法", "Invalid URL query string encoding");
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        ReplayStreamPath,
-                        BuildReplayStreamAuditBody("", "", rangeHeader),
-                        success: false,
-                        status: 400,
-                        message: badQueryMsg);
-                }
-                SendJson(stream, 400, Err(badQueryMsg, Localization.CodeBadRequest), omitBody: isHead);
-                return true;
-            }
-
-            var catalog = ControlController.GetReplayCatalog();
-            var resolved = catalog.ResolveFileForStream(id, file, SLDataAPI.Replay.ReplayRecorder.CurrentRoundBase);
-            if (!resolved.Success)
-            {
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        ReplayStreamPath,
-                        BuildReplayStreamAuditBody(id, file, rangeHeader),
-                        success: false,
-                        status: resolved.ErrorStatus,
-                        message: resolved.ErrorMessage);
-                }
-                SendJson(
-                    stream,
-                    resolved.ErrorStatus,
-                    Err(resolved.ErrorMessage, resolved.ErrorCode, new { code = resolved.ErrorCode }),
-                    omitBody: isHead);
-                return true;
-            }
-
-            string auditBody = BuildReplayStreamAuditBody(resolved.Id, resolved.FileKind, rangeHeader);
-
-            FileStream? fs = null;
-            try
-            {
-                fs = new FileStream(resolved.ZipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            }
-            catch (FileNotFoundException)
-            {
-                string missingMsg = Localization.F("回放文件不存在（{0}）: {1}", "Replay file not found ({0}): {1}", resolved.FileKind, resolved.Id);
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        ReplayStreamPath,
-                        auditBody,
-                        success: false,
-                        status: 404,
-                        message: missingMsg);
-                }
-                SendJson(stream, 404, Err(missingMsg, Localization.CodeReplayFileMissing, new { code = Localization.CodeReplayFileMissing }), omitBody: isHead);
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            {
-                Log.Debug($"[SLDataAPI][ReplaysStream] 打开回放文件失败 id={resolved.Id} file={resolved.FileKind}: {ex.Message}");
-                if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        ReplayStreamPath,
-                        auditBody,
-                        success: false,
-                        status: 500,
-                        message: Localization.InternalError);
-                }
-                SendJson(stream, 500, Err(Localization.InternalError, Localization.CodeInternalError), omitBody: isHead);
-                return true;
-            }
-
-            using (fs)
-            {
-                if (!resolved.IsZipEntry)
-                {
-                    long totalLength = fs.Length;
-                    HttpRangeSelection selection = HttpRange.Select(rangeHeader, totalLength);
-                    if (selection.Status == 416)
-                    {
-                        SendStreamRangeNotSatisfiable(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, selection, totalLength, isHead);
-                        return true;
-                    }
-
-                    if (selection.ShouldAudit)
-                    {
-                        DangerAuditService.Record(
-                            principal.Id,
-                            remoteIp,
-                            ReplayStreamPath,
-                            auditBody,
-                            success: true,
-                            status: selection.Status,
-                            message: "ok");
-                    }
-
-                    WriteStreamHeaders(stream, resolved.ContentType, resolved.ContentDisposition, selection);
-
-                    if (!isHead && selection.Length > 0)
-                    {
-                        fs.Seek(selection.Start, SeekOrigin.Begin);
-                        byte[] block = new byte[65536];
-                        long remaining = selection.Length;
-                        while (remaining > 0)
-                        {
-                            int want = (int)Math.Min(block.Length, remaining);
-                            int read = fs.Read(block, 0, want);
-                            if (read <= 0)
-                                break;
-                            stream.Write(block, 0, read);
-                            remaining -= read;
-                        }
-                    }
-
-                    stream.Flush();
-                    return true;
-                }
-
-                using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
-                ZipArchiveEntry? entry = archive.GetEntry(resolved.EntryName!);
-                if (entry == null)
-                {
-                    string missingMsg = Localization.F("回放文件不存在（{0}）: {1}", "Replay file not found ({0}): {1}", resolved.FileKind, resolved.Id);
-                    if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
-                    {
-                        DangerAuditService.Record(
-                            principal.Id,
-                            remoteIp,
-                            ReplayStreamPath,
-                            auditBody,
-                            success: false,
-                            status: 404,
-                            message: missingMsg);
-                    }
-                    SendJson(stream, 404, Err(missingMsg, Localization.CodeReplayFileMissing, new { code = Localization.CodeReplayFileMissing }), omitBody: isHead);
-                    return true;
-                }
-
-                long entryTotal = entry.Length;
-                HttpRangeSelection entrySelection = HttpRange.Select(rangeHeader, entryTotal);
-                if (entrySelection.Status == 416)
-                {
-                    SendStreamRangeNotSatisfiable(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, entrySelection, entryTotal, isHead);
-                    return true;
-                }
-
-                if (entrySelection.ShouldAudit)
-                {
-                    DangerAuditService.Record(
-                        principal.Id,
-                        remoteIp,
-                        ReplayStreamPath,
-                        auditBody,
-                        success: true,
-                        status: entrySelection.Status,
-                        message: "ok");
-                }
-
-                WriteStreamHeaders(stream, resolved.ContentType, resolved.ContentDisposition, entrySelection);
-
-                if (!isHead && entrySelection.Length > 0)
-                {
-                    using Stream entryStream = entry.Open();
-                    SLDataAPI.Replay.ReplayCatalog.SkipStreamBytes(entryStream, entrySelection.Start);
-                    byte[] block = new byte[65536];
-                    long remaining = entrySelection.Length;
-                    while (remaining > 0)
-                    {
-                        int want = (int)Math.Min(block.Length, remaining);
-                        int read = entryStream.Read(block, 0, want);
-                        if (read <= 0)
-                            break;
-                        stream.Write(block, 0, read);
-                        remaining -= read;
-                    }
-                }
-
-                stream.Flush();
-                return true;
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Debug($"[SLDataAPI][ReplaysStream] 流式响应中断或异常 from {remoteIp}: {ex.Message}");
-            return true;
-        }
-    }
-
-    private static void SendStreamRangeNotSatisfiable(
+    public static void SendRangeNotSatisfiablePublic(
         Stream stream,
         string endpointPath,
         string actorKeyId,
@@ -1456,7 +747,7 @@ public class HttpServer
         string msg416 = Localization.F("请求的字节范围超出文件大小（总计 {0} 字节）", "Requested byte range exceeds file size (total {0} bytes)", totalLength);
         if (selection.ShouldAudit)
         {
-            DangerAuditService.Record(
+            SLDataApiModuleHost.DangerZone?.RecordAudit(
                 actorKeyId,
                 remoteIp,
                 endpointPath,
@@ -1471,15 +762,15 @@ public class HttpServer
             "Accept-Ranges: bytes\r\n" +
             "Cache-Control: no-store\r\n" +
             "X-Content-Type-Options: nosniff\r\n";
-        SendJson(
+        SendJsonPublic(
             stream,
             416,
-            Err(msg416, Localization.CodeRangeNotSatisfiable, new { code = Localization.CodeRangeNotSatisfiable, total_bytes = totalLength }),
+            ErrPublic(msg416, Localization.CodeRangeNotSatisfiable, new { code = Localization.CodeRangeNotSatisfiable, total_bytes = totalLength }),
             extraHeaders: extra416,
             omitBody: isHead);
     }
 
-    private static void WriteStreamHeaders(
+    public static void WriteStreamHeadersPublic(
         Stream stream,
         string contentType,
         string contentDisposition,
@@ -1509,7 +800,7 @@ public class HttpServer
         stream.Write(headerBytes, 0, headerBytes.Length);
     }
 
-    private static string BuildReplayStreamAuditBody(string? id, string? file, string? rangeHeader)
+    public static string BuildReplayStreamAuditBodyPublic(string? id, string? file, string? rangeHeader)
     {
         var obj = new Newtonsoft.Json.Linq.JObject
         {
@@ -1522,7 +813,7 @@ public class HttpServer
         return obj.ToString(Newtonsoft.Json.Formatting.None);
     }
 
-    private static void SendJson(Stream stream, int code, string jsonBody, string? extraHeaders = null, bool omitBody = false)
+    public static void SendJsonPublic(Stream stream, int code, string jsonBody, string? extraHeaders = null, bool omitBody = false)
     {
         byte[] bodyBytes = string.IsNullOrEmpty(jsonBody)
             ? Array.Empty<byte>()
@@ -1564,12 +855,13 @@ public class HttpServer
             case 431: return "Request Header Fields Too Large";
             case 500: return "Internal Server Error";
             case 501: return "Not Implemented";
+            case 503: return "Service Unavailable";
             case 504: return "Gateway Timeout";
             default: return "Unknown";
         }
     }
 
-    private static string Err(string message, string? code = null, object? data = null)
+    public static string ErrPublic(string message, string? code = null, object? data = null)
     {
         string safeMessage = ErrorMessageSanitizer.SanitizeForClient(message);
         return Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
@@ -1600,7 +892,7 @@ public class HttpServer
     }
 
     /// <summary>从 URL 查询串提取首个指定键的值（WsControlService 复用）。</summary>
-    internal static string ExtractQueryValue(string query, string key)
+    public static string ExtractQueryValue(string query, string key)
     {
         if (string.IsNullOrEmpty(query)) return "";
         foreach (var pair in query.Split('&'))

@@ -11,6 +11,7 @@ using LabApi.Features.Wrappers;
 using LabApi.Loader;
 using SLDataAPI.Auth;
 using SLDataAPI.Control;
+using SLDataAPI.Modules;
 using SLDataAPI.Services;
 
 namespace SLDataAPI.Commands;
@@ -117,16 +118,12 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         catch { /* 审计写入失败不阻断出厂重置 */ }
 
         // 先停止后台写状态的服务并清空内存封禁状态，避免文件删除后又立即被后台任务写回
-        try { WsTerminalService.ShutdownAll(); } catch { /* ignore */ }
-        try { TerminalService.Shutdown(); } catch { /* ignore */ }
-        try { DangerUploadCleanupService.Stop(); } catch { /* ignore */ }
-        try { DangerAuditService.Shutdown(); } catch { /* ignore */ }
+        try { SLDataApiModuleHost.DangerZone?.ShutdownForFactoryReset(); } catch { /* ignore */ }
         try { WsControlService.ShutdownAll(); } catch { /* ignore */ }
         try { ControlController.ClearFileUploads(); } catch { /* ignore */ }
         try { ControlController.ClearPluginStaged(); } catch { /* ignore */ }
         try { UpdateChecker.Stop(); } catch { /* ignore */ }
         try { LogUsageService.Stop(); } catch { /* ignore */ }
-        try { RecordingUsageService.Stop(); } catch { /* ignore */ }
         try { IpBanService.ResetForFactoryReset(); } catch { /* ignore */ }
 
         FactoryResetPlan.ExecutePlan(plan, out List<string> deleted, out List<string> failed);
@@ -189,29 +186,19 @@ public sealed class FactoryResetCommand : ICommand, IUsageProvider
         if (!string.IsNullOrWhiteSpace(ControlLogService.FilePath))
             protectedAudit.Add(ControlLogService.FilePath);
 
-        string termAuditPath = TerminalService.CurrentSettings.AuditLogPath;
-        if (string.IsNullOrWhiteSpace(termAuditPath))
-        {
-            var cfg = Plugin.Instance?.Config;
-            termAuditPath = TerminalPolicy.ResolveAuditLogPath(cfg?.TerminalAuditLog, ApiKeyService.ConfigDirectory);
-        }
+        var cfg = Plugin.Instance?.Config;
+        string termAuditPath = SLDataApiModuleHost.DangerZone?.GetTerminalAuditLogPath(cfg, ApiKeyService.ConfigDirectory) ?? "";
         if (!string.IsNullOrWhiteSpace(termAuditPath))
             protectedAudit.Add(termAuditPath);
 
-        string dangerAuditPath = DangerAuditService.FilePath;
-        if (string.IsNullOrWhiteSpace(dangerAuditPath))
-        {
-            var cfg = Plugin.Instance?.Config;
-            dangerAuditPath = DangerAuditStore.ResolveLogPath(cfg?.DangerAuditLog, ApiKeyService.ConfigDirectory);
-        }
+        string dangerAuditPath = SLDataApiModuleHost.DangerZone?.GetDangerAuditLogPath(cfg, ApiKeyService.ConfigDirectory) ?? "";
         if (!string.IsNullOrWhiteSpace(dangerAuditPath))
             protectedAudit.Add(dangerAuditPath);
 
         var protectedUserDataDirs = new List<string>();
-        if (!string.IsNullOrWhiteSpace(SLDataAPI.Voice.VoiceRecorder.EffectiveDir))
-            protectedUserDataDirs.Add(SLDataAPI.Voice.VoiceRecorder.EffectiveDir);
-        if (!string.IsNullOrWhiteSpace(SLDataAPI.Replay.ReplayRecorder.EffectiveDir))
-            protectedUserDataDirs.Add(SLDataAPI.Replay.ReplayRecorder.EffectiveDir);
+        string replayDir = SLDataApiModuleHost.Replay?.EffectiveDir ?? "";
+        if (!string.IsNullOrWhiteSpace(replayDir))
+            protectedUserDataDirs.Add(replayDir);
 
         var extraDelete = new List<string>();
         if (!string.IsNullOrWhiteSpace(IpBanService.FilePath))

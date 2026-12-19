@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using SLDataAPI.Voice;
 
 namespace SLDataAPI.Replay;
 
@@ -31,8 +30,8 @@ public readonly struct ReplayRoomEntry
         double z = 0.0,
         bool? hasGrid = null)
     {
-        Name = SpeakerTimelineBuilder.CleanField(name).Trim();
-        Zone = SpeakerTimelineBuilder.CleanField(zone).Trim();
+        Name = ReplayFrameBuilder.CleanField(name).Trim();
+        Zone = ReplayFrameBuilder.CleanField(zone).Trim();
         Gx = gx;
         Gz = gz;
         X = double.IsNaN(x) || double.IsInfinity(x) ? 0.0 : x;
@@ -136,9 +135,9 @@ public sealed class ReplayRoomLookup
         if (GridRoomCount == 0)
             return (null, null);
 
-        string cleanZone = SpeakerTimelineBuilder.CleanField(zoneCode).Trim();
-        string cleanRoom = SpeakerTimelineBuilder.CleanField(roomCode).Trim();
-        string cleanObjName = SpeakerTimelineBuilder.CleanField(roomObjectName).Trim();
+        string cleanZone = ReplayFrameBuilder.CleanField(zoneCode).Trim();
+        string cleanRoom = ReplayFrameBuilder.CleanField(roomCode).Trim();
+        string cleanObjName = ReplayFrameBuilder.CleanField(roomObjectName).Trim();
 
         bool hasKnownZone = cleanZone.Length > 0 &&
                             !string.Equals(cleanZone, ReplayFrameBuilder.UnknownCode, StringComparison.OrdinalIgnoreCase) &&
@@ -387,7 +386,7 @@ public sealed class ReplayFrameBuilder
     /// <summary>清洗并规范化稳定代码（缺失或回退值统一输出 "unknown"）。</summary>
     public static string NormalizeCode(string? raw, bool treatNoneAsUnknown = false)
     {
-        string clean = SpeakerTimelineBuilder.CleanField(raw).Trim();
+        string clean = ReplayFrameBuilder.CleanField(raw).Trim();
         if (clean.Length == 0)
             return UnknownCode;
         if (treatNoneAsUnknown && string.Equals(clean, "None", StringComparison.OrdinalIgnoreCase))
@@ -510,13 +509,13 @@ public sealed class ReplayFrameBuilder
             int pid = kv.Key;
             ReplayPlayerSample sample = kv.Value;
 
-            string userId = SpeakerTimelineBuilder.CleanField(sample.UserId);
-            string nickname = SpeakerTimelineBuilder.CleanField(sample.Nickname);
+            string userId = ReplayFrameBuilder.CleanField(sample.UserId);
+            string nickname = ReplayFrameBuilder.CleanField(sample.Nickname);
             string roleCode = NormalizeCode(sample.RoleCode, treatNoneAsUnknown: false);
             string teamCode = NormalizeCode(sample.TeamCode, treatNoneAsUnknown: false);
             string zoneCode = NormalizeCode(sample.ZoneCode, treatNoneAsUnknown: true);
             string roomCode = NormalizeCode(sample.RoomCode, treatNoneAsUnknown: true);
-            string disguiseRole = SpeakerTimelineBuilder.CleanField(sample.DisguiseRole).Trim();
+            string disguiseRole = ReplayFrameBuilder.CleanField(sample.DisguiseRole).Trim();
 
             double x = RoundCoordMeters(sample.X);
             double z = RoundCoordMeters(sample.Z);
@@ -682,7 +681,7 @@ public sealed class ReplayFrameBuilder
             ["tick_ms"] = TickMs,
             ["keyframe_ms"] = _keyframeIntervalMs,
             ["round_number"] = roundNumber,
-            ["started_at"] = SpeakerTimelineBuilder.FormatIso8601Utc(roundStart),
+            ["started_at"] = ReplayFrameBuilder.FormatIso8601Utc(roundStart),
             ["duration_ms"] = safeDuration,
             ["seed"] = seed,
             ["frame_count"] = Math.Max(0L, writtenFrameCount),
@@ -715,5 +714,31 @@ public sealed class ReplayFrameBuilder
 
         if (userId.Length > 0) rec.UserId = userId;
         if (nickname.Length > 0) rec.Nickname = nickname;
+    }
+
+    /// <summary>清洗文本字段：剥离所有控制字符。</summary>
+    public static string CleanField(string? s)
+    {
+        if (string.IsNullOrEmpty(s))
+            return "";
+        var sb = new System.Text.StringBuilder(s!.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (!char.IsControl(c))
+                sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>格式化为 ISO 8601 UTC 字符串。</summary>
+    public static string FormatIso8601Utc(DateTime dt)
+    {
+        DateTime utc = dt.Kind == DateTimeKind.Utc
+            ? dt
+            : dt.Kind == DateTimeKind.Local
+                ? dt.ToUniversalTime()
+                : DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+        return utc.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
     }
 }

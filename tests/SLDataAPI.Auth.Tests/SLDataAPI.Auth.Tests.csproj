@@ -44,6 +44,6 @@
     <Compile Include="..\..\Services\RichTextSanitizer.cs" Link="RichTextSanitizer.cs" />
     <Compile Include="..\..\Services\OutboundUrlGuard.cs" Link="OutboundUrlGuard.cs" />
     <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
-    <Compile Include="..\..\Services\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
   </ItemGroup>
 </Project>

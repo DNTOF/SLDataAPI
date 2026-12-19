@@ -16,7 +16,7 @@
   </ItemGroup>
   <!-- 直接编译纯逻辑源文件（无 Unity / LabAPI 依赖） -->
   <ItemGroup>
-    <Compile Include="..\..\Services\WebDavUploader.cs" Link="WebDavUploader.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.WebDav\WebDavUploader.cs" Link="WebDavUploader.cs" />
     <Compile Include="..\..\Config.cs" Link="Config.cs" />
   </ItemGroup>
 </Project>

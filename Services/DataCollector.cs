@@ -85,7 +85,7 @@ public static class DataCollector
             }
         }
 
-        resp.hitbox_summary = SLDataAPI.Capture.HitboxStatsBridge.BuildCompactSummary();
+        resp.hitbox_summary = null;
         resp.lang = Localization.Language;
         return Newtonsoft.Json.JsonConvert.SerializeObject(resp);
     }
@@ -223,7 +223,7 @@ public static class DataCollector
             fresh.adapted_plugins = PluginEndpointRegistry.CollectStatusesOnMainThread();
 
             // 命中部位精简汇总（只读统计服务锁，零游戏对象访问）
-            fresh.hitbox_summary = SLDataAPI.Capture.HitboxStatsBridge.BuildCompactSummary();
+            fresh.hitbox_summary = null;
 
             CachedData = fresh; // ★ F-01：快照构建完毕，原子替换发布（volatile 保证可见性）——缺失会导致 /get_sl_data 永远空数据
         }

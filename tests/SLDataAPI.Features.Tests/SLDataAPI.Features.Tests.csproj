@@ -58,7 +58,6 @@
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerUpload.cs" Link="DangerUpload.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerUploadIndex.cs" Link="DangerUploadIndex.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerAuditQuery.cs" Link="DangerAuditQuery.cs" />
-    <Compile Include="..\..\Services\FactoryResetPlan.cs" Link="FactoryResetPlan.cs" />
     <Compile Include="..\..\Services\LogUsagePolicy.cs" Link="LogUsagePolicy.cs" />
     <Compile Include="..\..\isolated\Voice\RecordingFiles.cs" Link="RecordingFiles.cs" />
     <Compile Include="..\..\isolated\Voice\RecordingUsagePolicy.cs" Link="RecordingUsagePolicy.cs" />

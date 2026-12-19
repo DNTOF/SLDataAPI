@@ -206,14 +206,6 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
         };
     }
 
-    public void ShutdownForFactoryReset()
-    {
-        try { WsTerminalService.ShutdownAll(); } catch { /* ignore */ }
-        try { TerminalService.Shutdown(); } catch { /* ignore */ }
-        try { DangerUploadCleanupService.Stop(); } catch { /* ignore */ }
-        try { DangerAuditService.Shutdown(); } catch { /* ignore */ }
-    }
-
     public override void Shutdown()
     {
         WsTerminalService.ShutdownAll();

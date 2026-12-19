@@ -168,28 +168,6 @@ public class WarheadActionRequest
     public string action { get; set; } = "";
 }
 
-/// <summary>POST /control/slplayer —— 直接控制 SLPlayer_GUI 音乐播放（不经过控制台命令）。</summary>
-public class SlPlayerRequest
-{
-    /// <summary>
-    /// 操作：status（完整状态+播放列表）| list | play | next | stop |
-    /// volume | shuffle | reload | fetch。
-    /// </summary>
-    public string action { get; set; } = "";
-
-    /// <summary>play 用：歌曲序号（播放列表中的 index）。</summary>
-    public int index { get; set; } = -1;
-
-    /// <summary>volume 用：0-100。</summary>
-    public int volume { get; set; } = -1;
-
-    /// <summary>shuffle 用："on" / "off" / "toggle"（默认 toggle）。</summary>
-    public string shuffle { get; set; } = "toggle";
-
-    /// <summary>fetch 用：YAML 歌单直链（http/https）。</summary>
-    public string url { get; set; } = "";
-}
-
 /// <summary>POST /control/ban/revoke —— 解除封禁。</summary>
 public class BanRevokeRequest
 {

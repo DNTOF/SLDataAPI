@@ -251,15 +251,6 @@ public static class WsControlService
     }
 
     /// <summary>
-    /// 向所有已连接且有权读取 /control/logs/status 的会话推送录音目录总大小告警事件（不依赖 subscribe_events，线程安全）。
-    /// </summary>
-    public static void BroadcastRecordingsSizeWarning(JObject data)
-    {
-        foreach (var s in SnapshotSessions())
-            s.PushRecordingsSizeWarning(data);
-    }
-
-    /// <summary>
     /// 向所有已鉴权连接的 /ws/control 会话广播服务器计划重启事件（<c>server.restart_scheduled</c>，不依赖 subscribe_events，线程安全）。
     /// </summary>
     public static void BroadcastServerRestartScheduled(JObject data)
@@ -484,7 +475,6 @@ public static class WsControlService
         public void PushLogUsageWarning(JObject data) => PushLogsStatusEvent(LogUsagePolicy.WsEventName, data);
 
         /// <summary>向有权限读取 /control/logs/status 的会话推送录音目录总大小告警事件（不要求 subscribe_events，非阻塞入队）。</summary>
-        public void PushRecordingsSizeWarning(JObject data) => PushLogsStatusEvent("recordings.size_warning", data);
 
         private void PushLogsStatusEvent(string eventType, JObject data)
         {

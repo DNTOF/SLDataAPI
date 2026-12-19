@@ -16,7 +16,7 @@ using SLDataAPI.Services;
 namespace SLDataAPI.Modules;
 
 /// <summary>
-/// SLDataAPI 仓内模块宿主：负责发现、加载、管理仓内独立子模块（DangerZone / Replay / DisplayKit / Map / WebDav）
+/// SLDataAPI 仓内模块宿主：负责发现、加载、管理仓内独立子模块（DangerZone / Replay / DisplayKit / Map / SlPlayer / WebDav）
 /// 的生命周期与能力钩子；模块未加载时为 Core 提供统一的 503 module_not_loaded 响应与安全降级。
 /// </summary>
 public static class SLDataApiModuleHost
@@ -31,6 +31,7 @@ public static class SLDataApiModuleHost
     private static volatile IReplayModule? _replay;
     private static volatile IDisplayKitModule? _displayKit;
     private static volatile IMapModule? _map;
+    private static volatile ISlPlayerModule? _slPlayer;
     private static volatile IWebDavModule? _webDav;
     private static SLDataApiModuleContext? _lastContext;
 
@@ -38,6 +39,7 @@ public static class SLDataApiModuleHost
     public static IReplayModule? Replay => _replay;
     public static IDisplayKitModule? DisplayKit => _displayKit;
     public static IMapModule? Map => _map;
+    public static ISlPlayerModule? SlPlayer => _slPlayer;
     public static IWebDavModule? WebDav => _webDav;
 
     /// <summary>注册一个仓内模块实例；若宿主已初始化则立即调用其 Initialize。</summary>
@@ -57,6 +59,7 @@ public static class SLDataApiModuleHost
             if (module is IReplayModule rp) _replay = rp;
             if (module is IDisplayKitModule dk) _displayKit = dk;
             if (module is IMapModule map) _map = map;
+            if (module is ISlPlayerModule slp) _slPlayer = slp;
             if (module is IWebDavModule wd) _webDav = wd;
             ctx = _lastContext;
         }
@@ -94,6 +97,7 @@ public static class SLDataApiModuleHost
             if (ReferenceEquals(_replay, removed)) _replay = null;
             if (ReferenceEquals(_displayKit, removed)) _displayKit = null;
             if (ReferenceEquals(_map, removed)) _map = null;
+            if (ReferenceEquals(_slPlayer, removed)) _slPlayer = null;
             if (ReferenceEquals(_webDav, removed)) _webDav = null;
         }
 
@@ -252,6 +256,7 @@ public static class SLDataApiModuleHost
             _replay = null;
             _displayKit = null;
             _map = null;
+            _slPlayer = null;
             _webDav = null;
             _lastContext = null;
         }
@@ -281,6 +286,7 @@ public static class SLDataApiModuleHost
             replay = _replay != null,
             display_kit = _displayKit != null,
             map = _map != null,
+            slplayer = _slPlayer != null,
             webdav = _webDav != null,
             webdav_enabled = _webDav?.IsEnabled == true,
         };
@@ -309,40 +315,6 @@ public static class SLDataApiModuleHost
             },
         });
         return (503, json);
-    }
-
-    /// <summary>
-    /// 尝试将独立插件能力（如 EchoExpress / HitINF）通过 PluginEndpointRegistry 桥接转发；
-    /// 未注册对应插件时返回 false，由调用方安全降级或返回 503 module_not_loaded。
-    /// </summary>
-    public static bool TryBridgeExternalAction(
-        string[] candidatePluginIds,
-        string actionName,
-        string bodyJson,
-        string? actor,
-        string transport,
-        out (int status, string json) result)
-    {
-        result = default;
-        if (candidatePluginIds == null || candidatePluginIds.Length == 0 || string.IsNullOrWhiteSpace(actionName))
-            return false;
-
-        foreach (string pluginId in candidatePluginIds)
-        {
-            if (string.IsNullOrWhiteSpace(pluginId))
-                continue;
-            if (!PluginEndpointRegistry.TryGet(pluginId, out _))
-                continue;
-
-            var dispatched = MainThreadExecutor.RunOnMainThread(() =>
-                PluginEndpointRegistry.HandleActionOnMainThread(pluginId, actionName, bodyJson ?? "{}", actor ?? "", transport), out _);
-            if (dispatched.status > 0)
-            {
-                result = (dispatched.status, dispatched.json ?? "{}");
-                return true;
-            }
-        }
-        return false;
     }
 
     /// <summary>

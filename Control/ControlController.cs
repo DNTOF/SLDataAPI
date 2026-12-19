@@ -109,7 +109,7 @@ public static partial class ControlController
                 // 扩展
                 "/control/console/command" => RunCommand(body),
                 "/control/plugins" => PluginsAction(body),
-                "/control/plugins/slplayer" => SlPlayerAction(body),
+                "/control/plugins/slplayer" => DispatchModuleControl("SLDataAPI.Module.SlPlayer", SLDataApiModuleHost.SlPlayer is { } slpMod ? slpMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
                 "/control/files/list" => FilesAction(body, "list"),
                 "/control/files/read" => FilesAction(body, "read"),
                 "/control/files/write" => FilesAction(body, "write"),
@@ -117,12 +117,8 @@ public static partial class ControlController
                 "/control/logs/status" => LogsStatusAction(),
                 "/control/reports" => ReportsAction(body),
                 "/control/audit/list" => AuditListAction(body, actor),
-                // 危险区 / 回放 / 录音：委托仓内模块宿主或外部独立插件桥接，未加载统一返回 503 module_not_loaded
+                // 危险区 / 回放：委托仓内模块宿主，未加载统一返回 503 module_not_loaded
                 DangerZoneGate.WhoAmIPath => WhoAmIAction(actor),
-                "/control/danger/recordings/list" => DispatchRecordingsBridge("recordings_list", body, actor, path),
-                "/control/danger/recordings/timeline" => DispatchRecordingsBridge("recordings_timeline", body, actor, path),
-                "/control/danger/recordings/read_chunk" => DispatchRecordingsBridge("recordings_read_chunk", body, actor, path),
-                "/control/danger/recordings/stream" => SLDataApiModuleHost.BuildModuleNotLoadedResponse("EchoExpress", path),
                 "/control/danger/replays/list"
                     or "/control/danger/replays/frames"
                     or "/control/danger/replays/map"
@@ -889,97 +885,6 @@ public static partial class ControlController
     }
 
     // ------------------------------------------------------------------
-    // /control/slplayer —— 直接控制 SLPlayer_GUI 音乐播放（反射调用 MusicController）
-    // ------------------------------------------------------------------
-    private static (int, string) SlPlayerAction(string body)
-    {
-        var req = Parse<SlPlayerRequest>(body);
-        if (req == null || string.IsNullOrWhiteSpace(req.action))
-            return (400, Json(false, Localization.T("缺少 action 字段", "Missing action field"),
-                code: Localization.CodeInvalidArgument));
-
-        string action = req.action.ToLowerInvariant();
-
-        // fetch 走服务器命令通道（.m fetch）—— 复用命令输出捕获，
-        // YAML 解析由 SLPlayer 自己完成，这里不重复实现；
-        // 发起命令前通过 OutboundUrlGuard 完成 URL 语法、全部 DNS 地址与逐跳重定向 SSRF 防护校验。
-        if (action == "fetch")
-        {
-            OutboundUrlCheckResult urlCheck = OutboundUrlGuard.ValidateForSlPlayerFetch(req.url);
-            if (!urlCheck.Allowed)
-            {
-                return ErrCode(400, urlCheck.Message, urlCheck.Code);
-            }
-
-            return RunConsoleCommand($".m fetch {urlCheck.FinalUrl}", Localization.T("正在拉取云端歌单...", "Fetching remote playlist..."));
-        }
-
-        var (slStatus, slJson) = MainThreadExecutor.RunOnMainThread(() =>
-        {
-            object controller = SlPlayerController.GetController();
-
-            switch (action)
-            {
-                case "status":
-                    return (200, Json(true, "ok", SlPlayerController.Status(controller)));
-
-                case "list":
-                    return Ok(new Dictionary<string, object?> { ["songs"] = SlPlayerController.ListSongs(controller) });
-
-                case "play":
-                    if (req.index < 0)
-                        return (400, Json(false, Localization.T("缺少 index 字段", "Missing index field"), code: Localization.CodeInvalidArgument));
-                    return (200, Json(true, SlPlayerController.Play(controller, req.index)));
-
-                case "next":
-                    return (200, Json(true, SlPlayerController.PlayNext(controller)));
-
-                case "stop":
-                    return (200, Json(true, SlPlayerController.Stop(controller)));
-
-                case "volume":
-                    if (req.volume < 0 || req.volume > 100)
-                        return (400, Json(false, Localization.T("volume 需在 0-100 之间", "volume must be between 0 and 100"),
-                            code: Localization.CodeInvalidArgument));
-                    return (200, Json(true, SlPlayerController.SetVolume(controller, req.volume)));
-
-                case "shuffle":
-                    return (200, Json(true, SlPlayerController.SetShuffle(controller, req.shuffle ?? "toggle")));
-
-                case "reload":
-                    return (200, Json(true, SlPlayerController.Reload(controller)));
-
-                default:
-                    return (404, Json(false, Localization.F("未知 action: {0}（支持 status/list/play/next/stop/volume/shuffle/reload/fetch）",
-                        "Unknown action: {0} (supported: status/list/play/next/stop/volume/shuffle/reload/fetch)", req.action),
-                        code: Localization.CodeNotFound));
-            }
-        }, out var err);
-
-        // ★ 补 err 检查（与 MapAction 同款缺陷）：lambda 内异常（如 SLPlayer 插件未加载）
-        //   会让 RunOnMainThread 返回 (0, null) 泄漏，触发顶层兜底 500 + ERROR 刷屏——
-        //   改为明确的业务错误 400（平台端可据此识别"该服务器无 SLPlayer"并停止轮询）
-        if (err != null)
-            return (400, Json(false, err.Message));
-        return (slStatus, slJson);
-    }
-
-    /// <summary>通过服务器控制台执行命令并捕获输出（fetch 用）。</summary>
-    private static (int, string) RunConsoleCommand(string command, string okText)
-    {
-        var (output, consoleOutput) = MainThreadExecutor.RunOnMainThread(
-            () => ExecuteConsoleCommandWithCapture(command),
-            out var err);
-
-        if (err != null)
-            return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message),
-                code: Localization.CodeOperationFailed));
-
-        string effectiveOutput = !string.IsNullOrWhiteSpace(output) ? output : (consoleOutput ?? "");
-        return Ok(new Dictionary<string, object?> { ["output"] = effectiveOutput }, okText);
-    }
-
-    // ------------------------------------------------------------------
     // /control/plugins —— 插件列表与启停
     // 列出 LabAPI 原生插件；服务器若同时装有 EXILED，一并反射列出其插件。
     // ------------------------------------------------------------------
@@ -1582,19 +1487,15 @@ public static partial class ControlController
             : (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
     }
 
-    private static (int, string) DispatchRecordingsBridge(string actionName, string body, string? actor, string path)
-    {
-        if (SLDataApiModuleHost.TryBridgeExternalAction(new[] { "echoexpress", "dntof.echoexpress", "dntof.voice" }, actionName, body, actor, "http", out var bridged))
-            return bridged;
-        return SLDataApiModuleHost.BuildModuleNotLoadedResponse("EchoExpress", path);
-    }
-
     public static string FormatJson(bool success, string message, object data = null!, string? code = null) =>
         Json(success, message, data, code);
 
     public static T? ParseJsonPublic<T>(string body) where T : class => Parse<T>(body);
 
     public static Player? FindPlayerWithoutIpPublic(string? query) => FindPlayerWithoutIp(query);
+
+    public static (string Output, string ConsoleOutput) ExecuteConsoleCommandWithCapturePublic(string command) =>
+        ExecuteConsoleCommandWithCapture(command);
 
     private const string AdaptedActionPrefix = "/control/plugins/adapted/";
 

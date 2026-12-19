@@ -378,14 +378,6 @@ public class HttpServer
                                 return;
                         }
 
-                        // ---- 录音流式端点（EchoExpress 已独立拆分，未安装时返回 503 module_not_loaded）----
-                        if (path.Equals("/control/danger/recordings/stream", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("EchoExpress", path);
-                            SendJsonPublic(stream, st, body503, omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
-                            return;
-                        }
-
                         // ---- 回放流式下载（委托 SLDataAPI.Module.Replay）----
                         if (path.Equals("/control/danger/replays/stream", StringComparison.OrdinalIgnoreCase))
                         {

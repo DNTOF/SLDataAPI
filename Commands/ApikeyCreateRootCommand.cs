@@ -48,7 +48,7 @@ public sealed class ApikeyCreateRootCommand : ICommand, IUsageProvider
         {
             response = (string.IsNullOrEmpty(writeError)
                 ? "已创建 root Key，但一次性文件写入失败。"
-                : writeError) + " root Key 已永久锁定，如需重置请执行 sldataapi factory-reset。";
+                : writeError) + " root Key 已永久锁定，如需重置请在服务器上手动删除 apikey.config。";
             Log.Info("[SLDataAPI] 已创建 root API Key id=root template=root（一次性文件写入失败）");
             return false;
         }

@@ -18,7 +18,7 @@ public static class IpBanService
     private static readonly object Gate = new object();
     private static volatile IpBanPolicy _policy = new IpBanPolicy(isTrustedProxy: TrustedProxyPolicy.IsRuntimeTrustedProxy);
 
-    /// <summary>当前 <c>ip-bans.json</c> 落盘路径（供 AuditFileGuard 与出厂重置使用）。</summary>
+    /// <summary>当前 <c>ip-bans.json</c> 落盘路径（供 AuditFileGuard 使用）。</summary>
     public static string FilePath => _policy.FilePath;
 
     /// <summary>当前被封禁的 IP 数量。</summary>
@@ -81,12 +81,5 @@ public static class IpBanService
         int removed = _policy.ClearAll();
         ControlAuth.ClearAllFailures();
         return removed;
-    }
-
-    /// <summary>出厂重置时仅清空内存封禁与锁定状态（磁盘文件由 FactoryResetPlan 删除）。</summary>
-    public static void ResetForFactoryReset()
-    {
-        _policy.ClearInMemoryOnly();
-        ControlAuth.ClearAllFailures();
     }
 }

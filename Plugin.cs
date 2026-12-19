@@ -511,7 +511,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ControlController.ResetCassieGuard();  // 重置 CASSIE 限频窗口
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         LogUsageService.Stop();
-        Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
         ApiKeyService.Shutdown();
         TrustedProxyPolicy.SetRuntimeTrustedProxies(null);

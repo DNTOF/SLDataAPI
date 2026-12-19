@@ -8,13 +8,13 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using LabApi.Loader;
-using Newtonsoft.Json;
+using SLDataAPI.Integrations;
 using SLDataAPI.Services;
 
-namespace SLDataAPI.Integrations;
+namespace SLDataAPI.Module.SlPlayer;
 
 /// <summary>
-/// /control/slplayer 端点的业务实现 —— 直接调用 SLPlayer_GUI（DNT_OF 的 player_gui 项目）
+/// /control/plugins/slplayer 端点的业务实现 —— 直接调用 SLPlayer_GUI（DNT_OF 的 player_gui 项目）
 /// 的 MusicController，而不是通过控制台命令拼字符串，WebUI 上就能按钮化控制音乐播放。
 ///
 /// 设计原则（与 DntofDetector 一致）：

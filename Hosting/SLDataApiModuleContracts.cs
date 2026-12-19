@@ -30,7 +30,7 @@ public sealed class SLDataApiModuleContext
 }
 
 /// <summary>
-/// SLDataAPI 仓内模块统一契约。所有仓内子项目（DangerZone / Replay / DisplayKit / Map / WebDav）实现此接口，
+/// SLDataAPI 仓内模块统一契约。所有仓内子项目（DangerZone / Replay / DisplayKit / Map / SlPlayer / WebDav）实现此接口，
 /// 通过 <see cref="SLDataApiModuleHost"/> 接受 Core 的生命周期管理与能力挂载。
 /// </summary>
 public interface ISLDataApiModule
@@ -107,7 +107,6 @@ public interface IDangerZoneModule : ISLDataApiModule
     string GetDangerUploadIndexPath(string configDir);
     string GetPluginStagingDir(string configDir);
     DangerZoneBannerInfo GetBannerInfo();
-    void ShutdownForFactoryReset();
 }
 
 /// <summary>
@@ -188,4 +187,18 @@ public interface IMapModule : ISLDataApiModule
     void OnWaitingForPlayers();
     void OnRoundStarted();
     void Clear();
+}
+
+/// <summary>
+/// SLPlayer 音乐控制模块能力契约。
+/// </summary>
+public interface ISlPlayerModule : ISLDataApiModule
+{
+    bool TryHandleControl(
+        string path,
+        string body,
+        string? actor,
+        string? remoteAddress,
+        bool isTls,
+        out (int status, string json) result);
 }

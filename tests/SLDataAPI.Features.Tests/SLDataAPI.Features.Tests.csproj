@@ -76,7 +76,12 @@
     <Compile Include="..\..\Services\ConfigLive.cs" Link="ConfigLive.cs" />
     <Compile Include="..\..\Services\LogNoise.cs" Link="LogNoise.cs" />
     <Compile Include="..\..\Services\StartupBanner.cs" Link="StartupBanner.cs" />
+    <Compile Include="..\..\Services\SettingToolExtractor.cs" Link="SettingToolExtractor.cs" />
     <Compile Include="..\..\isolated\Hitbox11\HitboxStatsPolicy.cs" Link="HitboxStatsPolicy.cs" />
     <Compile Include="..\..\isolated\Hitbox11\HitboxStatsService.cs" Link="HitboxStatsService.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\Resources\Setting.exe.gz" LogicalName="SLDataAPI.Resources.Setting.exe.gz" />
+    <EmbeddedResource Include="..\..\Resources\Setting.gz" LogicalName="SLDataAPI.Resources.Setting.gz" />
   </ItemGroup>
 </Project>

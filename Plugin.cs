@@ -248,6 +248,14 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         // 自签 TLS（contract v1）：必须在 HTTP / 语音监听启动前完成证书加载/生成
         _configDir = reportConfigDir;
+
+        // 自动释放当前平台对应的 Setting 配置工具至生效配置目录（幂等，异常兜底不阻断启动）
+        SettingToolExtractor.EnsureExtracted(
+            _configDir,
+            warnLog: msg => Log.Warn(msg),
+            infoLog: msg => Log.Info(msg),
+            debugLog: msg => Log.Debug(msg));
+
         TlsCertificateService.Init(Config.TlsMode, reportConfigDir); // TLS 状态在启动横幅中统一展示（指纹仅 developer_mode）
 
         // 审计日志服务与受保护审计文件守卫：必须在 HTTP 服务接受请求前初始化，避免启动竞态

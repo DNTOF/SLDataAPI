@@ -160,6 +160,11 @@
   </ItemGroup>
 
 
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\Setting.exe.gz" LogicalName="SLDataAPI.Resources.Setting.exe.gz" />
+    <EmbeddedResource Include="Resources\Setting.gz" LogicalName="SLDataAPI.Resources.Setting.gz" />
+  </ItemGroup>
+
   <!-- Sample plugin is a separate project; do not compile into SLDataAPI.dll -->
   <ItemGroup>
     <Compile Remove="examples/**" />

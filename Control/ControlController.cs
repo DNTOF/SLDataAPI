@@ -1673,7 +1673,7 @@ public static partial class ControlController
 
     private static (int, string) DispatchRecordingsBridge(string actionName, string body, string? actor, string path)
     {
-        if (SLDataApiModuleHost.TryBridgeExternalAction(new[] { "dntof.echoexpress", "dntof.voice" }, actionName, body, actor, "http", out var bridged))
+        if (SLDataApiModuleHost.TryBridgeExternalAction(new[] { "echoexpress", "dntof.echoexpress", "dntof.voice" }, actionName, body, actor, "http", out var bridged))
             return bridged;
         return SLDataApiModuleHost.BuildModuleNotLoadedResponse("EchoExpress", path);
     }

@@ -497,7 +497,7 @@ public class HttpServer
                 if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "命中统计接口"))
                     return;
 
-                if (SLDataApiModuleHost.TryBridgeExternalRoute(new[] { "dntof.hitinf", "dntof.hitbox11" }, "stats", out int hbStatus, out string hbJson))
+                if (SLDataApiModuleHost.TryBridgeExternalRoute(new[] { "hitinf", "dntof.hitinf", "dntof.hitbox11" }, "stats", out int hbStatus, out string hbJson))
                 {
                     SendJsonPublic(stream, hbStatus, EnsureRootLang(hbJson));
                     return;

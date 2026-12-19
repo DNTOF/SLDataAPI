@@ -21,18 +21,18 @@ public sealed class WebDavModule : SLDataApiModuleBase, IWebDavModule
 
     private volatile bool _enabled;
 
-    public bool IsEnabled => _enabled;
+    public bool IsEnabled => _enabled && WebDavUploadService.IsActive;
 
     public override void Initialize(SLDataApiModuleContext context)
     {
-        _enabled = context.Config.WebdavUploadEnabled;
         WebDavUploadService.Init(context.Config);
+        _enabled = context.Config.WebdavUploadEnabled && WebDavUploadService.IsActive;
     }
 
     public override void OnConfigReloaded(Config before, Config after, IReadOnlyCollection<string> appliedKeys, string configDir)
     {
-        _enabled = after.WebdavUploadEnabled;
         WebDavUploadService.Init(after);
+        _enabled = after.WebdavUploadEnabled && WebDavUploadService.IsActive;
     }
 
     public void Enqueue(string filePath)

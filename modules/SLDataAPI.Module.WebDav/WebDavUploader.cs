@@ -103,9 +103,10 @@ public sealed class WebDavUploader : IDisposable
             return false;
         }
 
-        string probe = ReplacePlaceholder(options.Url, "probe.zip");
+        string probe = ReplacePlaceholder(options.Url.Trim(), "probe.zip");
         if (!Uri.TryCreate(probe, UriKind.Absolute, out var uri) ||
-            uri.Scheme != Uri.UriSchemeHttps)
+            uri.Scheme != Uri.UriSchemeHttps ||
+            string.IsNullOrWhiteSpace(uri.Host))
         {
             error = uri != null && uri.Scheme == Uri.UriSchemeHttp
                 ? "webdav_url 禁止 http://（密码在 config.yml，明文 WebDAV 会泄露 Basic Auth）。请改用 https://"
@@ -136,22 +137,43 @@ public sealed class WebDavUploader : IDisposable
 
     /// <summary>
     /// 拼远程 PUT 地址：<c>{filename}</c>/<c>{file}</c> 替换为文件名；否则按目录 URL + 可选前缀 + 文件名拼接。
+    /// 跨平台提取末级文件名（同时处理 / 与 \），拒绝空名、"."、".." 及空字节。
     /// </summary>
     public static string BuildRemoteUrl(string url, string? remotePathPrefix, string fileName)
     {
-        fileName = Path.GetFileName(fileName ?? "");
-        if (string.IsNullOrEmpty(fileName))
-            throw new ArgumentException("文件名为空", nameof(fileName));
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOf('\0') >= 0)
+            throw new ArgumentException("文件名非法", nameof(fileName));
 
-        string escaped = Uri.EscapeDataString(fileName);
-        if (ContainsPlaceholder(url))
-            return ReplacePlaceholder(url, escaped);
+        string safeName = ExtractLeafFileName(fileName);
+        if (string.IsNullOrEmpty(safeName) || safeName == "." || safeName == "..")
+            throw new ArgumentException("文件名非法", nameof(fileName));
 
-        string baseUrl = (url ?? "").Trim().TrimEnd('/');
+        string escaped = Uri.EscapeDataString(safeName);
+        string trimmedUrl = (url ?? "").Trim();
+        if (ContainsPlaceholder(trimmedUrl))
+            return ReplacePlaceholder(trimmedUrl, escaped);
+
+        string suffix = "";
+        int qIdx = trimmedUrl.IndexOfAny(new[] { '?', '#' });
+        string basePart = trimmedUrl;
+        if (qIdx >= 0)
+        {
+            basePart = trimmedUrl.Substring(0, qIdx);
+            suffix = trimmedUrl.Substring(qIdx);
+        }
+
+        string baseUrl = basePart.TrimEnd('/');
         string prefix = NormalizePrefix(remotePathPrefix);
         if (prefix.Length > 0)
             baseUrl += "/" + prefix;
-        return baseUrl + "/" + escaped;
+        return baseUrl + "/" + escaped + suffix;
+    }
+
+    private static string ExtractLeafFileName(string raw)
+    {
+        string trimmed = raw.Trim();
+        int slash = Math.Max(trimmed.LastIndexOf('/'), trimmed.LastIndexOf('\\'));
+        return slash >= 0 ? trimmed.Substring(slash + 1) : trimmed;
     }
 
     /// <summary>仅 scheme+host+path，去掉 userinfo / query（日志用，不含密码）。</summary>
@@ -166,9 +188,9 @@ public sealed class WebDavUploader : IDisposable
     /// <summary>入队后立即返回。未启用 / 已释放 / 路径空 → 空操作。队列满则丢弃新任务并记一条 warn。</summary>
     public void Enqueue(string? localZipPath)
     {
-        if (_disposed || !_opt.Enabled)
+        if (!_opt.Enabled)
             return;
-        if (string.IsNullOrWhiteSpace(localZipPath))
+        if (string.IsNullOrWhiteSpace(localZipPath) || localZipPath!.IndexOf('\0') >= 0)
             return;
 
         var job = new UploadJob
@@ -180,9 +202,12 @@ public sealed class WebDavUploader : IDisposable
 
         lock (_gate)
         {
+            if (_disposed)
+                return;
+
             if (_jobs.Count >= MaxQueuedJobs)
             {
-                _log("warn", $"[SLDataAPI] WebDAV 上传队列已满（上限 {MaxQueuedJobs}），丢弃 {Path.GetFileName(localZipPath)}");
+                _log("warn", $"[SLDataAPI] WebDAV 上传队列已满（上限 {MaxQueuedJobs}），丢弃 {ExtractLeafFileName(localZipPath)}");
                 return;
             }
 
@@ -193,19 +218,40 @@ public sealed class WebDavUploader : IDisposable
     }
 
     /// <summary>测试用：等到队列空且无在途上传，或超时。</summary>
-    public bool WaitUntilIdle(TimeSpan timeout) => _idle.Wait(timeout);
+    public bool WaitUntilIdle(TimeSpan timeout)
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                return true;
+        }
+        try
+        {
+            return _idle.Wait(timeout);
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _cts.Cancel(); } catch { /* ignore */ }
-        try { _wake.Set(); } catch { /* ignore */ }
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { _cts.Cancel(); } catch { /* ignore */ }
+            try { _wake.Set(); } catch { /* ignore */ }
+        }
         try { _worker.Join(2000); } catch { /* ignore */ }
         try { _http.Dispose(); } catch { /* ignore */ }
-        _wake.Dispose();
-        _idle.Dispose();
-        _cts.Dispose();
+        lock (_gate)
+        {
+            try { _wake.Dispose(); } catch { /* ignore */ }
+            try { _idle.Dispose(); } catch { /* ignore */ }
+            try { _cts.Dispose(); } catch { /* ignore */ }
+        }
     }
 
     private void WorkerLoop()
@@ -408,10 +454,23 @@ public sealed class WebDavUploader : IDisposable
         if (string.IsNullOrEmpty(message))
             return message;
 
-        if (!string.IsNullOrEmpty(_opt.Password))
-            message = ReplaceOrdinal(message, _opt.Password, "***");
-        if (!string.IsNullOrEmpty(_opt.Username))
-            message = ReplaceOrdinal(message, _opt.Username, "***");
+        if (!string.IsNullOrEmpty(_opt.Username) || !string.IsNullOrEmpty(_opt.Password))
+        {
+            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes((_opt.Username ?? "") + ":" + (_opt.Password ?? "")));
+            if (b64.Length > 0)
+                message = ReplaceOrdinal(message, b64, "***");
+        }
+        string pw = _opt.Password ?? "";
+        if (pw.Length > 0)
+        {
+            message = ReplaceOrdinal(message, pw, "***");
+            string escapedPw = Uri.EscapeDataString(pw);
+            if (!string.Equals(escapedPw, pw, StringComparison.Ordinal))
+                message = ReplaceOrdinal(message, escapedPw, "***");
+        }
+        string user = _opt.Username ?? "";
+        if (user.Length > 0)
+            message = ReplaceOrdinal(message, user, "***");
 
         message = BasicAuthInText.Replace(message, "Basic ***");
         return message;
@@ -436,7 +495,7 @@ public sealed class WebDavUploader : IDisposable
 
     private static bool ContainsPlaceholder(string? url)
     {
-        if (string.IsNullOrEmpty(url)) return false;
+        if (url == null || url.Length == 0) return false;
         return url.IndexOf("{filename}", StringComparison.OrdinalIgnoreCase) >= 0 ||
                url.IndexOf("{file}", StringComparison.OrdinalIgnoreCase) >= 0;
     }
@@ -450,18 +509,30 @@ public sealed class WebDavUploader : IDisposable
 
     private static string ReplaceIgnoreCase(string text, string find, string replacement)
     {
-        int i = text.IndexOf(find, StringComparison.OrdinalIgnoreCase);
+        int start = 0;
+        int i = text.IndexOf(find, start, StringComparison.OrdinalIgnoreCase);
         if (i < 0) return text;
-        return text.Substring(0, i) + replacement + text.Substring(i + find.Length);
+        var sb = new StringBuilder(text.Length);
+        while (i >= 0)
+        {
+            sb.Append(text, start, i - start);
+            sb.Append(replacement);
+            start = i + find.Length;
+            i = text.IndexOf(find, start, StringComparison.OrdinalIgnoreCase);
+        }
+        sb.Append(text, start, text.Length - start);
+        return sb.ToString();
     }
 
     private static string NormalizePrefix(string? prefix)
     {
         if (string.IsNullOrWhiteSpace(prefix))
             return "";
+        string clean = prefix!.Replace("\0", "");
         var parts = new List<string>();
-        foreach (string raw in prefix.Replace('\\', '/').Split('/'))
+        foreach (string seg in clean.Replace('\\', '/').Split('/'))
         {
+            string raw = seg.Trim();
             if (string.IsNullOrEmpty(raw) || raw == "." || raw == "..")
                 continue;
             parts.Add(Uri.EscapeDataString(raw));

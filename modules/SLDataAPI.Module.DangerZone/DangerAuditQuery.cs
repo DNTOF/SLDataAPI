@@ -214,11 +214,21 @@ public static class DangerAuditQuery
             filter.ToUtc = toUtc;
         }
 
-        filter.KeyId = NormalizeOptional(obj["key_id"]?.ToString());
-        filter.Endpoint = NormalizeOptional(obj["endpoint"]?.ToString());
-        filter.Ip = NormalizeOptional(obj["ip"]?.ToString());
+        if (!TryReadOptionalStringFilter(obj, "key_id", out string? keyId) ||
+            !TryReadOptionalStringFilter(obj, "endpoint", out string? endpoint) ||
+            !TryReadOptionalStringFilter(obj, "ip", out string? ip) ||
+            !TryReadOptionalStringFilter(obj, "source", out string? sourceTok) ||
+            !TryReadOptionalStringFilter(obj, "cursor", out string? cursor))
+        {
+            error = Localization.T("过滤参数类型非法（必须为字符串）", "Invalid filter parameter type (must be a string)");
+            return false;
+        }
 
-        string sourceRaw = (obj["source"]?.ToString() ?? "").Trim().ToLowerInvariant();
+        filter.KeyId = NormalizeOptional(keyId);
+        filter.Endpoint = NormalizeOptional(endpoint);
+        filter.Ip = NormalizeOptional(ip);
+
+        string sourceRaw = (sourceTok ?? "").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(sourceRaw))
             sourceRaw = SourceAll;
         if (sourceRaw != SourceAll && sourceRaw != SourceControl && sourceRaw != SourceTerminal && sourceRaw != SourceDanger)
@@ -229,10 +239,15 @@ public static class DangerAuditQuery
         }
         filter.Source = sourceRaw;
 
-        filter.Cursor = NormalizeOptional(obj["cursor"]?.ToString());
+        filter.Cursor = NormalizeOptional(cursor);
 
         if (obj["limit"] != null && obj["limit"]!.Type != JTokenType.Null)
         {
+            if (obj["limit"]!.Type != JTokenType.Integer)
+            {
+                error = Localization.T("limit 必须是正整数", "limit must be a positive integer");
+                return false;
+            }
             int parsedLimit;
             try
             {
@@ -358,23 +373,29 @@ public static class DangerAuditQuery
             foreach (var tok in arr)
             {
                 if (tok is not JObject e) continue;
-                string rawTime = e["time"]?.ToString() ?? "";
-                DateTime ts = ParseStoredUtcOrMin(rawTime);
-                list.Add(new DangerAuditItem
+                try
                 {
-                    Source = SourceControl,
-                    TimestampUtc = ts,
-                    TimeUtc = string.IsNullOrEmpty(rawTime)
-                        ? ts.ToString("o", CultureInfo.InvariantCulture)
-                        : ts.ToString("o", CultureInfo.InvariantCulture),
-                    KeyId = e["actor"]?.ToString() ?? "",
-                    Ip = e["ip"]?.ToString() ?? "",
-                    Endpoint = e["endpoint"]?.ToString() ?? "",
-                    Success = e["success"]?.Value<bool>() ?? false,
-                    Message = e["message"]?.ToString() ?? "",
-                    Body = e["body"]?.ToString() ?? "",
-                    OriginalIndex = idx++,
-                });
+                    string rawTime = e["time"]?.ToString() ?? "";
+                    DateTime ts = ParseStoredUtcOrMin(rawTime);
+                    bool success = e["success"]?.Type == JTokenType.Boolean && e["success"]!.Value<bool>();
+                    list.Add(new DangerAuditItem
+                    {
+                        Source = SourceControl,
+                        TimestampUtc = ts,
+                        TimeUtc = ts.ToString("o", CultureInfo.InvariantCulture),
+                        KeyId = e["actor"]?.ToString() ?? "",
+                        Ip = e["ip"]?.ToString() ?? "",
+                        Endpoint = e["endpoint"]?.ToString() ?? "",
+                        Success = success,
+                        Message = e["message"]?.ToString() ?? "",
+                        Body = e["body"]?.ToString() ?? "",
+                        OriginalIndex = idx++,
+                    });
+                }
+                catch
+                {
+                    // 单条畸形条目跳过，不影响其余记录
+                }
             }
         }
         catch
@@ -726,6 +747,18 @@ public static class DangerAuditQuery
             DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
         };
         return JObject.Load(reader);
+    }
+
+    private static bool TryReadOptionalStringFilter(JObject obj, string key, out string? value)
+    {
+        value = null;
+        JToken? tok = obj[key];
+        if (tok == null || tok.Type == JTokenType.Null)
+            return true;
+        if (tok.Type != JTokenType.String)
+            return false;
+        value = tok.Value<string>();
+        return true;
     }
 
     private static string? NormalizeOptional(string? value)

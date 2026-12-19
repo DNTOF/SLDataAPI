@@ -27,7 +27,7 @@ public sealed class MapModule : SLDataApiModuleBase, IMapModule
         bool isTls,
         out (int status, string json) result)
     {
-        switch (path)
+        switch ((path ?? "").ToLowerInvariant())
         {
             case "/control/map/layout":
                 result = MapControlHandlers.MapLayoutAction();

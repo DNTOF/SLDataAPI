@@ -31,7 +31,7 @@ public static class SlPlayerController
 {
     private static object? FindPlugin() =>
         ExiledInterop.FindPlugin("SLPlayer")
-        ?? PluginLoader.Plugins.Keys.FirstOrDefault(p => p.Name == "SLPlayer") as object;
+        ?? PluginLoader.Plugins.Keys.FirstOrDefault(p => p != null && string.Equals(p.Name, "SLPlayer", StringComparison.OrdinalIgnoreCase)) as object;
 
     /// <summary>获取 SLPlayer 插件的 MusicController 实例；未加载/未就绪时抛异常。</summary>
     public static object GetController()
@@ -46,24 +46,44 @@ public static class SlPlayerController
         return controller;
     }
 
-    /// <summary>反射调用实例方法；返回方法返回值（无返回值时为 null）。</summary>
+    private static object EnsureController(object? controller) =>
+        controller ?? throw new InvalidOperationException(Localization.T("SLPlayer 控制器未就绪（插件可能仍在初始化）",
+            "SLPlayer controller is not ready (the plugin may still be initializing)"));
+
+    /// <summary>反射调用实例方法；返回方法返回值（无返回值时为 null），并解包 TargetInvocationException。</summary>
     private static object? Call(object target, string method, Type[] argTypes, object[] args)
     {
-        MethodInfo? mi = target.GetType().GetMethod(method, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
+        object safeTarget = EnsureController(target);
+        MethodInfo? mi = safeTarget.GetType().GetMethod(method, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
         if (mi == null)
             throw new InvalidOperationException(Localization.F("SLPlayer 缺少方法 {0}（版本不兼容？）",
                 "SLPlayer is missing method {0} (incompatible version?)", method));
-        return mi.Invoke(target, args);
+        try
+        {
+            return mi.Invoke(safeTarget, args);
+        }
+        catch (TargetInvocationException tie) when (tie.InnerException != null)
+        {
+            throw new InvalidOperationException(tie.InnerException.Message, tie.InnerException);
+        }
     }
 
-    /// <summary>按名称读属性（找不到抛异常，供状态构建用）。</summary>
+    /// <summary>按名称读属性（找不到抛异常，供状态构建用），并解包 TargetInvocationException。</summary>
     private static object? GetProp(object target, string name)
     {
-        PropertyInfo? pi = target.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+        object safeTarget = EnsureController(target);
+        PropertyInfo? pi = safeTarget.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
         if (pi == null)
             throw new InvalidOperationException(Localization.F("SLPlayer 缺少属性 {0}（版本不兼容？）",
                 "SLPlayer is missing property {0} (incompatible version?)", name));
-        return pi.GetValue(target);
+        try
+        {
+            return pi.GetValue(safeTarget);
+        }
+        catch (TargetInvocationException tie) when (tie.InnerException != null)
+        {
+            throw new InvalidOperationException(tie.InnerException.Message, tie.InnerException);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -74,7 +94,8 @@ public static class SlPlayerController
         var playlist = GetProp(controller, "Playlist") as IList;
         int idx = GetProp(controller, "CurrentIndex") is int i ? i : -1;
         bool shuffle = GetProp(controller, "IsShuffle") is true;
-        float vol = GetProp(controller, "CurrentVolume") is float v ? v : 0f;
+        float vol = GetProp(controller, "CurrentVolume") is float v && !float.IsNaN(v) && !float.IsInfinity(v) ? v : 0f;
+        int volPct = Math.Max(0, Math.Min(100, (int)Math.Round(vol * 100f)));
         string source = GetProp(controller, "SourceMode")?.ToString() ?? "Local";
         string? remoteUrl = GetProp(controller, "RemoteSourceUrl") as string;
         var timer = GetProp(controller, "PlaybackTimer") as Stopwatch;
@@ -93,7 +114,7 @@ public static class SlPlayerController
             song = display,
             elapsed_seconds = (int)elapsed.TotalSeconds,
             duration_seconds = (int)duration.TotalSeconds,
-            volume = (int)(vol * 100),
+            volume = volPct,
             shuffle,
             source = source == "Remote" ? "remote" : "local",
             remote_url = remoteUrl,
@@ -161,19 +182,35 @@ public static class SlPlayerController
 
     public static string SetShuffle(object controller, string mode)
     {
-        PropertyInfo? pi = controller.GetType().GetProperty("IsShuffle", BindingFlags.Public | BindingFlags.Instance);
+        object safeController = EnsureController(controller);
+        PropertyInfo? pi = safeController.GetType().GetProperty("IsShuffle", BindingFlags.Public | BindingFlags.Instance);
         if (pi == null)
             throw new InvalidOperationException(Localization.T("SLPlayer 缺少 IsShuffle 属性（版本不兼容？）",
                 "SLPlayer is missing the IsShuffle property (incompatible version?)"));
 
-        bool cur = pi.GetValue(controller) is true;
-        bool next = mode switch
+        string norm = (mode ?? "toggle").Trim().ToLowerInvariant();
+        if (norm.Length == 0) norm = "toggle";
+
+        bool cur;
+        try { cur = pi.GetValue(safeController) is true; }
+        catch (TargetInvocationException tie) when (tie.InnerException != null)
+        {
+            throw new InvalidOperationException(tie.InnerException.Message, tie.InnerException);
+        }
+
+        bool next = norm switch
         {
             "on" => true,
             "off" => false,
-            _ => !cur
+            "toggle" => !cur,
+            _ => throw new ArgumentException(Localization.F("无效 shuffle 参数: {0}（支持 on / off / toggle）",
+                "Invalid shuffle parameter: {0} (supported: on / off / toggle)", mode)),
         };
-        pi.SetValue(controller, next);
+        try { pi.SetValue(safeController, next); }
+        catch (TargetInvocationException tie) when (tie.InnerException != null)
+        {
+            throw new InvalidOperationException(tie.InnerException.Message, tie.InnerException);
+        }
         return next
             ? Localization.T("已切换为随机模式", "Shuffle enabled")
             : Localization.T("已切换为顺序模式", "Shuffle disabled");

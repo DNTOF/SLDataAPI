@@ -52,7 +52,7 @@ public sealed class ReplayModule : SLDataApiModuleBase, IReplayModule
         bool isTls,
         out (int status, string json) result)
     {
-        switch (path)
+        switch ((path ?? "").ToLowerInvariant())
         {
             case "/control/danger/replays/list":
                 result = ReplayControlHandlers.DangerReplaysAction(body, "list");

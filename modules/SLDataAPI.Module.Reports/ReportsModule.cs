@@ -37,7 +37,7 @@ public sealed class ReportsModule : SLDataApiModuleBase, IReportsModule
         bool isTls,
         out (int status, string json) result)
     {
-        if (path == "/control/reports")
+        if (string.Equals(path, "/control/reports", System.StringComparison.OrdinalIgnoreCase))
         {
             result = ReportsControlHandlers.ReportsAction(body);
             return true;

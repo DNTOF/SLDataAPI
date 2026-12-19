@@ -61,11 +61,16 @@ internal static class MapControlHandlers
                 "Call /control/map/layout and /control/map/seed separately for layout/seed"),
                 code: Localization.CodeInvalidArgument));
 
-        // lights 新参数预校验（color / flicker_seconds），非法值直接 400，不进主线程
+        // lights 新参数预校验（color / flicker_seconds / duration），非法值直接 400，不进主线程
         float lr = 0f, lg = 0f, lb = 0f, la = 0f, flicker = 0f;
+        float lightsOffDuration = 30f;
         bool colorReset = false;
         if (action == "lights")
         {
+            string lscope = string.IsNullOrWhiteSpace(req.scope) ? "type" : req.scope.Trim().ToLowerInvariant();
+            if (lscope != "type" && lscope != "all")
+                return (400, ControlController.FormatJson(false, Localization.F("无效 scope: {0}（支持 type / all）",
+                    "Invalid scope: {0} (supported: type / all)", req.scope), code: Localization.CodeInvalidArgument));
             if (req.color != null &&
                 !FeatureInputRules.TryParseColor(req.color, out lr, out lg, out lb, out la, out colorReset))
                 return (400, ControlController.FormatJson(false, Localization.F("无效颜色: {0}（#RGB / #RRGGBB / #RRGGBBAA / reset）",
@@ -74,6 +79,27 @@ internal static class MapControlHandlers
             if (req.flicker_seconds.HasValue && !FeatureInputRules.TryClampFlicker(req.flicker_seconds.Value, out flicker))
                 return (400, ControlController.FormatJson(false, Localization.T("无效 flicker_seconds", "Invalid flicker_seconds"),
                     new { code = "invalid_flicker" }, code: "invalid_flicker"));
+            if (req.lights_off == true)
+            {
+                if (float.IsNaN(req.duration) || float.IsInfinity(req.duration) || req.duration < 0f)
+                    return (400, ControlController.FormatJson(false, Localization.T("无效 duration（需为非负有限秒数）", "Invalid duration (must be a non-negative finite number of seconds)"),
+                        code: Localization.CodeInvalidArgument));
+                lightsOffDuration = Math.Max(1f, Math.Min(FeatureInputRules.MaxFlickerSeconds, req.duration));
+            }
+        }
+        else if (action == "doors")
+        {
+            string dscope = string.IsNullOrWhiteSpace(req.scope) ? "type" : req.scope.Trim().ToLowerInvariant();
+            if (dscope != "type" && dscope != "all" && dscope != "all_not_list")
+                return (400, ControlController.FormatJson(false, Localization.F("无效 scope: {0}（支持 type / all / all_not_list）",
+                    "Invalid scope: {0} (supported: type / all / all_not_list)", req.scope), code: Localization.CodeInvalidArgument));
+        }
+        else if (action == "elevators")
+        {
+            string escopeCheck = string.IsNullOrWhiteSpace(req.scope) ? "type" : req.scope.Trim().ToLowerInvariant();
+            if (escopeCheck != "type" && escopeCheck != "all")
+                return (400, ControlController.FormatJson(false, Localization.F("无效 scope: {0}（支持 type / all）",
+                    "Invalid scope: {0} (supported: type / all)", req.scope), code: Localization.CodeInvalidArgument));
         }
         string? intercomDisplayText = null;
         float? intercomCooldown = null;
@@ -363,7 +389,7 @@ internal static class MapControlHandlers
                                 lc.OverrideLightsColor = colorReset ? Color.clear : new Color(lr, lg, lb, la);
 
                             if (req.lights_off == true)
-                                lc.FlickerLights(Math.Max(1f, req.duration));
+                                lc.FlickerLights(lightsOffDuration);
                             else if (hasFlicker)
                                 lc.FlickerLights(flicker);
                             else if (req.lights_off == false || !hasColor)
@@ -443,16 +469,16 @@ internal static class MapControlHandlers
     // ------------------------------------------------------------------
     public static (int, string) MapExportAction()
     {
-        string json = MainThreadExecutor.RunOnMainThread(() =>
+        var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
         {
             try
             {
-                return ControlController.FormatJson(true, "ok", MapExportService.Export());
+                return (200, ControlController.FormatJson(true, "ok", MapExportService.Export()));
             }
             catch (Exception ex)
             {
-                return ControlController.FormatJson(false, Localization.F("导出失败: {0}", "Export failed: {0}", ex.Message),
-                    code: Localization.CodeOperationFailed);
+                return (500, ControlController.FormatJson(false, Localization.F("导出失败: {0}", "Export failed: {0}", ex.Message),
+                    code: Localization.CodeOperationFailed));
             }
         }, out var err);
 
@@ -460,7 +486,7 @@ internal static class MapControlHandlers
             return (500, ControlController.FormatJson(false, Localization.F("导出失败: {0}", "Export failed: {0}", err.Message),
                 code: Localization.CodeOperationFailed));
 
-        return (200, json);
+        return (status, json);
     }
 
     // ------------------------------------------------------------------

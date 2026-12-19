@@ -108,11 +108,10 @@ public static class WsTerminalService
             return true;
         }
 
-        if (!headers.TryGetValue("Sec-WebSocket-Key", out string? wsKey) || string.IsNullOrEmpty(wsKey))
+        if (!WsFrameCodec.TryValidateHandshakeHeaders(headers, out string wsKey, out string hsErr))
         {
-            string keyMsg = Localization.T("缺少 Sec-WebSocket-Key", "Missing Sec-WebSocket-Key");
-            DangerAuditService.Record(principal.Id, remoteIp, TerminalAccess.WsPath, "", success: false, status: 400, message: keyMsg);
-            WriteHttpJson(stream, 400, keyMsg,
+            DangerAuditService.Record(principal.Id, remoteIp, TerminalAccess.WsPath, "", success: false, status: 400, message: hsErr);
+            WriteHttpJson(stream, 400, hsErr,
                 errorCode: Localization.CodeBadRequest);
             return true;
         }
@@ -410,109 +409,50 @@ public static class WsTerminalService
                 ["lang"] = Localization.Language,
             });
 
-            var fragments = new List<byte>(1024);
-            int messageOpcode = -1;
-            DateTime messageStarted = DateTime.UtcNow;
-            var head = new byte[2];
+            var assembler = new WsTextMessageAssembler(MaxInboundFrameBytes, MaxMessageAssemblySeconds);
 
             while (!_socketClosed && !_closeTracker.IsClosed)
             {
-                if (ReadExact(head, 2) < 2)
+                WsInboundFrame frame = WsInboundFrameReader.ReadFrame(_stream, MaxInboundFrameBytes, requireMasked: true);
+                if (frame.Status == WsInboundReadStatus.Eof)
                     break;
-
-                int b0 = head[0];
-                int b1 = head[1];
-                int opcode = b0 & 0x0F;
-                bool fin = (b0 & 0x80) != 0;
-                bool rsv = (b0 & 0x70) != 0;
-                bool masked = (b1 & 0x80) != 0;
-                long len = b1 & 0x7F;
-
-                if (len == 126)
+                if (frame.Status == WsInboundReadStatus.ProtocolError)
                 {
-                    var ext = new byte[2];
-                    if (ReadExact(ext, 2) < 2) break;
-                    len = (ext[0] << 8) | ext[1];
-                }
-                else if (len == 127)
-                {
-                    var ext = new byte[8];
-                    if (ReadExact(ext, 8) < 8) break;
-                    len = 0;
-                    for (int i = 0; i < 8; i++) len = (len << 8) | ext[i];
-                }
-
-                if (rsv) { SendCloseFrame(1002, Localization.T("不支持扩展位", "Unsupported reserved bits")); break; }
-                if (len > MaxInboundFrameBytes) { SendCloseFrame(1009, Localization.T("消息过大", "Message too large")); break; }
-
-                var mask = new byte[4];
-                if (masked && ReadExact(mask, 4) < 4) break;
-                var payload = new byte[len];
-                if (len > 0 && ReadExact(payload, payload.Length) < payload.Length) break;
-                if (masked)
-                {
-                    for (int i = 0; i < payload.Length; i++)
-                        payload[i] ^= mask[i & 3];
-                }
-
-                if (opcode == 0x8)
-                {
-                    TrySendFrame(0x8, payload);
+                    SendCloseFrame(frame.ErrorCloseCode, frame.ErrorReason);
                     break;
                 }
-                if (opcode == 0x9)
+
+                if (frame.Opcode == 0x8)
                 {
-                    TrySendFrame(0xA, payload);
+                    TrySendFrame(0x8, frame.Payload);
+                    break;
+                }
+                if (frame.Opcode == 0x9)
+                {
+                    TrySendFrame(0xA, frame.Payload);
                     continue;
                 }
-                if (opcode == 0xA)
+                if (frame.Opcode == 0xA)
                 {
                     continue;
                 }
 
-                if (opcode == 0x2)
+                WsAssembleOutcome outcome = assembler.AppendDataFrame(
+                    frame.Opcode,
+                    frame.Fin,
+                    frame.Payload,
+                    out string textMessage,
+                    out int closeCode,
+                    out string closeReason);
+                if (outcome == WsAssembleOutcome.Error)
                 {
-                    SendCloseFrame(1003, Localization.T("仅支持文本帧", "Text frames only"));
+                    SendCloseFrame(closeCode, closeReason);
                     break;
                 }
-                if (opcode == 0x1)
-                {
-                    fragments.Clear();
-                    messageOpcode = 0x1;
-                    messageStarted = DateTime.UtcNow;
-                }
-                else if (opcode == 0x0)
-                {
-                    if (messageOpcode < 0)
-                    {
-                        SendCloseFrame(1002, Localization.T("意外的续帧", "Unexpected continuation frame"));
-                        break;
-                    }
-                }
-                else
-                {
-                    SendCloseFrame(1002, Localization.T("未知 opcode", "Unknown opcode"));
-                    break;
-                }
-
-                fragments.AddRange(payload);
-                if (fragments.Count > MaxInboundFrameBytes)
-                {
-                    SendCloseFrame(1009, Localization.T("消息过大", "Message too large"));
-                    break;
-                }
-                if (messageOpcode >= 0 && (DateTime.UtcNow - messageStarted).TotalSeconds > MaxMessageAssemblySeconds)
-                {
-                    SendCloseFrame(1008, Localization.T("消息组装超时", "Message assembly timed out"));
-                    break;
-                }
-                if (!fin)
+                if (outcome == WsAssembleOutcome.NeedMoreFragments)
                     continue;
 
-                messageOpcode = -1;
-                byte[] message = fragments.ToArray();
-                fragments.Clear();
-                if (!HandleClientMessage(Encoding.UTF8.GetString(message)))
+                if (!HandleClientMessage(textMessage))
                     break;
             }
         }

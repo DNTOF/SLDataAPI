@@ -24,7 +24,7 @@ public sealed class SlPlayerModule : SLDataApiModuleBase, ISlPlayerModule
         bool isTls,
         out (int status, string json) result)
     {
-        if (path == "/control/plugins/slplayer")
+        if (string.Equals(path, "/control/plugins/slplayer", System.StringComparison.OrdinalIgnoreCase))
         {
             result = SlPlayerControlHandlers.SlPlayerAction(body);
             return true;

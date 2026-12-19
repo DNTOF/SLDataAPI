@@ -33,6 +33,9 @@ public static class FileSandbox
         if (string.IsNullOrWhiteSpace(root))
             throw new InvalidOperationException(Localization.FileRootNotConfigured);
 
+        if (root.IndexOf('\0') >= 0)
+            throw new InvalidOperationException(Localization.T("FileRoot 含非法空字节", "FileRoot contains an invalid null byte"));
+
         string fullRoot;
         try { fullRoot = Path.GetFullPath(root.Trim()); }
         catch (Exception ex) { throw new InvalidOperationException(Localization.F("FileRoot 非法: {0}", "Invalid FileRoot: {0}", ErrorMessageSanitizer.SanitizeException(ex))); }
@@ -42,12 +45,22 @@ public static class FileSandbox
                 "FileRoot directory does not exist ({0})",
                 Path.GetFileName(fullRoot.TrimEnd(Path.DirectorySeparatorChar))));
 
+        string rawRel = relPath ?? "";
+        if (rawRel.IndexOf('\0') >= 0)
+            throw new ArgumentException(Localization.T("路径含非法空字节", "Path contains an invalid null byte"));
+
+        // 拒绝 UNC / Windows 设备路径前缀（\\server\share、//server/share、\\?\...、\\.\...）
+        if (rawRel.Length >= 2 &&
+            (rawRel[0] == '\\' || rawRel[0] == '/') &&
+            (rawRel[1] == '\\' || rawRel[1] == '/'))
+            throw new ArgumentException(Localization.T("不允许使用 UNC 或网络路径", "UNC or network paths are not allowed"));
+
         // X-09：拒绝含冒号的相对路径（Windows 盘符外的 ":" 即 NTFS 备用数据流）
-        if ((relPath ?? "").IndexOf(':') >= 0)
+        if (rawRel.IndexOf(':') >= 0)
             throw new ArgumentException(Localization.T("路径含非法字符 ':'", "Path contains an invalid character ':'"));
 
         // 统一分隔符后去掉首尾斜杠，避免 ".." 或绝对路径被 Combine 拼接出界
-        string rel = (relPath ?? "").Replace('\\', '/').Trim('/');
+        string rel = rawRel.Replace('\\', '/').Trim('/');
         string full;
         try { full = Path.GetFullPath(Path.Combine(fullRoot, rel)); }
         catch (Exception ex) { throw new ArgumentException(Localization.F("路径非法: {0}", "Invalid path: {0}", ErrorMessageSanitizer.SanitizeException(ex))); }
@@ -177,11 +190,11 @@ public static class FileSandbox
             {
                 if (!File.Exists(current) && !Directory.Exists(current))
                 {
-                    // 悬空链接：File/Directory.Exists 均为 false，但 GetAttributes 仍能读到链接本身
+                    // 悬空链接：File/Directory.Exists 均为 false，但 GetAttributes 仍能读到链接本身；
+                    // 仅 FileNotFoundException / DirectoryNotFoundException 视为路径不存在，其余异常 fail-closed 拒绝
                     try { attrs = File.GetAttributes(current); }
                     catch (FileNotFoundException) { return; }
                     catch (DirectoryNotFoundException) { return; }
-                    catch { return; } // 真的不存在：后续分量也不存在
                 }
                 else
                 {

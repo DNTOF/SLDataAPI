@@ -18,8 +18,11 @@ internal static class DisplayKitControlHandler
     // ------------------------------------------------------------------
     public static (int, string) HandleDisplayAction(string body, string? actor)
     {
-        var req = Newtonsoft.Json.JsonConvert.DeserializeObject<DisplayRequest>(body);
-        if (req == null || !DisplayKitPolicy.TryNormalizeAction(req.action, out string action))
+        var req = ControlController.ParseJsonPublic<DisplayRequest>(body);
+        if (req == null)
+            return (400, ControlController.FormatJson(false, Localization.T("请求体不是合法 JSON 对象或字段类型非法", "Request body is not a valid JSON object or has invalid field types"),
+                code: Localization.CodeInvalidArgument));
+        if (!DisplayKitPolicy.TryNormalizeAction(req.action, out string action))
             return (400, ControlController.FormatJson(false, Localization.F(
                 "未知 action: {0}（支持 list / show / update / visibility / remove / clear）",
                 "Unknown action: {0} (supported: list / show / update / visibility / remove / clear)",

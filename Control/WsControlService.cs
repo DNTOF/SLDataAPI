@@ -693,7 +693,7 @@ public static class WsControlService
             var cfg = Plugin.Instance?.Config;
             if (cfg?.AdaptedPluginActions == true) arr.Add("adapted_actions");
             if (cfg?.FileRootWs == true && SLDataApiModuleHost.DangerZone != null) arr.Add("file_chunks");
-            if (cfg?.RoundReplay == true) arr.Add("round_replay");
+            if (cfg?.RoundReplay == true && SLDataApiModuleHost.Replay != null && SLDataApiModuleHost.DangerZone != null) arr.Add("round_replay");
             return arr;
         }
 

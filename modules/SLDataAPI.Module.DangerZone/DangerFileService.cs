@@ -89,7 +89,10 @@ public static class DangerFileService
         if (p.Length >= 3 && IsAsciiLetter(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
             return true;
         if (p.Length >= 2 && ((p[0] == '\\' && p[1] == '\\') || (p[0] == '/' && p[1] == '/')))
-            return p.Length > 2;
+        {
+            string rest = p.Substring(2);
+            return rest.Length > 0 && rest[0] != '\\' && rest[0] != '/';
+        }
         return false;
     }
 
@@ -522,6 +525,9 @@ public static class DangerFileService
                 });
         }
 
+        if (offset > long.MaxValue - bytes.Length)
+            return DangerFileResult.BadRequest(Localization.T("offset 超出允许范围", "offset exceeds the maximum allowed range"));
+
         try
         {
             if (Directory.Exists(fullPath))
@@ -615,6 +621,14 @@ public static class DangerFileService
             return DangerFileResult.BadRequest(Localization.T("data_base64 不是合法的 base64 编码", "data_base64 is not valid base64"));
         }
 
+        if (bytes.Length > effectiveLimits.MaxChunkBytes)
+        {
+            return DangerFileResult.PayloadTooLarge(
+                Localization.DangerChunkTooLarge(effectiveLimits.MaxChunkBytes),
+                Localization.CodeDangerChunkTooLarge,
+                new { code = Localization.CodeDangerChunkTooLarge, limit_bytes = effectiveLimits.MaxChunkBytes });
+        }
+
         if (!DangerUpload.TryGetPartPath(fullPath, uploadId, out string partPath))
             return DangerFileResult.BadRequest(Localization.T("路径格式非法", "Invalid path format"));
 
@@ -689,8 +703,26 @@ public static class DangerFileService
             }
 
             if (File.Exists(fullPath))
-                File.Delete(fullPath);
-            File.Move(partPath, fullPath);
+            {
+                File.Replace(partPath, fullPath, destinationBackupFileName: null);
+            }
+            else
+            {
+                try
+                {
+                    File.Move(partPath, fullPath);
+                }
+                catch (IOException) when (File.Exists(fullPath))
+                {
+                    if (!overwrite)
+                    {
+                        return DangerFileResult.Conflict(Localization.F(
+                            "目标文件已存在（未设置 overwrite: true），上传临时文件已保留: {0}",
+                            "Target file already exists (overwrite is false); the upload part file was kept: {0}", fullPath));
+                    }
+                    File.Replace(partPath, fullPath, destinationBackupFileName: null);
+                }
+            }
             _uploadIndex?.Unregister(partPath);
 
             return DangerFileResult.Ok(new
@@ -827,19 +859,25 @@ public static class DangerFileService
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;
 
-            if (string.Equals(src, dst, pathCmp))
+            string normSrc = TrimTrailingSeparatorPreservingRoot(src);
+            string normDst = TrimTrailingSeparatorPreservingRoot(dst);
+
+            if (string.Equals(normSrc, normDst, pathCmp))
             {
                 if (!overwrite)
-                    return DangerFileResult.Conflict(Localization.F("目标路径已存在（未设置 overwrite: true）: {0}", "Destination path already exists (overwrite is false): {0}", dst));
-                return DangerFileResult.Ok(new { from = src, to = dst, moved = true });
+                    return DangerFileResult.Conflict(Localization.F("目标路径已存在（未设置 overwrite: true）: {0}", "Destination path already exists (overwrite is false): {0}", normDst));
+                return DangerFileResult.Ok(new { from = normSrc, to = normDst, moved = true });
             }
 
-            bool dstIsFile = File.Exists(dst);
-            bool dstIsDir = !dstIsFile && Directory.Exists(dst);
+            if (srcIsDir && IsDescendantPath(normSrc, normDst, pathCmp))
+                return DangerFileResult.BadRequest(Localization.T("不能将目录移动到其自身子目录内", "Cannot move a directory into its own subdirectory"));
+
+            bool dstIsFile = File.Exists(normDst);
+            bool dstIsDir = !dstIsFile && Directory.Exists(normDst);
             if (dstIsFile || dstIsDir)
             {
                 if (!overwrite)
-                    return DangerFileResult.Conflict(Localization.F("目标路径已存在（未设置 overwrite: true）: {0}", "Destination path already exists (overwrite is false): {0}", dst));
+                    return DangerFileResult.Conflict(Localization.F("目标路径已存在（未设置 overwrite: true）: {0}", "Destination path already exists (overwrite is false): {0}", normDst));
 
                 if (srcIsFile && dstIsDir)
                     return DangerFileResult.BadRequest(Localization.T("不能用文件覆盖已存在的目录", "Cannot overwrite an existing directory with a file"));
@@ -847,26 +885,50 @@ public static class DangerFileService
                     return DangerFileResult.BadRequest(Localization.T("不能用目录覆盖已存在的文件", "Cannot overwrite an existing file with a directory"));
 
                 if (dstIsFile)
-                    File.Delete(dst);
+                    File.Delete(normDst);
                 else
-                    Directory.Delete(dst, recursive: true);
+                    Directory.Delete(normDst, recursive: true);
             }
 
-            string? dstParent = Path.GetDirectoryName(dst);
+            string? dstParent = Path.GetDirectoryName(normDst);
             if (!string.IsNullOrEmpty(dstParent) && !Directory.Exists(dstParent))
                 Directory.CreateDirectory(dstParent);
 
             if (srcIsFile)
-                File.Move(src, dst);
+                File.Move(normSrc, normDst);
             else
-                Directory.Move(src, dst);
+                Directory.Move(normSrc, normDst);
 
-            return DangerFileResult.Ok(new { from = src, to = dst, moved = true });
+            return DangerFileResult.Ok(new { from = normSrc, to = normDst, moved = true });
         }
         catch (Exception ex) when (IsIoError(ex))
         {
             return DangerFileResult.InternalError(ex.Message);
         }
+    }
+
+    private static string TrimTrailingSeparatorPreservingRoot(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return "";
+        string? root = Path.GetPathRoot(path);
+        if (!string.IsNullOrEmpty(root) && string.Equals(path, root, StringComparison.Ordinal))
+            return path;
+        string trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (trimmed.Length == 0)
+            return Path.DirectorySeparatorChar.ToString();
+        if (trimmed.Length == 2 && trimmed[1] == ':')
+            return trimmed + Path.DirectorySeparatorChar;
+        return trimmed;
+    }
+
+    private static bool IsDescendantPath(string ancestor, string candidate, StringComparison comparison)
+    {
+        if (string.IsNullOrEmpty(ancestor) || string.IsNullOrEmpty(candidate))
+            return false;
+        char sep = Path.DirectorySeparatorChar;
+        string prefix = ancestor[ancestor.Length - 1] == sep ? ancestor : ancestor + sep;
+        return candidate.Length > prefix.Length && candidate.StartsWith(prefix, comparison);
     }
 
     private static bool IsIoError(Exception ex) =>

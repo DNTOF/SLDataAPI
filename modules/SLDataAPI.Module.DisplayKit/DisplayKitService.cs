@@ -428,7 +428,7 @@ public static class DisplayKitService
         if (!Registry.TryRemove(ownerKey, key, out ManagedCanvasEntry? entry) || entry == null)
             return false;
 
-        removedCanvasId = entry.Canvas.Id ?? -1;
+        removedCanvasId = entry.Canvas?.Id ?? -1;
         SafeDestroy(entry);
         return true;
     }

@@ -29,8 +29,13 @@ public static class SLDataApiModuleHost
     public const string FilesPrefixPath = "/control/files/";
 
     private static readonly object Gate = new();
+    private static readonly object DiscoveryLock = new();
     private static readonly Dictionary<string, ISLDataApiModule> ModulesById =
         new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> InitializingIds =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<ISLDataApiModule> InitializedModules = new();
+    private static long _hostGeneration;
 
     private static volatile IDangerZoneModule? _dangerZone;
     private static volatile IReplayModule? _replay;
@@ -49,27 +54,30 @@ public static class SLDataApiModuleHost
     public static IWebDavModule? WebDav => _webDav;
     public static IReportsModule? Reports => _reports;
 
-    /// <summary>注册一个仓内模块实例；若宿主已初始化则立即调用其 Initialize。</summary>
+    /// <summary>注册一个仓内模块实例；若宿主已初始化则立即调用其 Initialize，初始化失败自动回滚隔离。</summary>
     public static bool Register(ISLDataApiModule module)
     {
         if (module == null || string.IsNullOrWhiteSpace(module.Id))
             return false;
 
         SLDataApiModuleContext? ctx;
+        long gen;
         lock (Gate)
         {
-            if (ModulesById.ContainsKey(module.Id))
+            if (ModulesById.ContainsKey(module.Id) || InitializingIds.Contains(module.Id))
                 return false;
 
-            ModulesById[module.Id] = module;
-            if (module is IDangerZoneModule dz) _dangerZone = dz;
-            if (module is IReplayModule rp) _replay = rp;
-            if (module is IDisplayKitModule dk) _displayKit = dk;
-            if (module is IMapModule map) _map = map;
-            if (module is ISlPlayerModule slp) _slPlayer = slp;
-            if (module is IWebDavModule wd) _webDav = wd;
-            if (module is IReportsModule rep) _reports = rep;
             ctx = _lastContext;
+            gen = _hostGeneration;
+            if (ctx == null)
+            {
+                ModulesById[module.Id] = module;
+                AssignCapabilitySlotsUnlocked(module);
+            }
+            else
+            {
+                InitializingIds.Add(module.Id);
+            }
         }
 
         if (ctx != null)
@@ -80,7 +88,35 @@ public static class SLDataApiModuleHost
             }
             catch (Exception ex)
             {
-                Log.Error($"[SLDataAPI][ModuleHost] 模块 {module.Id} 初始化失败: {ex.Message}");
+                lock (Gate)
+                {
+                    InitializingIds.Remove(module.Id);
+                }
+                try { module.Shutdown(); } catch { /* 清理半初始化状态 */ }
+                Log.Error($"[SLDataAPI][ModuleHost] 模块 {module.Id} 初始化失败，已隔离: {ex.Message}");
+                return false;
+            }
+
+            bool abortedByShutdown = false;
+            lock (Gate)
+            {
+                InitializingIds.Remove(module.Id);
+                if (gen != _hostGeneration || _lastContext == null || ModulesById.ContainsKey(module.Id))
+                {
+                    abortedByShutdown = true;
+                }
+                else
+                {
+                    ModulesById[module.Id] = module;
+                    InitializedModules.Add(module);
+                    AssignCapabilitySlotsUnlocked(module);
+                }
+            }
+
+            if (abortedByShutdown)
+            {
+                try { module.Shutdown(); } catch { /* 忽略并发停机回滚异常 */ }
+                return false;
             }
         }
 
@@ -101,13 +137,8 @@ public static class SLDataApiModuleHost
                 return false;
 
             ModulesById.Remove(id);
-            if (ReferenceEquals(_dangerZone, removed)) _dangerZone = null;
-            if (ReferenceEquals(_replay, removed)) _replay = null;
-            if (ReferenceEquals(_displayKit, removed)) _displayKit = null;
-            if (ReferenceEquals(_map, removed)) _map = null;
-            if (ReferenceEquals(_slPlayer, removed)) _slPlayer = null;
-            if (ReferenceEquals(_webDav, removed)) _webDav = null;
-            if (ReferenceEquals(_reports, removed)) _reports = null;
+            InitializedModules.Remove(removed);
+            RebuildCapabilitySlotsUnlocked();
         }
 
         try { removed.Shutdown(); }
@@ -115,96 +146,182 @@ public static class SLDataApiModuleHost
         return true;
     }
 
+    private static void AssignCapabilitySlotsUnlocked(ISLDataApiModule module)
+    {
+        if (module is IDangerZoneModule dz) _dangerZone = dz;
+        if (module is IReplayModule rp) _replay = rp;
+        if (module is IDisplayKitModule dk) _displayKit = dk;
+        if (module is IMapModule map) _map = map;
+        if (module is ISlPlayerModule slp) _slPlayer = slp;
+        if (module is IWebDavModule wd) _webDav = wd;
+        if (module is IReportsModule rep) _reports = rep;
+    }
+
+    private static void RebuildCapabilitySlotsUnlocked()
+    {
+        IDangerZoneModule? dz = null;
+        IReplayModule? rp = null;
+        IDisplayKitModule? dk = null;
+        IMapModule? map = null;
+        ISlPlayerModule? slp = null;
+        IWebDavModule? wd = null;
+        IReportsModule? rep = null;
+
+        foreach (var mod in ModulesById.Values)
+        {
+            if (mod is IDangerZoneModule d) dz = d;
+            if (mod is IReplayModule r) rp = r;
+            if (mod is IDisplayKitModule k) dk = k;
+            if (mod is IMapModule m) map = m;
+            if (mod is ISlPlayerModule s) slp = s;
+            if (mod is IWebDavModule w) wd = w;
+            if (mod is IReportsModule p) rep = p;
+        }
+
+        _dangerZone = dz;
+        _replay = rp;
+        _displayKit = dk;
+        _map = map;
+        _slPlayer = slp;
+        _webDav = wd;
+        _reports = rep;
+    }
+
     /// <summary>
     /// 从插件所在目录及同级 modules/ 子目录自动发现并加载 SLDataAPI.Module.*.dll。
-    /// 已在当前 AppDomain 中加载的模块也会一并扫描。
+    /// 已在当前 AppDomain 中加载的模块也会一并扫描；此前预注册但尚未初始化的模块也会一并初始化。
     /// </summary>
     public static void DiscoverAndInitialize(SLDataApiModuleContext context, string? baseDirectory = null)
     {
         if (context == null) throw new ArgumentNullException(nameof(context));
 
-        lock (Gate)
+        lock (DiscoveryLock)
         {
-            _lastContext = context;
-        }
-
-        // 1. 扫描磁盘上的 SLDataAPI.Module.*.dll（同目录及 modules 子目录）
-        var searchDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(baseDirectory) && Directory.Exists(baseDirectory))
-        {
-            searchDirs.Add(baseDirectory!);
-            string sub = Path.Combine(baseDirectory!, "modules");
-            if (Directory.Exists(sub)) searchDirs.Add(sub);
-        }
-
-        try
-        {
-            string? asmLoc = typeof(SLDataApiModuleHost).Assembly.Location;
-            string? asmDir = string.IsNullOrWhiteSpace(asmLoc) ? null : Path.GetDirectoryName(asmLoc);
-            if (!string.IsNullOrWhiteSpace(asmDir) && Directory.Exists(asmDir))
+            List<ISLDataApiModule> pendingInit;
+            long gen;
+            lock (Gate)
             {
-                searchDirs.Add(asmDir!);
-                string sub = Path.Combine(asmDir!, "modules");
+                _lastContext = context;
+                gen = _hostGeneration;
+                pendingInit = ModulesById.Values.Where(m => !InitializedModules.Contains(m)).ToList();
+            }
+
+            foreach (var pre in pendingInit)
+            {
+                try
+                {
+                    pre.Initialize(context);
+                    lock (Gate)
+                    {
+                        if (gen == _hostGeneration && ModulesById.TryGetValue(pre.Id, out var cur) && ReferenceEquals(cur, pre))
+                            InitializedModules.Add(pre);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[SLDataAPI][ModuleHost] 预注册模块 {pre.Id} 初始化失败，已隔离: {ex.Message}");
+                    lock (Gate)
+                    {
+                        if (ModulesById.TryGetValue(pre.Id, out var cur) && ReferenceEquals(cur, pre))
+                        {
+                            ModulesById.Remove(pre.Id);
+                            InitializedModules.Remove(pre);
+                            RebuildCapabilitySlotsUnlocked();
+                        }
+                    }
+                    try { pre.Shutdown(); } catch { /* 清理半初始化状态 */ }
+                }
+            }
+
+            // 1. 扫描磁盘上的 SLDataAPI.Module.*.dll（同目录及 modules 子目录）
+            var searchDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(baseDirectory) && Directory.Exists(baseDirectory))
+            {
+                searchDirs.Add(baseDirectory!);
+                string sub = Path.Combine(baseDirectory!, "modules");
                 if (Directory.Exists(sub)) searchDirs.Add(sub);
             }
-        }
-        catch { /* 忽略程序集路径读取异常 */ }
 
-        var loadedNames = new HashSet<string>(
-            AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetName().Name ?? ""),
-            StringComparer.OrdinalIgnoreCase);
-
-        foreach (string dir in searchDirs)
-        {
-            string[] dlls;
-            try { dlls = Directory.GetFiles(dir, "SLDataAPI.Module.*.dll", SearchOption.TopDirectoryOnly); }
-            catch { continue; }
-
-            foreach (string dll in dlls)
+            try
             {
-                string fileNoExt = Path.GetFileNameWithoutExtension(dll);
-                if (loadedNames.Contains(fileNoExt))
-                    continue;
-                try
+                string? asmLoc = typeof(SLDataApiModuleHost).Assembly.Location;
+                string? asmDir = string.IsNullOrWhiteSpace(asmLoc) ? null : Path.GetDirectoryName(asmLoc);
+                if (!string.IsNullOrWhiteSpace(asmDir) && Directory.Exists(asmDir))
                 {
-                    Assembly.LoadFrom(dll);
-                    loadedNames.Add(fileNoExt);
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn($"[SLDataAPI][ModuleHost] 加载模块程序集失败 ({Path.GetFileName(dll)}): {ex.Message}");
+                    searchDirs.Add(asmDir!);
+                    string sub = Path.Combine(asmDir!, "modules");
+                    if (Directory.Exists(sub)) searchDirs.Add(sub);
                 }
             }
-        }
+            catch { /* 忽略程序集路径读取异常 */ }
 
-        // 2. 扫描 AppDomain 中所有实现 ISLDataApiModule 的类型并实例化注册
-        var moduleInterface = typeof(ISLDataApiModule);
-        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            string asmName = asm.GetName().Name ?? "";
-            if (!asmName.StartsWith("SLDataAPI.Module.", StringComparison.OrdinalIgnoreCase))
-                continue;
+            var loadedNames = new HashSet<string>(
+                AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetName().Name ?? ""),
+                StringComparer.OrdinalIgnoreCase);
 
-            Type[] types;
-            try { types = asm.GetTypes(); }
-            catch (ReflectionTypeLoadException rtle)
+            foreach (string dir in searchDirs)
             {
-                types = rtle.Types.Where(t => t != null).ToArray()!;
-            }
-            catch { continue; }
+                string[] dlls;
+                try { dlls = Directory.GetFiles(dir, "SLDataAPI.Module.*.dll", SearchOption.TopDirectoryOnly); }
+                catch { continue; }
 
-            foreach (var t in types)
-            {
-                if (t == null || t.IsAbstract || t.IsInterface || !moduleInterface.IsAssignableFrom(t))
-                    continue;
-                try
+                Array.Sort(dlls, StringComparer.OrdinalIgnoreCase);
+
+                foreach (string dll in dlls)
                 {
-                    if (Activator.CreateInstance(t) is ISLDataApiModule instance)
-                        Register(instance);
+                    string fileNoExt = Path.GetFileNameWithoutExtension(dll);
+                    if (loadedNames.Contains(fileNoExt))
+                        continue;
+                    try
+                    {
+                        Assembly.LoadFrom(dll);
+                        loadedNames.Add(fileNoExt);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"[SLDataAPI][ModuleHost] 加载模块程序集失败 ({Path.GetFileName(dll)}): {ex.Message}");
+                    }
                 }
-                catch (Exception ex)
+            }
+
+            // 2. 扫描 AppDomain 中所有实现 ISLDataApiModule 的类型并实例化注册
+            var moduleInterface = typeof(ISLDataApiModule);
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                string asmName = asm.GetName().Name ?? "";
+                if (!asmName.StartsWith("SLDataAPI.Module.", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                Type[] types;
+                try { types = asm.GetTypes(); }
+                catch (ReflectionTypeLoadException rtle)
                 {
-                    Log.Warn($"[SLDataAPI][ModuleHost] 实例化模块 {t.FullName} 失败: {ex.Message}");
+                    types = rtle.Types.Where(t => t != null).ToArray()!;
+                }
+                catch { continue; }
+
+                foreach (var t in types)
+                {
+                    if (t == null || t.IsAbstract || t.IsInterface || !moduleInterface.IsAssignableFrom(t))
+                        continue;
+
+                    bool alreadyLoadedType;
+                    lock (Gate)
+                    {
+                        alreadyLoadedType = ModulesById.Values.Any(m => m.GetType() == t);
+                    }
+                    if (alreadyLoadedType)
+                        continue;
+
+                    try
+                    {
+                        if (Activator.CreateInstance(t) is ISLDataApiModule instance)
+                            Register(instance);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"[SLDataAPI][ModuleHost] 实例化模块 {t.FullName} 失败: {ex.Message}");
+                    }
                 }
             }
         }
@@ -265,8 +382,10 @@ public static class SLDataApiModuleHost
         List<ISLDataApiModule> snapshot;
         lock (Gate)
         {
+            _hostGeneration++;
             snapshot = ModulesById.Values.ToList();
             ModulesById.Clear();
+            InitializedModules.Clear();
             _dangerZone = null;
             _replay = null;
             _displayKit = null;
@@ -278,11 +397,23 @@ public static class SLDataApiModuleHost
         }
 
         // 先停回放与业务模块，再停 WebDAV，最后停危险区审计
-        foreach (var mod in snapshot.Reverse<ISLDataApiModule>())
+        var ordered = snapshot
+            .Reverse<ISLDataApiModule>()
+            .OrderBy(GetShutdownPriority)
+            .ToList();
+
+        foreach (var mod in ordered)
         {
             try { mod.Shutdown(); }
             catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] 模块 {mod.Id} 关闭异常: {ex.Message}"); }
         }
+    }
+
+    private static int GetShutdownPriority(ISLDataApiModule mod)
+    {
+        if (mod is IDangerZoneModule) return 2;
+        if (mod is IWebDavModule) return 1;
+        return 0;
     }
 
     public static IReadOnlyList<string> GetLoadedModuleIds()

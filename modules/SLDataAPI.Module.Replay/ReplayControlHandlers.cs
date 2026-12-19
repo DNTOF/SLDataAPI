@@ -131,15 +131,22 @@ internal static class ReplayControlHandlers
             {
                 string? id = req["id"]?.Type == JTokenType.String ? req["id"]!.Value<string>() : null;
                 string? file = req["file"]?.Type == JTokenType.String ? req["file"]!.Value<string>() : null;
-                long offset;
+                long offset = 0L;
                 int? length = null;
                 try
                 {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
+                    if (req["offset"] != null && req["offset"]!.Type != JTokenType.Null)
+                    {
+                        if (req["offset"]!.Type != JTokenType.Integer)
+                            throw new FormatException();
+                        offset = req["offset"]!.Value<long>();
+                    }
                     if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
+                    {
+                        if (req["length"]!.Type != JTokenType.Integer)
+                            throw new FormatException();
                         length = req["length"]!.Value<int>();
+                    }
                 }
                 catch
                 {
@@ -365,11 +372,14 @@ internal static class ReplayControlHandlers
                     return true;
                 }
 
-                using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
-                ZipArchiveEntry? entry = archive.GetEntry(resolved.EntryName!);
-                if (entry == null)
+                ZipArchive archive;
+                try
                 {
-                    string missingMsg = Localization.F("回放文件不存在（{0}）: {1}", "Replay file not found ({0}): {1}", resolved.FileKind, resolved.Id);
+                    archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+                }
+                catch (InvalidDataException ex)
+                {
+                    Log.Debug($"[SLDataAPI][ReplaysStream] 回放 zip 损坏 id={resolved.Id} file={resolved.FileKind}: {ex.Message}");
                     if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
                     {
                         SLDataApiModuleHost.DangerZone?.RecordAudit(
@@ -378,54 +388,76 @@ internal static class ReplayControlHandlers
                             ReplayStreamPath,
                             auditBody,
                             success: false,
-                            status: 404,
-                            message: missingMsg);
+                            status: 500,
+                            message: Localization.InternalError);
                     }
-                    HttpServer.SendJsonPublic(stream, 404, HttpServer.ErrPublic(missingMsg, Localization.CodeReplayFileMissing, new { code = Localization.CodeReplayFileMissing }), omitBody: isHead);
+                    HttpServer.SendJsonPublic(stream, 500, HttpServer.ErrPublic(Localization.InternalError, Localization.CodeInternalError), omitBody: isHead);
                     return true;
                 }
 
-                long entryTotal = entry.Length;
-                HttpRangeSelection entrySelection = HttpRange.Select(rangeHeader, entryTotal);
-                if (entrySelection.Status == 416)
+                using (archive)
                 {
-                    SendRangeNotSatisfiable(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, entrySelection, entryTotal, isHead);
-                    return true;
-                }
-
-                if (entrySelection.ShouldAudit)
-                {
-                    SLDataApiModuleHost.DangerZone?.RecordAudit(
-                        principal.Id,
-                        remoteIp,
-                        ReplayStreamPath,
-                        auditBody,
-                        success: true,
-                        status: entrySelection.Status,
-                        message: "ok");
-                }
-
-                WriteStreamHeaders(stream, resolved.ContentType, resolved.ContentDisposition, entrySelection);
-
-                if (!isHead && entrySelection.Length > 0)
-                {
-                    using Stream entryStream = entry.Open();
-                    SLDataAPI.Replay.ReplayCatalog.SkipStreamBytes(entryStream, entrySelection.Start);
-                    byte[] block = new byte[65536];
-                    long remaining = entrySelection.Length;
-                    while (remaining > 0)
+                    ZipArchiveEntry? entry = archive.GetEntry(resolved.EntryName!);
+                    if (entry == null)
                     {
-                        int want = (int)Math.Min(block.Length, remaining);
-                        int read = entryStream.Read(block, 0, want);
-                        if (read <= 0)
-                            break;
-                        stream.Write(block, 0, read);
-                        remaining -= read;
+                        string missingMsg = Localization.F("回放文件不存在（{0}）: {1}", "Replay file not found ({0}): {1}", resolved.FileKind, resolved.Id);
+                        if (HttpRange.ShouldAuditPreRangeError(rangeHeader))
+                        {
+                            SLDataApiModuleHost.DangerZone?.RecordAudit(
+                                principal.Id,
+                                remoteIp,
+                                ReplayStreamPath,
+                                auditBody,
+                                success: false,
+                                status: 404,
+                                message: missingMsg);
+                        }
+                        HttpServer.SendJsonPublic(stream, 404, HttpServer.ErrPublic(missingMsg, Localization.CodeReplayFileMissing, new { code = Localization.CodeReplayFileMissing }), omitBody: isHead);
+                        return true;
                     }
-                }
 
-                stream.Flush();
-                return true;
+                    long entryTotal = entry.Length;
+                    HttpRangeSelection entrySelection = HttpRange.Select(rangeHeader, entryTotal);
+                    if (entrySelection.Status == 416)
+                    {
+                        SendRangeNotSatisfiable(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, entrySelection, entryTotal, isHead);
+                        return true;
+                    }
+
+                    if (entrySelection.ShouldAudit)
+                    {
+                        SLDataApiModuleHost.DangerZone?.RecordAudit(
+                            principal.Id,
+                            remoteIp,
+                            ReplayStreamPath,
+                            auditBody,
+                            success: true,
+                            status: entrySelection.Status,
+                            message: "ok");
+                    }
+
+                    WriteStreamHeaders(stream, resolved.ContentType, resolved.ContentDisposition, entrySelection);
+
+                    if (!isHead && entrySelection.Length > 0)
+                    {
+                        using Stream entryStream = entry.Open();
+                        SLDataAPI.Replay.ReplayCatalog.SkipStreamBytes(entryStream, entrySelection.Start);
+                        byte[] block = new byte[65536];
+                        long remaining = entrySelection.Length;
+                        while (remaining > 0)
+                        {
+                            int want = (int)Math.Min(block.Length, remaining);
+                            int read = entryStream.Read(block, 0, want);
+                            if (read <= 0)
+                                break;
+                            stream.Write(block, 0, read);
+                            remaining -= read;
+                        }
+                    }
+
+                    stream.Flush();
+                    return true;
+                }
             }
         }
         catch (Exception ex)

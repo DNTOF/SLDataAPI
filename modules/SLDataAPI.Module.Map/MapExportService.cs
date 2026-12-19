@@ -74,6 +74,7 @@ public static class MapExportService
             {
                 foreach (var tex in texs)
                 {
+                    if (tex == null) continue;
                     try
                     {
                         Color32[] px = tex.GetPixels32();
@@ -106,11 +107,12 @@ public static class MapExportService
         var pairs = new List<object>();
         object? interpreter = GetMember(typeof(global::MapGeneration.MapAtlasInterpreter),
             "Singleton", false, BindingFlags.Public | BindingFlags.Static, null);
-        if (GetMember(typeof(global::MapGeneration.MapAtlasInterpreter), "PairDefinitions", false,
+        if (interpreter != null && GetMember(typeof(global::MapGeneration.MapAtlasInterpreter), "PairDefinitions", false,
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, interpreter) is IEnumerable pairDefs)
         {
             foreach (var p in pairDefs)
             {
+                if (p == null) continue;
                 object? color = GetMember(GlyphPairType, "GlyphColor", true,
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, p);
                 object? offset = GetMember(GlyphPairType, "GlyphCenterOffset", true,
@@ -157,12 +159,13 @@ public static class MapExportService
 
                 foreach (var s in list)
                 {
+                    if (s == null) continue;
                     object? room = GetMember(SpawnableType, "Room", false,
                         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, s);
-                    string name = GetMember(RoomIdType, "Name", true,
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, room)?.ToString() ?? "";
-                    string shape = GetMember(RoomIdType, "Shape", true,
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, room)?.ToString() ?? "";
+                    string name = room == null ? "" : (GetMember(RoomIdType, "Name", true,
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, room)?.ToString() ?? "");
+                    string shape = room == null ? "" : (GetMember(RoomIdType, "Shape", true,
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, room)?.ToString() ?? "");
 
                     candidates.Add(new
                     {

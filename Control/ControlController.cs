@@ -49,6 +49,7 @@ public static partial class ControlController
 {
     public static (int status, string json) Handle(string path, string body, string? actor = null, string? remoteAddress = null, bool isTls = false)
     {
+        path ??= "";
         bool isDanger = SLDataApiModuleHost.RequiresDangerGate(path);
         bool dangerGatePassed = !isDanger;
         try
@@ -72,7 +73,8 @@ public static partial class ControlController
                 dangerGatePassed = true;
             }
 
-            var (status, json) = path switch
+            string normalizedPath = path.ToLowerInvariant();
+            var (status, json) = normalizedPath switch
             {
                 // PLAYER
                 "/control/player/data" => PlayerDataAction(body),
@@ -92,7 +94,7 @@ public static partial class ControlController
                 "/control/admin/teleport" => PlayerAction(body, "teleport"),
                 "/control/admin/state" => PlayerAction(body, "state"),
                 "/control/admin/outline" => PlayerOutlineAction(body),
-                "/control/admin/display" => DisplayAction(body, actor),
+                "/control/admin/display" => DisplayAction(body, actor, remoteAddress, isTls),
                 // SERVER · Broadcasting / Staff Chat
                 "/control/broadcast" => BroadcastAction(body),
                 "/control/staffchat" => StaffChatAction(body),
@@ -105,15 +107,15 @@ public static partial class ControlController
                     or "/control/map/layout"
                     or "/control/map/export"
                     or "/control/map/seed"
-                    or "/control/map/status" => DispatchModuleControl("SLDataAPI.Module.Map", SLDataApiModuleHost.Map is { } mapMod ? mapMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
+                    or "/control/map/status" => DispatchModuleControl("SLDataAPI.Module.Map", SLDataApiModuleHost.Map is { } mapMod ? mapMod.TryHandleControl : null, normalizedPath, path, body, actor, remoteAddress, isTls),
                 "/control/cassie" => CassieAction(body, actor),
                 // 扩展
                 "/control/console/command" => RunCommand(body),
                 "/control/plugins" => PluginsAction(body),
-                "/control/plugins/slplayer" => DispatchModuleControl("SLDataAPI.Module.SlPlayer", SLDataApiModuleHost.SlPlayer is { } slpMod ? slpMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
+                "/control/plugins/slplayer" => DispatchModuleControl("SLDataAPI.Module.SlPlayer", SLDataApiModuleHost.SlPlayer is { } slpMod ? slpMod.TryHandleControl : null, normalizedPath, path, body, actor, remoteAddress, isTls),
                 "/control/logs" => LogsAction(body),
                 "/control/logs/status" => LogsStatusAction(),
-                "/control/reports" => DispatchModuleControl("SLDataAPI.Module.Reports", SLDataApiModuleHost.Reports is { } repMod ? repMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
+                "/control/reports" => DispatchModuleControl("SLDataAPI.Module.Reports", SLDataApiModuleHost.Reports is { } repMod ? repMod.TryHandleControl : null, normalizedPath, path, body, actor, remoteAddress, isTls),
                 "/control/audit/list" => AuditListAction(body, actor),
                 // 危险区 / 回放 / 文件管理：委托仓内模块宿主，未加载统一返回 503 module_not_loaded
                 SLDataApiModuleHost.WhoAmIPath => WhoAmIAction(actor),
@@ -121,10 +123,10 @@ public static partial class ControlController
                     or "/control/danger/replays/frames"
                     or "/control/danger/replays/map"
                     or "/control/danger/replays/read_chunk"
-                    or "/control/danger/replays/stream" => DispatchModuleControl("SLDataAPI.Module.Replay", SLDataApiModuleHost.Replay is { } rpMod ? rpMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
-                _ when path.StartsWith("/control/danger/", StringComparison.Ordinal) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } dzMod ? dzMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
+                    or "/control/danger/replays/stream" => DispatchModuleControl("SLDataAPI.Module.Replay", SLDataApiModuleHost.Replay is { } rpMod ? rpMod.TryHandleControl : null, normalizedPath, path, body, actor, remoteAddress, isTls),
+                _ when normalizedPath.StartsWith("/control/danger/", StringComparison.Ordinal) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } dzMod ? dzMod.TryHandleControl : null, normalizedPath, path, body, actor, remoteAddress, isTls),
                 // 文件管理（含 file_root_ws 分块读写与 stat）：委托 SLDataAPI.Module.DangerZone，未加载返回 503 module_not_loaded
-                _ when SLDataApiModuleHost.IsFileManagementPath(path) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } fileMod ? fileMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
+                _ when SLDataApiModuleHost.IsFileManagementPath(normalizedPath) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } fileMod ? fileMod.TryHandleControl : null, normalizedPath, path, body, actor, remoteAddress, isTls),
                 // adapted_plugin_actions：适配插件写 / 动作路由
                 _ when path.StartsWith(AdaptedActionPrefix, StringComparison.Ordinal) => AdaptedPluginAction(path, body, actor),
                 _ => (404, Json(false, Localization.B(157), code: Localization.CodeNotFound)),
@@ -1183,7 +1185,7 @@ public static partial class ControlController
     {
         if (string.IsNullOrWhiteSpace(body))
             return body;
-        if (path == "/control/files/write_chunk")
+        if (string.Equals(path, "/control/files/write_chunk", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -1197,7 +1199,7 @@ public static partial class ControlController
                 return "<unparsable body>";
             }
         }
-        if (path == "/control/admin/display")
+        if (string.Equals(path, "/control/admin/display", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -1243,15 +1245,16 @@ public static partial class ControlController
     private static (int, string) DispatchModuleControl(
         string moduleName,
         ModuleControlTryHandle? handler,
-        string path,
+        string dispatchPath,
+        string originalPath,
         string body,
         string? actor,
         string? remoteAddress,
         bool isTls)
     {
         if (handler == null)
-            return SLDataApiModuleHost.BuildModuleNotLoadedResponse(moduleName, path);
-        return handler(path, body, actor, remoteAddress, isTls, out var res)
+            return SLDataApiModuleHost.BuildModuleNotLoadedResponse(moduleName, originalPath);
+        return handler(dispatchPath, body, actor, remoteAddress, isTls, out var res)
             ? res
             : (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
     }

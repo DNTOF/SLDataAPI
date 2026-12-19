@@ -42,7 +42,7 @@ internal static class SlPlayerControlHandlers
             return (400, ControlController.FormatJson(false, Localization.T("缺少 action 字段", "Missing action field"),
                 code: Localization.CodeInvalidArgument));
 
-        string action = req.action.ToLowerInvariant();
+        string action = req.action.Trim().ToLowerInvariant();
 
         // fetch 走服务器命令通道（.m fetch）—— 复用命令输出捕获，
         // YAML 解析由 SLPlayer 自己完成，这里不重复实现；
@@ -92,7 +92,15 @@ internal static class SlPlayerControlHandlers
                     return (200, ControlController.FormatJson(true, SlPlayerController.SetVolume(controller, req.volume)));
 
                 case "shuffle":
-                    return (200, ControlController.FormatJson(true, SlPlayerController.SetShuffle(controller, req.shuffle ?? "toggle")));
+                {
+                    string shuffleMode = (req.shuffle ?? "toggle").Trim().ToLowerInvariant();
+                    if (shuffleMode.Length == 0) shuffleMode = "toggle";
+                    if (shuffleMode != "on" && shuffleMode != "off" && shuffleMode != "toggle")
+                        return (400, ControlController.FormatJson(false, Localization.F("无效 shuffle 参数: {0}（支持 on / off / toggle）",
+                            "Invalid shuffle parameter: {0} (supported: on / off / toggle)", req.shuffle),
+                            code: Localization.CodeInvalidArgument));
+                    return (200, ControlController.FormatJson(true, SlPlayerController.SetShuffle(controller, shuffleMode)));
+                }
 
                 case "reload":
                     return (200, ControlController.FormatJson(true, SlPlayerController.Reload(controller)));

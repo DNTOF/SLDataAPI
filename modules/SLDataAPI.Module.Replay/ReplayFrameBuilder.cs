@@ -403,9 +403,15 @@ public sealed class ReplayFrameBuilder
         return rounded == 0.0 ? 0.0 : rounded;
     }
 
-    /// <summary>将已规整坐标转为整数厘米，消除 0.05 m 阈值比较的 IEEE-754 浮点误差。</summary>
-    public static long ToCentimeters(double roundedMeters) =>
-        (long)Math.Round(roundedMeters * 100.0, MidpointRounding.AwayFromZero);
+    /// <summary>将已规整坐标转为整数厘米，消除 0.05 m 阈值比较的 IEEE-754 浮点误差，并防极端坐标整数溢出。</summary>
+    public static long ToCentimeters(double roundedMeters)
+    {
+        if (double.IsNaN(roundedMeters) || double.IsInfinity(roundedMeters))
+            return 0L;
+        const double MaxSafeMeters = 1e13; // 1e15 cm，远离 long.MaxValue（~9.22e18）
+        double clamped = Math.Max(-MaxSafeMeters, Math.Min(MaxSafeMeters, roundedMeters));
+        return (long)Math.Round(clamped * 100.0, MidpointRounding.AwayFromZero);
+    }
 
     /// <summary>将水平朝向角规范化到 0..359 整数度（360 折返为 0）。</summary>
     public static int NormalizeYawDegrees(double rawYaw)
@@ -429,11 +435,16 @@ public sealed class ReplayFrameBuilder
         return diff > 180 ? 360 - diff : diff;
     }
 
-    /// <summary>水平位移是否达到或超过 0.05 m（5 cm 平方 = 25）。</summary>
+    /// <summary>水平位移是否达到或超过 0.05 m（5 cm 平方 = 25）；先做单轴阈值短路避免极端坐标差平方溢出。</summary>
     public static bool HasMovedEnough(long prevCmX, long prevCmZ, long cmX, long cmZ)
     {
-        long dx = cmX - prevCmX;
-        long dz = cmZ - prevCmZ;
+        // 单轴差值 >= 5 cm 即必然满足平方和 >= 25；使用减法顺序先判断避免 unchecked 溢出
+        long dx = prevCmX >= cmX ? (prevCmX - cmX) : (cmX - prevCmX);
+        if (dx < 0 || dx >= 5L)
+            return true;
+        long dz = prevCmZ >= cmZ ? (prevCmZ - cmZ) : (cmZ - prevCmZ);
+        if (dz < 0 || dz >= 5L)
+            return true;
         return dx * dx + dz * dz >= MoveThresholdCentimetersSquared;
     }
 

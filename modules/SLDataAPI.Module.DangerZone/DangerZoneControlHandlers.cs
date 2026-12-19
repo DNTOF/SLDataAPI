@@ -45,66 +45,68 @@ internal static class DangerZoneControlHandlers
         switch (kind)
         {
             case "list":
-                res = DangerFileService.List(req["path"]?.ToString());
+            {
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                res = DangerFileService.List(p);
                 break;
+            }
 
             case "stat":
-                res = DangerFileService.Stat(req["path"]?.ToString());
+            {
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                res = DangerFileService.Stat(p);
                 break;
+            }
 
             case "read":
-                res = DangerFileService.Read(req["path"]?.ToString(), limits);
+            {
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                res = DangerFileService.Read(p, limits);
                 break;
+            }
 
             case "read_chunk":
             {
-                long offset;
-                int? length = null;
-                try
-                {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
-                    if (req["length"] != null && req["length"]!.Type != JTokenType.Null)
-                        length = req["length"]!.Value<int>();
-                }
-                catch
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                if (!TryReadOptionalInt64(req, "offset", 0L, out long offset) ||
+                    !TryReadOptionalNullableInt32(req, "length", out int? length))
                 {
                     return (400, ControlController.FormatJson(false, Localization.T("offset 或 length 参数格式非法", "Invalid offset or length parameter"),
                         code: Localization.CodeBadRequest));
                 }
-                res = DangerFileService.ReadChunk(req["path"]?.ToString(), offset, length, limits);
+                res = DangerFileService.ReadChunk(p, offset, length, limits);
                 break;
             }
 
             case "write":
             {
-                bool overwrite = req["overwrite"]?.Value<bool?>() ?? false;
-                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
-                    ? req["data_base64"]!.Value<string>()
-                    : null;
-                res = DangerFileService.Write(req["path"]?.ToString(), dataB64, overwrite, limits);
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                if (!TryReadOptionalBool(req, "overwrite", false, out bool overwrite))
+                    return InvalidParam("overwrite");
+                if (!TryReadOptionalString(req, "data_base64", out string? dataB64))
+                    return InvalidParam("data_base64");
+                res = DangerFileService.Write(p, dataB64, overwrite, limits);
                 break;
             }
 
             case "write_chunk":
             {
-                long offset;
-                try
-                {
-                    offset = req["offset"] != null && req["offset"]!.Type != JTokenType.Null
-                        ? req["offset"]!.Value<long>()
-                        : 0L;
-                }
-                catch
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                if (!TryReadOptionalInt64(req, "offset", 0L, out long offset))
                 {
                     return (400, ControlController.FormatJson(false, Localization.T("offset 参数格式非法", "Invalid offset parameter"),
                         code: Localization.CodeBadRequest));
                 }
-                bool truncate = req["truncate"]?.Value<bool?>() ?? false;
-                string? dataB64 = req["data_base64"]?.Type == JTokenType.String
-                    ? req["data_base64"]!.Value<string>()
-                    : null;
+                if (!TryReadOptionalBool(req, "truncate", false, out bool truncate))
+                    return InvalidParam("truncate");
+                if (!TryReadOptionalString(req, "data_base64", out string? dataB64))
+                    return InvalidParam("data_base64");
 
                 bool hasUploadId = req["upload_id"] != null && req["upload_id"]!.Type != JTokenType.Null;
                 bool hasUploadOnlyField =
@@ -120,57 +122,79 @@ internal static class DangerZoneControlHandlers
 
                 if (hasUploadId)
                 {
-                    bool finalChunk;
-                    bool overwriteOnCommit;
-                    try
-                    {
-                        finalChunk = req["final"]?.Value<bool?>() ?? false;
-                        overwriteOnCommit = req["overwrite"]?.Value<bool?>() ?? false;
-                    }
-                    catch
+                    if (!TryReadOptionalString(req, "upload_id", out string? uploadId))
+                        return InvalidParam("upload_id");
+                    if (!TryReadOptionalString(req, "sha256", out string? sha256))
+                        return InvalidParam("sha256");
+                    if (!TryReadOptionalBool(req, "final", false, out bool finalChunk) ||
+                        !TryReadOptionalBool(req, "overwrite", false, out bool overwriteOnCommit))
                     {
                         return (400, ControlController.FormatJson(false, Localization.T("final 或 overwrite 参数格式非法", "Invalid final or overwrite parameter"),
                             code: Localization.CodeBadRequest));
                     }
                     res = DangerFileService.WriteChunkUpload(
-                        req["path"]?.ToString(),
-                        req["upload_id"]?.ToString(),
+                        p,
+                        uploadId,
                         offset,
                         dataB64,
                         finalChunk,
-                        req["sha256"]?.ToString(),
+                        sha256,
                         overwriteOnCommit,
                         limits);
                     break;
                 }
 
-                res = DangerFileService.WriteChunk(req["path"]?.ToString(), offset, dataB64, truncate, limits);
+                res = DangerFileService.WriteChunk(p, offset, dataB64, truncate, limits);
                 break;
             }
 
             case "upload_status":
-                res = DangerFileService.UploadStatus(req["path"]?.ToString(), req["upload_id"]?.ToString());
+            {
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                if (!TryReadOptionalString(req, "upload_id", out string? uploadId))
+                    return InvalidParam("upload_id");
+                res = DangerFileService.UploadStatus(p, uploadId);
                 break;
+            }
 
             case "upload_abort":
-                res = DangerFileService.UploadAbort(req["path"]?.ToString(), req["upload_id"]?.ToString());
+            {
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                if (!TryReadOptionalString(req, "upload_id", out string? uploadId))
+                    return InvalidParam("upload_id");
+                res = DangerFileService.UploadAbort(p, uploadId);
                 break;
+            }
 
             case "delete":
             {
-                bool recursive = req["recursive"]?.Value<bool?>() ?? false;
-                res = DangerFileService.Delete(req["path"]?.ToString(), recursive);
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                if (!TryReadOptionalBool(req, "recursive", false, out bool recursive))
+                    return InvalidParam("recursive");
+                res = DangerFileService.Delete(p, recursive);
                 break;
             }
 
             case "mkdir":
-                res = DangerFileService.Mkdir(req["path"]?.ToString());
+            {
+                if (!TryReadOptionalString(req, "path", out string? p))
+                    return InvalidParam("path");
+                res = DangerFileService.Mkdir(p);
                 break;
+            }
 
             case "move":
             {
-                bool overwrite = req["overwrite"]?.Value<bool?>() ?? false;
-                res = DangerFileService.Move(req["from"]?.ToString(), req["to"]?.ToString(), overwrite);
+                if (!TryReadOptionalString(req, "from", out string? fromPath))
+                    return InvalidParam("from");
+                if (!TryReadOptionalString(req, "to", out string? toPath))
+                    return InvalidParam("to");
+                if (!TryReadOptionalBool(req, "overwrite", false, out bool overwrite))
+                    return InvalidParam("overwrite");
+                res = DangerFileService.Move(fromPath, toPath, overwrite);
                 break;
             }
 
@@ -179,6 +203,73 @@ internal static class DangerZoneControlHandlers
         }
 
         return (res.Status, ControlController.FormatJson(res.Success, res.Message, res.Data!, code: res.Code));
+    }
+
+    private static (int, string) InvalidParam(string fieldName) =>
+        (400, ControlController.FormatJson(false,
+            Localization.F("{0} 参数格式非法", "Invalid {0} parameter", fieldName),
+            code: Localization.CodeBadRequest));
+
+    private static bool TryReadOptionalString(JObject obj, string key, out string? value)
+    {
+        value = null;
+        JToken? tok = obj[key];
+        if (tok == null || tok.Type == JTokenType.Null)
+            return true;
+        if (tok.Type != JTokenType.String)
+            return false;
+        value = tok.Value<string>();
+        return true;
+    }
+
+    private static bool TryReadOptionalBool(JObject obj, string key, bool defaultValue, out bool value)
+    {
+        value = defaultValue;
+        JToken? tok = obj[key];
+        if (tok == null || tok.Type == JTokenType.Null)
+            return true;
+        if (tok.Type != JTokenType.Boolean)
+            return false;
+        value = tok.Value<bool>();
+        return true;
+    }
+
+    private static bool TryReadOptionalInt64(JObject obj, string key, long defaultValue, out long value)
+    {
+        value = defaultValue;
+        JToken? tok = obj[key];
+        if (tok == null || tok.Type == JTokenType.Null)
+            return true;
+        if (tok.Type != JTokenType.Integer)
+            return false;
+        try
+        {
+            value = tok.Value<long>();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadOptionalNullableInt32(JObject obj, string key, out int? value)
+    {
+        value = null;
+        JToken? tok = obj[key];
+        if (tok == null || tok.Type == JTokenType.Null)
+            return true;
+        if (tok.Type != JTokenType.Integer)
+            return false;
+        try
+        {
+            value = tok.Value<int>();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------

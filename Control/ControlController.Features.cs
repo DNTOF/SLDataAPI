@@ -567,15 +567,16 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // /control/admin/display —— SCP:SL 15.0 DisplayKit 受控屏幕 UI 画布管理
     // ------------------------------------------------------------------
-    private static (int, string) DisplayAction(string body, string? actor)
-    {
-        var mod = SLDataApiModuleHost.DisplayKit;
-        if (mod == null)
-            return SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DisplayKit", "/control/admin/display");
-        return mod.TryHandleControl("/control/admin/display", body, actor, null, false, out var res)
-            ? res
-            : SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DisplayKit", "/control/admin/display");
-    }
+    private static (int, string) DisplayAction(string body, string? actor, string? remoteAddress, bool isTls) =>
+        DispatchModuleControl(
+            "SLDataAPI.Module.DisplayKit",
+            SLDataApiModuleHost.DisplayKit is { } mod ? mod.TryHandleControl : null,
+            "/control/admin/display",
+            "/control/admin/display",
+            body,
+            actor,
+            remoteAddress,
+            isTls);
 
     // ------------------------------------------------------------------
     // /control/dummies —— spawn | list | remove（硬上限 MaxDummies；缺 DummyUtils → 501）

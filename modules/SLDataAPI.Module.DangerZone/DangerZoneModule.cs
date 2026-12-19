@@ -53,7 +53,7 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
         bool isTls,
         out (int status, string json) result)
     {
-        switch (path)
+        switch ((path ?? "").ToLowerInvariant())
         {
             case "/control/files/list":
                 result = FileManagementControlHandlers.FilesAction(body, "list");

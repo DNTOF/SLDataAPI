@@ -28,7 +28,7 @@ public sealed class DisplayKitModule : SLDataApiModuleBase, IDisplayKitModule
         bool isTls,
         out (int status, string json) result)
     {
-        if (string.Equals(path, "/control/admin/display", StringComparison.Ordinal))
+        if (string.Equals(path, "/control/admin/display", StringComparison.OrdinalIgnoreCase))
         {
             result = DisplayKitControlHandler.HandleDisplayAction(body, actor);
             return true;

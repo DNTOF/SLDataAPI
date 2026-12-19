@@ -15,6 +15,15 @@ public static class WebDavUploadService
     private static readonly object Gate = new();
     private static WebDavUploader? _uploader;
 
+    /// <summary>当前是否实际处于激活上传状态（仅当启用且配置校验通过时为 true）。</summary>
+    public static bool IsActive
+    {
+        get
+        {
+            lock (Gate) { return _uploader != null; }
+        }
+    }
+
     public static void Init(Config config)
     {
         Shutdown();

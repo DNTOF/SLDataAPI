@@ -252,7 +252,7 @@ public class HttpServer
                             var dz = SLDataApiModuleHost.DangerZone;
                             if (dz == null)
                             {
-                                if (SLDataApiModuleHost.IsDangerZonePath(path))
+                                if (SLDataApiModuleHost.IsDangerZonePath(path) || SLDataApiModuleHost.IsFileManagementPath(path))
                                 {
                                     if (!TryPrecheckControlGate(stream, remoteIp, method, headers, out _))
                                         return;
@@ -348,6 +348,8 @@ public class HttpServer
                             var dz = SLDataApiModuleHost.DangerZone;
                             if (dz == null)
                             {
+                                if (!TryAuthenticateModuleSubpath(stream, remoteIp, headers, omitBody: false))
+                                    return;
                                 var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
                                 SendJsonPublic(stream, st, body503);
                                 return;
@@ -359,17 +361,22 @@ public class HttpServer
                         // ---- 回放流式下载（委托 SLDataAPI.Module.Replay）----
                         if (path.Equals("/control/danger/replays/stream", StringComparison.OrdinalIgnoreCase))
                         {
+                            bool isHead = string.Equals(method, "HEAD", StringComparison.Ordinal);
                             var rp = SLDataApiModuleHost.Replay;
                             if (rp == null)
                             {
+                                if (!TryAuthenticateModuleSubpath(stream, remoteIp, headers, omitBody: isHead))
+                                    return;
                                 var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.Replay", path);
-                                SendJsonPublic(stream, st, body503, omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
+                                SendJsonPublic(stream, st, body503, omitBody: isHead);
                                 return;
                             }
                             if (SLDataApiModuleHost.DangerZone == null)
                             {
+                                if (!TryAuthenticateModuleSubpath(stream, remoteIp, headers, omitBody: isHead))
+                                    return;
                                 var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
-                                SendJsonPublic(stream, st, body503, omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
+                                SendJsonPublic(stream, st, body503, omitBody: isHead);
                                 return;
                             }
                             if (rp.TryHandleHttpStream(stream, method, path, query, headers, remoteIp, _config, isTls))
@@ -561,6 +568,27 @@ public class HttpServer
             Log.Error($"[SLDataAPI] 路由处理异常: {ex}");
             try { SendJsonPublic(stream, 500, ErrPublic(Localization.InternalError, Localization.CodeInternalError)); } catch { }
         }
+    }
+
+    private bool TryAuthenticateModuleSubpath(
+        Stream stream,
+        string remoteIp,
+        Dictionary<string, string> headers,
+        bool omitBody)
+    {
+        if (!_config.ControlEnabled)
+        {
+            SendJsonPublic(stream, 404, ErrPublic(Localization.B(42), Localization.CodeNotFound), omitBody: omitBody);
+            return false;
+        }
+        string? apiKey = SLDataAPI.Auth.ApiKeyService.ExtractKeyFromHeaders(headers);
+        if (!SLDataAPI.Auth.ApiKeyService.TryAuthenticate(remoteIp, apiKey, out _, out string authErr, out string authCode))
+        {
+            LogNoiseService.Warn(remoteIp, "auth", $"[SLDataAPI][Control] 鉴权失败 from {remoteIp}: {authErr}");
+            SendJsonPublic(stream, 401, ErrPublic(authErr, authCode), omitBody: omitBody);
+            return false;
+        }
+        return true;
     }
 
     private bool TryPrecheckControlGate(

@@ -27,6 +27,7 @@ public static class MapLayoutService
     private static readonly object Lock = new object();
     private static object? _cachedLayout;
     private static int _captureFailures;
+    private static long _captureGeneration;
 
     // WorldspaceBounds / Name / Zone / Shape 在游戏程序集里是 internal 成员，
     // 编译期不可直接访问，用反射读取（运行时可用，字段/属性名随游戏版本兜底）。
@@ -51,12 +52,23 @@ public static class MapLayoutService
     /// <summary>回合开始/等待玩家事件调用（主线程）：采集本回合布局。
     /// 失败时自动重试（每 5 秒，最多 12 次）——新装服务器/自定义地图下
     /// 反射读取偶发失败时不再整回合无布局可用；外部调用重置重试计数。</summary>
-    public static void CaptureLayout() => CaptureLayoutInternal(false);
+    public static void CaptureLayout()
+    {
+        long gen;
+        lock (Lock)
+        {
+            gen = ++_captureGeneration;
+        }
+        CaptureLayoutInternal(fromRetry: false, expectedGen: gen);
+    }
 
-    private static void CaptureLayoutInternal(bool fromRetry)
+    private static void CaptureLayoutInternal(bool fromRetry, long expectedGen)
     {
         lock (Lock)
         {
+            if (expectedGen != _captureGeneration)
+                return;
+
             try
             {
                 FacilityProbe.InvalidateRoundCache();
@@ -69,17 +81,22 @@ public static class MapLayoutService
                 Log.Warn($"[SLDataAPI] 地图布局采集失败（第 {_captureFailures} 次）: {ex}");
                 _cachedLayout = null;
                 if (_captureFailures <= 12)
-                    MEC.Timing.CallDelayed(5f, () => CaptureLayoutInternal(true));
+                {
+                    long retryGen = expectedGen;
+                    MEC.Timing.CallDelayed(5f, () => CaptureLayoutInternal(true, retryGen));
+                }
             }
         }
     }
 
-    /// <summary>清空缓存（回合结束/等待玩家时调用，避免显示上一回合地图）。</summary>
+    /// <summary>清空缓存（回合结束/等待玩家/模块卸载时调用，取消挂起重试并避免显示上一回合地图）。</summary>
     public static void Clear()
     {
         FacilityProbe.InvalidateRoundCache();
         lock (Lock)
         {
+            _captureGeneration++;
+            _captureFailures = 0;
             _cachedLayout = null;
         }
     }
@@ -108,8 +125,12 @@ public static class MapLayoutService
         }
         catch { /* 反射失败用 1 兜底 */ }
 
-        foreach (var id in global::MapGeneration.RoomIdentifier.AllRoomIdentifiers)
+        var allBuildRooms = global::MapGeneration.RoomIdentifier.AllRoomIdentifiers;
+        if (allBuildRooms != null)
+        foreach (var id in allBuildRooms)
         {
+            if (id == null || id.transform == null || id.gameObject == null)
+                continue;
             // WorldspaceBounds（internal，反射读）：中心 + 尺寸
             Bounds b = default;
             bool hasBounds = false;
@@ -225,8 +246,14 @@ public static class MapLayoutService
     public static List<Dictionary<string, object?>> ExportRooms()
     {
         var rooms = new List<Dictionary<string, object?>>();
-        foreach (var id in global::MapGeneration.RoomIdentifier.AllRoomIdentifiers)
+        var allExportRooms = global::MapGeneration.RoomIdentifier.AllRoomIdentifiers;
+        if (allExportRooms == null)
+            return rooms;
+
+        foreach (var id in allExportRooms)
         {
+            if (id == null || id.transform == null || id.gameObject == null)
+                continue;
             string name = NameField?.GetValue(id)?.ToString() ?? "";
             if (string.IsNullOrEmpty(name) || name == "Unnamed")
                 name = id.gameObject.name;

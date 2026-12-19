@@ -62,17 +62,20 @@ public sealed class ReportStorage
     {
         lock (_fileLock)
         {
-            return LoadAllUnlocked().Where(r => r.status == "pending").ToList();
+            return LoadAllUnlocked().Where(r => r != null && r.status == "pending").ToList();
         }
     }
 
     /// <summary>将指定记录标记为已处理（handled）。不存在或已处理返回 false。端点 action=handle。</summary>
     public bool MarkHandled(string id)
     {
+        if (string.IsNullOrWhiteSpace(id))
+            return false;
+
         lock (_fileLock)
         {
             var all = LoadAllUnlocked();
-            var rec = all.FirstOrDefault(r => r.id == id);
+            var rec = all.FirstOrDefault(r => r != null && string.Equals(r.id, id, StringComparison.Ordinal));
             if (rec == null || rec.status == "handled")
                 return false;
             rec.status = "handled";
@@ -84,6 +87,9 @@ public sealed class ReportStorage
     /// <summary>追加一条举报记录并在超限时仅清理最旧的已处理记录。</summary>
     public void AppendRecord(ReportRecord record)
     {
+        if (record == null)
+            throw new ArgumentNullException(nameof(record));
+
         lock (_fileLock)
         {
             var all = LoadAllUnlocked();
@@ -93,15 +99,15 @@ public sealed class ReportStorage
             int overflow = all.Count - MaxRecords;
             if (overflow > 0)
             {
-                var handledIds = all.Where(r => r.status == "handled")
-                                    .OrderBy(r => r.reported_at)
-                                    .Take(overflow)
-                                    .Select(r => r.id)
-                                    .ToHashSet(StringComparer.Ordinal);
-                if (handledIds.Count > 0)
+                var toRemove = all.Where(r => r.status == "handled")
+                                  .OrderBy(r => r.reported_at, StringComparer.Ordinal)
+                                  .Take(overflow)
+                                  .ToList();
+                if (toRemove.Count > 0)
                 {
-                    all.RemoveAll(r => handledIds.Contains(r.id));
-                    Log.Info($"[SLDataAPI] 举报记录超限，已清理 {handledIds.Count} 条最旧的已处理记录（当前 {all.Count}/{MaxRecords}）");
+                    var removeSet = new HashSet<ReportRecord>(toRemove);
+                    all.RemoveAll(r => removeSet.Contains(r));
+                    Log.Info($"[SLDataAPI] 举报记录超限，已清理 {toRemove.Count} 条最旧的已处理记录（当前 {all.Count}/{MaxRecords}）");
                 }
                 else if (!_warnedFullPending)
                 {
@@ -109,21 +115,39 @@ public sealed class ReportStorage
                     Log.Warn($"[SLDataAPI] 举报记录已达上限（{MaxRecords} 条）且全部未处理，无法自动清理——请平台端及时处理");
                 }
             }
+            else
+            {
+                _warnedFullPending = false;
+            }
 
             SaveAllUnlocked(all);
         }
     }
 
     /// <summary>限流：窗口内次数已满返回 false；否则记账并返回 true。</summary>
-    public bool TryConsumeRateSlot(string key, DateTime? utcNow = null)
+    public bool TryConsumeRateSlot(string? key, DateTime? utcNow = null)
     {
+        string safeKey = key ?? "";
         var now = utcNow ?? DateTime.UtcNow;
         lock (_rateLock)
         {
-            if (!_submissionTimes.TryGetValue(key, out var list))
+            if (_submissionTimes.Count > 256)
+            {
+                var staleKeys = new List<string>();
+                foreach (var kv in _submissionTimes)
+                {
+                    kv.Value.RemoveAll(t => now - t > RateWindow);
+                    if (kv.Value.Count == 0)
+                        staleKeys.Add(kv.Key);
+                }
+                for (int i = 0; i < staleKeys.Count; i++)
+                    _submissionTimes.Remove(staleKeys[i]);
+            }
+
+            if (!_submissionTimes.TryGetValue(safeKey, out var list))
             {
                 list = new List<DateTime>();
-                _submissionTimes[key] = list;
+                _submissionTimes[safeKey] = list;
             }
             list.RemoveAll(t => now - t > RateWindow);
             if (list.Count >= RateLimit)
@@ -154,7 +178,8 @@ public sealed class ReportStorage
             return new List<ReportRecord>();
         try
         {
-            return JsonConvert.DeserializeObject<ReportStore>(File.ReadAllText(FilePath))?.reports ?? new List<ReportRecord>();
+            var raw = JsonConvert.DeserializeObject<ReportStore>(File.ReadAllText(FilePath))?.reports;
+            return raw == null ? new List<ReportRecord>() : raw.Where(r => r != null).ToList();
         }
         catch (Exception ex)
         {
@@ -163,16 +188,29 @@ public sealed class ReportStorage
         }
     }
 
-    /// <summary>原子写：先写 .tmp 再替换，避免崩溃留下半个 json。</summary>
+    /// <summary>原子写：先写 .tmp 再原子替换，避免崩溃留下半个 json 或损坏原文件。</summary>
     private void SaveAllUnlocked(List<ReportRecord> list)
     {
         if (string.IsNullOrEmpty(FilePath))
             return;
+        string? dir = Path.GetDirectoryName(FilePath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            Directory.CreateDirectory(dir);
+
         string json = JsonConvert.SerializeObject(new ReportStore { reports = list }, Formatting.Indented);
         string tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, json, Encoding.UTF8);
-        if (File.Exists(FilePath))
-            File.Delete(FilePath);
-        File.Move(tmp, FilePath);
+        try
+        {
+            File.WriteAllText(tmp, json, Encoding.UTF8);
+            if (File.Exists(FilePath))
+                File.Replace(tmp, FilePath, destinationBackupFileName: null);
+            else
+                File.Move(tmp, FilePath);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* 清理失败忽略 */ }
+            throw;
+        }
     }
 }

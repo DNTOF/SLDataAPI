@@ -159,37 +159,45 @@ public static class FileService
 
         foreach (string d in Directory.GetDirectories(full))
         {
-            string fullD = Path.GetFullPath(d);
-            if (AuditFileGuard.IsProtected(fullD))
-                continue;
-            var info = new DirectoryInfo(d);
-            bool prot = IsProtected(fullD) || IsWindowsDir(fullD) || IsGameDataDir(fullD);
-            entries.Add(new
+            try
             {
-                name = info.Name,
-                type = "dir",
-                size = 0L,
-                modified = info.LastWriteTimeUtc.ToString("yyyy-MM-dd HH:mm:ss"),
-                // 保护标记：前端据此显示黄色且禁止打开
-                @protected = prot
-            });
+                string fullD = Path.GetFullPath(d);
+                if (AuditFileGuard.IsProtected(fullD) || PathPermissionHardener.IsSymbolicLinkOrReparsePoint(fullD))
+                    continue;
+                var info = new DirectoryInfo(d);
+                bool prot = IsProtected(fullD) || IsWindowsDir(fullD) || IsGameDataDir(fullD);
+                entries.Add(new
+                {
+                    name = info.Name,
+                    type = "dir",
+                    size = 0L,
+                    modified = info.LastWriteTimeUtc.ToString("yyyy-MM-dd HH:mm:ss"),
+                    // 保护标记：前端据此显示黄色且禁止打开
+                    @protected = prot
+                });
+            }
+            catch { /* 跳过悬空链接、无权限或瞬态消失项 */ }
         }
 
         foreach (string f in Directory.GetFiles(full))
         {
-            string fullF = Path.GetFullPath(f);
-            if (AuditFileGuard.IsProtected(fullF))
-                continue; // 受保护审计文件从非 root 文件列表中完全省略
-            var info = new FileInfo(f);
-            bool prot = IsProtected(fullF) || !IsConfigExtension(fullF);
-            entries.Add(new
+            try
             {
-                name = info.Name,
-                type = "file",
-                size = info.Length,
-                modified = info.LastWriteTimeUtc.ToString("yyyy-MM-dd HH:mm:ss"),
-                @protected = prot
-            });
+                string fullF = Path.GetFullPath(f);
+                if (AuditFileGuard.IsProtected(fullF) || PathPermissionHardener.IsSymbolicLinkOrReparsePoint(fullF))
+                    continue; // 受保护审计文件与符号链接从非 root 文件列表中完全省略
+                var info = new FileInfo(f);
+                bool prot = IsProtected(fullF) || !IsConfigExtension(fullF);
+                entries.Add(new
+                {
+                    name = info.Name,
+                    type = "file",
+                    size = info.Length,
+                    modified = info.LastWriteTimeUtc.ToString("yyyy-MM-dd HH:mm:ss"),
+                    @protected = prot
+                });
+            }
+            catch { /* 跳过悬空链接、无权限或瞬态消失项 */ }
         }
 
         return new
@@ -246,9 +254,11 @@ public static class FileService
     {
         string full = PreflightWrite(root, relPath);
 
-        if (content != null && content.Length > MaxWriteBytes)
-            throw new InvalidOperationException(Localization.F("内容过大（{0} 字符 > 上限 {1}），拒绝写入",
-                "Content is too large ({0} characters > limit {1}); write refused", content.Length, MaxWriteBytes));
+        string safeContent = content ?? "";
+        int utf8Bytes = System.Text.Encoding.UTF8.GetByteCount(safeContent);
+        if (utf8Bytes > MaxWriteBytes)
+            throw new InvalidOperationException(Localization.F("内容过大（{0} 字节 > 上限 {1}），拒绝写入",
+                "Content is too large ({0} bytes > limit {1}); write refused", utf8Bytes, MaxWriteBytes));
 
         string dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -256,13 +266,13 @@ public static class FileService
 
         lock (WriteLock)
         {
-            File.WriteAllText(full, content ?? "", System.Text.Encoding.UTF8);
+            File.WriteAllText(full, safeContent, System.Text.Encoding.UTF8);
         }
 
         return new
         {
             path = relPath,
-            bytes = (content ?? "").Length
+            bytes = utf8Bytes
         };
     }
 
@@ -400,11 +410,21 @@ public static class FileService
         lock (WriteLock)
         {
             string tmp = full + ".sldtmp";
-            File.WriteAllBytes(tmp, bytes);
-            if (File.Exists(full))
-                File.Replace(tmp, full, null);
-            else
-                File.Move(tmp, full);
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(tmp))
+                throw new InvalidOperationException(Localization.SymlinkForbidden);
+            try
+            {
+                File.WriteAllBytes(tmp, bytes);
+                if (File.Exists(full))
+                    File.Replace(tmp, full, null);
+                else
+                    File.Move(tmp, full);
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* 清理失败忽略 */ }
+                throw;
+            }
         }
 
         return new

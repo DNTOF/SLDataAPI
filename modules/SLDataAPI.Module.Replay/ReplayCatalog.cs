@@ -465,17 +465,35 @@ public sealed class ReplayCatalog
                         continue;
 
                     JObject obj;
-                    try { obj = ParseJObjectRaw(line); }
-                    catch { continue; }
+                    long tMs;
+                    int pid;
+                    bool isLeave;
+                    bool isKf;
+                    try
+                    {
+                        obj = ParseJObjectRaw(line);
+                        JToken? tTok = obj["t_ms"];
+                        if (tTok != null && tTok.Type != JTokenType.Null && tTok.Type != JTokenType.Integer)
+                            continue;
+                        tMs = tTok != null && tTok.Type == JTokenType.Integer ? tTok.Value<long>() : 0L;
 
-                    long tMs = obj["t_ms"]?.Value<long?>() ?? 0L;
+                        JToken? pTok = obj["player_id"];
+                        if (pTok != null && pTok.Type != JTokenType.Null && pTok.Type != JTokenType.Integer)
+                            continue;
+                        pid = pTok != null && pTok.Type == JTokenType.Integer ? pTok.Value<int>() : 0;
+
+                        JToken? evTok = obj["event"];
+                        isLeave = evTok != null && evTok.Type == JTokenType.String &&
+                                  string.Equals(evTok.Value<string>(), "leave", StringComparison.Ordinal);
+                        isKf = obj["kf"]?.Type == JTokenType.Boolean && obj["kf"]!.Value<bool>();
+                    }
+                    catch
+                    {
+                        continue;
+                    }
 
                     if (!seedsFlushed)
                     {
-                        int pid = obj["player_id"]?.Value<int?>() ?? 0;
-                        bool isLeave = string.Equals(obj["event"]?.Value<string>(), "leave", StringComparison.Ordinal);
-                        bool isKf = obj["kf"]?.Type == JTokenType.Boolean && obj["kf"]!.Value<bool>();
-
                         if (tMs < fromMs)
                         {
                             if (pid > 0)

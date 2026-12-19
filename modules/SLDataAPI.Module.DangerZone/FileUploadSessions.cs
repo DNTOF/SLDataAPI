@@ -34,6 +34,8 @@ public sealed class FileUploadSessions
 
     public FileUploadSessions(int maxBytes, Func<DateTime>? clock = null)
     {
+        if (maxBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
         _maxBytes = maxBytes;
         _clock = clock ?? (() => DateTime.UtcNow);
     }
@@ -76,8 +78,9 @@ public sealed class FileUploadSessions
     }
 
     /// <summary>追加一块；返回追加后的总字节数。offset 必须等于已接收字节数。</summary>
-    public long Append(string uploadId, string actor, string path, long offset, byte[] chunk)
+    public long Append(string uploadId, string actor, string path, long offset, byte[]? chunk)
     {
+        byte[] data = chunk ?? Array.Empty<byte>();
         lock (_lock)
         {
             SweepUnlocked();
@@ -85,13 +88,13 @@ public sealed class FileUploadSessions
             if (offset != s.Data.Length)
                 throw new ArgumentException(Localization.F("offset 不连续：期望 {0}，收到 {1}",
                     "offset is not contiguous: expected {0}, got {1}", s.Data.Length, offset));
-            if (s.Data.Length + chunk.Length > _maxBytes)
+            if (s.Data.Length + data.Length > _maxBytes)
             {
-                Remove(uploadId);
+                RemoveUnlocked(uploadId);
                 throw new InvalidOperationException(Localization.F("上传内容过大（> 上限 {0} 字节），会话已作废",
                     "Upload content is too large (> limit {0} bytes); the session was invalidated", _maxBytes));
             }
-            s.Data.Write(chunk, 0, chunk.Length);
+            s.Data.Write(data, 0, data.Length);
             s.LastTouched = _clock();
             return s.Data.Length;
         }
@@ -105,7 +108,7 @@ public sealed class FileUploadSessions
             SweepUnlocked();
             var s = GetOwnedUnlocked(uploadId, actor, path);
             byte[] bytes = s.Data.ToArray();
-            _sessions.Remove(uploadId);
+            RemoveUnlocked(uploadId);
             if (!string.IsNullOrWhiteSpace(expectedSha256) &&
                 !string.Equals(Sha256Hex(bytes), expectedSha256!.Trim(), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(Localization.T("sha256 校验失败：上传内容与声明不一致，未写入",
@@ -114,25 +117,40 @@ public sealed class FileUploadSessions
         }
     }
 
-    /// <summary>调用方主动取消：仅能取消自己（同一 actor）的会话。</summary>
+    /// <summary>调用方主动取消：仅能取消自己（同一 actor）且未过期的会话。</summary>
     public bool Abort(string uploadId, string actor)
     {
         lock (_lock)
         {
+            SweepUnlocked();
             if (_sessions.TryGetValue(uploadId ?? "", out var s) && string.Equals(s.Actor, actor ?? "", StringComparison.Ordinal))
-                return _sessions.Remove(uploadId!);
+                return RemoveUnlocked(uploadId!);
             return false;
         }
     }
 
     public bool Remove(string uploadId)
     {
-        lock (_lock) return _sessions.Remove(uploadId ?? "");
+        lock (_lock) return RemoveUnlocked(uploadId ?? "");
     }
 
     public void Clear()
     {
-        lock (_lock) _sessions.Clear();
+        lock (_lock)
+        {
+            foreach (var s in _sessions.Values)
+                s.Data.Dispose();
+            _sessions.Clear();
+        }
+    }
+
+    private bool RemoveUnlocked(string uploadId)
+    {
+        if (!_sessions.TryGetValue(uploadId, out var s))
+            return false;
+        _sessions.Remove(uploadId);
+        s.Data.Dispose();
+        return true;
     }
 
     public static string Sha256Hex(byte[] data)
@@ -150,7 +168,7 @@ public sealed class FileUploadSessions
             throw new ArgumentException(Localization.T("upload_id 不存在或已过期", "upload_id does not exist or has expired"));
         if (!string.Equals(s.Actor, actor ?? "", StringComparison.Ordinal))
             throw new ArgumentException(Localization.T("upload_id 不属于当前 Key", "upload_id does not belong to the current key"));
-        if (!string.Equals(s.Path, NormalizePath(path), StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(s.Path, NormalizePath(path), FileSandbox.DefaultPathComparison))
             throw new ArgumentException(Localization.T("upload_id 与 path 不匹配", "upload_id does not match path"));
         return s;
     }
@@ -163,7 +181,7 @@ public sealed class FileUploadSessions
             if (now - kv.Value.LastTouched > Ttl)
                 (dead ??= new List<string>()).Add(kv.Key);
         if (dead != null)
-            foreach (var k in dead) _sessions.Remove(k);
+            foreach (var k in dead) RemoveUnlocked(k);
     }
 
     private static string NormalizePath(string? p) => (p ?? "").Replace('\\', '/').Trim('/');

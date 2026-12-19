@@ -238,9 +238,7 @@ public static class ReplayRecorder
             List<Dictionary<string, object?>>? rooms = null;
             try { rooms = map?.ExportRooms(); } catch { }
             List<object>? generators = null;
-#if SCPSL15
-            try { generators = ScpSl15FacilityProbe.CollectGeneratorsForExport(); } catch { }
-#endif
+            try { generators = FacilityProbe.CollectGeneratorsForExport(); } catch { }
             int seed = 0;
             try { seed = map?.ReadSeed() ?? 0; } catch { }
 
@@ -326,7 +324,7 @@ public static class ReplayRecorder
                 string? roomObjName = null;
                 Room? room = null;
                 double x = 0.0, zCoord = 0.0, yaw = 0.0;
-                bool isVehicle = ScpSl15EntityBridge.TryGetChaosCarState(
+                bool isVehicle = DataCollector.TryGetChaosCarState(
                     p, includeDriver: false, out _, out var carPos, out var carYaw, out var carRoom, out var carZone, roleCode);
 
                 if (isVehicle)
@@ -340,27 +338,21 @@ public static class ReplayRecorder
                 else
                 {
                     UnityEngine.Vector3 playerPos = UnityEngine.Vector3.zero;
-#if SCPSL15
                     bool hasPlayerPos = false;
-#endif
                     try
                     {
                         playerPos = p.Position;
                         x = playerPos.x;
                         zCoord = playerPos.z;
-#if SCPSL15
                         hasPlayerPos = true;
-#endif
                     }
                     catch { }
 
                     try { room = p.Room; } catch { }
-#if SCPSL15
                     if (room == null && alive && hasPlayerPos)
                     {
-                        ScpSl15FacilityProbe.TryResolveRoomAtPosition(playerPos, out room);
+                        FacilityProbe.TryResolveRoomAtPosition(playerPos, out room);
                     }
-#endif
 
                     try
                     {
@@ -394,7 +386,7 @@ public static class ReplayRecorder
                     }
                 }
 
-                string? disguiseRole = isVehicle ? null : ScpSl15EntityBridge.TryGetScp953DisguiseRole(p, roleCode);
+                string? disguiseRole = isVehicle ? null : DataCollector.TryGetScp953DisguiseRole(p, roleCode);
 
                 list.Add(new ReplayPlayerSample(
                     playerId: playerId,

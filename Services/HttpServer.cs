@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -37,6 +38,7 @@ public class HttpServer
     // 的接收超时（每 29s 发 1 字节即可无限占用连接），必须用总时限兜底。
     // 只约束"读请求"阶段，不影响控制端点最长 5s 的主线程派发与响应写出。
     private const int RequestDeadlineMs = 15000;
+    private const int StandardHttpBodyLimitBytes = 65_536;
 
     private static int _queryTokenDeprecationLogged;
 
@@ -178,7 +180,7 @@ public class HttpServer
                             }
                         if (headEnd < 0)
                         {
-                            SendJsonPublic(stream, 431, ErrPublic(Localization.T("请求头过大或格式非法", "Request headers too large or malformed"), Localization.CodeRequestHeaderTooLarge));
+                            SendJsonPublic(stream, 431, ErrPublic(Localization.B(32), Localization.CodeRequestHeaderTooLarge));
                             return;
                         }
 
@@ -186,7 +188,7 @@ public class HttpServer
                         string[] headLines = headText.Split('\n');
                         if (headLines.Length == 0)
                         {
-                            SendJsonPublic(stream, 400, ErrPublic(Localization.T("bad request", "bad request"), Localization.CodeBadRequest));
+                            SendJsonPublic(stream, 400, ErrPublic(Localization.B(33), Localization.CodeBadRequest));
                             return;
                         }
 
@@ -194,7 +196,7 @@ public class HttpServer
                         var parts = requestLine.Split(' ');
                         if (parts.Length < 2)
                         {
-                            SendJsonPublic(stream, 400, ErrPublic(Localization.T("bad request", "bad request"), Localization.CodeBadRequest));
+                            SendJsonPublic(stream, 400, ErrPublic(Localization.B(33), Localization.CodeBadRequest));
                             return;
                         }
 
@@ -273,7 +275,7 @@ public class HttpServer
 
                         // ---- 读请求体（Content-Length 严格校验；普通请求上限 64 KiB，危险区 write/write_chunk 经预检后受 danger_max_body_bytes 约束） ----
                         headers.TryGetValue("Content-Length", out string? rawContentLength);
-                        if (!DangerLimits.TryParseHttpContentLength(
+                        if (!TryParseHttpContentLength(
                                 rawContentLength,
                                 hasDuplicateContentLength,
                                 hasTransferEncoding,
@@ -286,34 +288,52 @@ public class HttpServer
                         }
 
                         bool allowLargeDangerUpload = false;
-                        if (contentLength > DangerLimits.StandardHttpBodyLimitBytes)
+                        if (contentLength > StandardHttpBodyLimitBytes)
                         {
-                            if (!DangerLimits.IsLargeBodyDangerPath(path))
+                            var dz = SLDataApiModuleHost.DangerZone;
+                            if (dz == null)
+                            {
+                                if (SLDataApiModuleHost.IsDangerZonePath(path))
+                                {
+                                    if (!TryPrecheckControlGate(stream, remoteIp, method, headers, out _))
+                                        return;
+                                    var (st503, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+                                    SendJsonPublic(stream, st503, body503);
+                                    return;
+                                }
+                                SendJsonPublic(stream, 413, ErrPublic(
+                                    Localization.PayloadTooLargeWithLimit(StandardHttpBodyLimitBytes),
+                                    Localization.CodePayloadTooLarge,
+                                    CodeData(Localization.CodePayloadTooLarge, "limit_bytes", StandardHttpBodyLimitBytes)));
+                                return;
+                            }
+
+                            if (!dz.IsLargeBodyDangerPath(path))
                             {
                                 SendJsonPublic(stream, 413, ErrPublic(
-                                    Localization.PayloadTooLargeWithLimit(DangerLimits.StandardHttpBodyLimitBytes),
+                                    Localization.PayloadTooLargeWithLimit(StandardHttpBodyLimitBytes),
                                     Localization.CodePayloadTooLarge,
-                                    CodeData(Localization.CodePayloadTooLarge, "limit_bytes", DangerLimits.StandardHttpBodyLimitBytes)));
+                                    CodeData(Localization.CodePayloadTooLarge, "limit_bytes", StandardHttpBodyLimitBytes)));
                                 return;
                             }
 
                             // 仅在危险区文件写入先通过 control_enabled / transport / auth / POST / DangerZoneGate 后才校验大请求体上限（防止未鉴权内存 DoS）
                             if (!TryPrecheckControlGate(stream, remoteIp, method, headers, out var prePrincipal) || prePrincipal == null)
                                 return;
-                            DangerZoneDecision preGate = ControlController.EvaluateDangerZone(
+                            DangerGateResult preGate = dz.EvaluateGate(
                                 path, _config, authenticated: true, isNativeTls: isTls, isRoot: prePrincipal.IsRoot);
                             if (!preGate.Allowed)
                             {
-                                SLDataApiModuleHost.DangerZone?.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
+                                dz.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
                                 LogNoiseService.Warn(remoteIp, "gate:" + preGate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={prePrincipal.Id} template={prePrincipal.Template} tls={isTls} code={preGate.Code} path={path}");
                                 SendJsonPublic(stream, preGate.Status, ErrPublic(preGate.Message, preGate.Code, CodeData(preGate.Code)));
                                 return;
                             }
-                            int maxDangerBody = DangerLimits.ClampBodyBytes(_config.DangerMaxBodyBytes);
+                            int maxDangerBody = dz.ClampMaxBodyBytes(_config.DangerMaxBodyBytes);
                             if (contentLength > maxDangerBody)
                             {
                                 string tooLargeMsg = Localization.PayloadTooLargeWithLimit(maxDangerBody);
-                                SLDataApiModuleHost.DangerZone?.RecordAudit(
+                                dz.RecordAudit(
                                     prePrincipal.Id,
                                     remoteIp,
                                     path,
@@ -388,6 +408,12 @@ public class HttpServer
                                 SendJsonPublic(stream, st, body503, omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
                                 return;
                             }
+                            if (SLDataApiModuleHost.DangerZone == null)
+                            {
+                                var (st, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+                                SendJsonPublic(stream, st, body503, omitBody: string.Equals(method, "HEAD", StringComparison.Ordinal));
+                                return;
+                            }
                             if (rp.TryHandleHttpStream(stream, method, path, query, headers, remoteIp, _config, isTls))
                                 return;
                         }
@@ -405,6 +431,67 @@ public class HttpServer
         {
             Gate.Release();
         }
+    }
+
+    private static bool TryParseHttpContentLength(
+        string? rawContentLength,
+        bool hasDuplicateContentLength,
+        bool hasTransferEncoding,
+        int trailingBytesInHeadBuffer,
+        out long contentLength,
+        out string errorMessage)
+    {
+        contentLength = 0;
+        errorMessage = "";
+
+        if (hasTransferEncoding)
+        {
+            errorMessage = Localization.B(34);
+            return false;
+        }
+
+        if (hasDuplicateContentLength)
+        {
+            errorMessage = Localization.B(35);
+            return false;
+        }
+
+        if (rawContentLength == null)
+        {
+            if (trailingBytesInHeadBuffer > 0)
+            {
+                errorMessage = Localization.B(36);
+                return false;
+            }
+            return true;
+        }
+
+        string trimmed = rawContentLength.Trim();
+        if (trimmed.Length == 0 || !IsAllAsciiDigits(trimmed))
+        {
+            errorMessage = Localization.B(37);
+            return false;
+        }
+
+        if (long.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out long parsed))
+        {
+            contentLength = parsed;
+            return true;
+        }
+
+        contentLength = long.MaxValue;
+        return true;
+    }
+
+    private static bool IsAllAsciiDigits(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c < '0' || c > '9')
+                return false;
+        }
+        return true;
     }
 
     /// <summary>在缓冲区内找 \r\n\r\n（请求头结束标记），找不到返回 -1。</summary>
@@ -461,12 +548,9 @@ public class HttpServer
 
                 // Authoritative full list: use latest main-thread snapshot from DataCollector.
                 var snapAp = DataCollector.CachedData?.adapted_plugins ?? PluginEndpointRegistry.Snapshot(includeLiveStatus: false);
-                SendJsonPublic(stream, 200, Newtonsoft.Json.JsonConvert.SerializeObject(new
-                {
-                    success = true,
-                    adapted_plugins = snapAp,
-                    lang = Localization.Language,
-                }));
+                SendJsonPublic(stream, 200, Newtonsoft.Json.JsonConvert.SerializeObject(new Dictionary<string, object?> { ["success"] = true,
+                ["adapted_plugins"] = snapAp,
+                ["lang"] = Localization.Language }));
                 return;
             }
 
@@ -481,7 +565,7 @@ public class HttpServer
                 string[] segs = rest.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
                 if (segs.Length != 2)
                 {
-                    SendJsonPublic(stream, 404, ErrPublic(Localization.T("路径不存在（需要 /plugins/<plugin_id>/<route>）", "Path not found (expected /plugins/<plugin_id>/<route>)"), Localization.CodeNotFound));
+                    SendJsonPublic(stream, 404, ErrPublic(Localization.B(38), Localization.CodeNotFound));
                     return;
                 }
 
@@ -491,7 +575,7 @@ public class HttpServer
                 // Path traversal / charset guards also inside HandleRouteOnMainThread
                 if (pluginId.Contains("..") || routePath.Contains(".."))
                 {
-                    SendJsonPublic(stream, 400, ErrPublic(Localization.T("invalid path", "invalid path"), Localization.CodeInvalidArgument));
+                    SendJsonPublic(stream, 400, ErrPublic(Localization.B(39), Localization.CodeInvalidArgument));
                     return;
                 }
 
@@ -503,7 +587,7 @@ public class HttpServer
                 if (routeEx != null)
                 {
                     Log.Warn($"[SLDataAPI] adapted route dispatch failed: {routeEx.Message}");
-                    SendJsonPublic(stream, 504, ErrPublic(Localization.T("route timeout or dispatch failed", "route timeout or dispatch failed"), Localization.CodeTimeout));
+                    SendJsonPublic(stream, 504, ErrPublic(Localization.B(40), Localization.CodeTimeout));
                     return;
                 }
 
@@ -514,7 +598,7 @@ public class HttpServer
                 }
 
                 SendJsonPublic(stream, st, string.IsNullOrEmpty(routeBody)
-                    ? ErrPublic(Localization.T("empty", "empty"), "empty_response")
+                    ? ErrPublic(Localization.B(41), "empty_response")
                     : EnsureRootLang(routeBody));
                 return;
             }
@@ -525,7 +609,7 @@ public class HttpServer
                 if (!TryPrecheckControlGate(stream, remoteIp, method, headers, out var principal))
                     return;
 
-                if (DangerZoneGate.IsAuthOnlyPath(path))
+                if (SLDataApiModuleHost.IsAuthOnlyPath(path))
                 {
                     // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控；
                     // 仍先做 JSON 对象规范化校验，杜绝畸形或非对象请求体进入控制器。
@@ -536,9 +620,15 @@ public class HttpServer
                     }
                     body = normalizedAuthBody;
                 }
-                else if (DangerZoneGate.IsDangerZonePath(path))
+                else if (SLDataApiModuleHost.IsDangerZonePath(path))
                 {
-                    DangerZoneDecision gate = ControlController.EvaluateDangerZone(
+                    if (SLDataApiModuleHost.DangerZone == null)
+                    {
+                        var (st503, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+                        SendJsonPublic(stream, st503, body503);
+                        return;
+                    }
+                    DangerGateResult gate = SLDataApiModuleHost.EvaluateDangerGate(
                         path, _config, authenticated: principal != null, isNativeTls: isTls, isRoot: principal?.IsRoot == true);
                     if (!gate.Allowed)
                     {
@@ -600,7 +690,7 @@ public class HttpServer
         principal = null;
         if (!_config.ControlEnabled)
         {
-            SendJsonPublic(stream, 404, ErrPublic(Localization.T("控制接口未启用", "Control API is disabled"), Localization.CodeNotFound));
+            SendJsonPublic(stream, 404, ErrPublic(Localization.B(42), Localization.CodeNotFound));
             return false;
         }
         // 传输方式互斥（control_transport）：ws 模式下 HTTP 控制端点整体禁用。
@@ -618,7 +708,7 @@ public class HttpServer
         }
         if (method != "POST")
         {
-            SendJsonPublic(stream, 405, ErrPublic(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
+            SendJsonPublic(stream, 405, ErrPublic(Localization.B(43), Localization.CodeMethodNotAllowed));
             return false;
         }
         return true;
@@ -635,7 +725,7 @@ public class HttpServer
         SendJsonPublic(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
         {
             success = false,
-            message = Localization.T("控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled"),
+            message = Localization.B(44),
             data = CodeData("transport_mismatch", "use", "ws"),
             code = "transport_mismatch",
         }));
@@ -645,7 +735,7 @@ public class HttpServer
     {
         if (method != "GET")
         {
-            SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+            SendJsonPublic(stream, 405, ErrPublic(Localization.B(45), Localization.CodeMethodNotAllowed));
             return false;
         }
         return TryAuthorizeDataPlane(stream, remoteIp, query, headers, logTag);
@@ -661,7 +751,7 @@ public class HttpServer
         if (!ControlAuth.IsAcceptableVerifyToken(_config.VerifyToken))
         {
             SendJsonPublic(stream, 503, ErrPublic(
-                Localization.T("数据接口已关闭：verify_token 未设置为强随机值（禁止出厂默认/空/弱口令）。请修改 config.yml 后重启。", "Data API is disabled: verify_token is not a strong random value (factory default, empty, and weak values are rejected). Update config.yml and restart."), Localization.CodeTokenNotConfigured));
+                Localization.B(46), Localization.CodeTokenNotConfigured));
             return false;
         }
 

@@ -221,22 +221,21 @@ public static class ControlAuth
 
         if (IsLocked(ip, table, out var remaining, trustedProxies))
         {
-            error = Localization.F("该来源已因多次鉴权失败被临时锁定，请 {0} 秒后重试",
-                "This source is temporarily locked after repeated authentication failures; retry in {0} seconds",
+            error = Localization.BF(9,
                 Math.Ceiling(remaining.TotalSeconds));
             return false;
         }
 
         if (string.IsNullOrEmpty(configuredToken))
         {
-            error = Localization.T("服务端未配置访问令牌", "Access token is not configured on the server");
+            error = Localization.B(105);
             return false;
         }
 
         if (!SecureEquals(providedToken ?? string.Empty, configuredToken))
         {
             RegisterFailure(ip, table, trustedProxies);
-            error = Localization.T("token 错误或缺失", "Token is incorrect or missing");
+            error = Localization.B(106);
             return false;
         }
 

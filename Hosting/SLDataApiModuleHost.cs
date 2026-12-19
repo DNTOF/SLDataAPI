@@ -16,12 +16,17 @@ using SLDataAPI.Services;
 namespace SLDataAPI.Modules;
 
 /// <summary>
-/// SLDataAPI 仓内模块宿主：负责发现、加载、管理仓内独立子模块（DangerZone / Replay / DisplayKit / Map / SlPlayer / WebDav）
+/// SLDataAPI 仓内模块宿主：负责发现、加载、管理仓内独立子模块（DangerZone / Replay / DisplayKit / Map / SlPlayer / WebDav / Reports）
 /// 的生命周期与能力钩子；模块未加载时为 Core 提供统一的 503 module_not_loaded 响应与安全降级。
 /// </summary>
 public static class SLDataApiModuleHost
 {
     public const string CodeModuleNotLoaded = "module_not_loaded";
+    public const string DangerZoneRootPath = "/control/danger";
+    public const string DangerZonePrefixPath = "/control/danger/";
+    public const string DangerStatusPath = "/control/danger/status";
+    public const string WhoAmIPath = "/control/whoami";
+    public const string FilesPrefixPath = "/control/files/";
 
     private static readonly object Gate = new();
     private static readonly Dictionary<string, ISLDataApiModule> ModulesById =
@@ -33,6 +38,7 @@ public static class SLDataApiModuleHost
     private static volatile IMapModule? _map;
     private static volatile ISlPlayerModule? _slPlayer;
     private static volatile IWebDavModule? _webDav;
+    private static volatile IReportsModule? _reports;
     private static SLDataApiModuleContext? _lastContext;
 
     public static IDangerZoneModule? DangerZone => _dangerZone;
@@ -41,6 +47,7 @@ public static class SLDataApiModuleHost
     public static IMapModule? Map => _map;
     public static ISlPlayerModule? SlPlayer => _slPlayer;
     public static IWebDavModule? WebDav => _webDav;
+    public static IReportsModule? Reports => _reports;
 
     /// <summary>注册一个仓内模块实例；若宿主已初始化则立即调用其 Initialize。</summary>
     public static bool Register(ISLDataApiModule module)
@@ -61,6 +68,7 @@ public static class SLDataApiModuleHost
             if (module is IMapModule map) _map = map;
             if (module is ISlPlayerModule slp) _slPlayer = slp;
             if (module is IWebDavModule wd) _webDav = wd;
+            if (module is IReportsModule rep) _reports = rep;
             ctx = _lastContext;
         }
 
@@ -99,6 +107,7 @@ public static class SLDataApiModuleHost
             if (ReferenceEquals(_map, removed)) _map = null;
             if (ReferenceEquals(_slPlayer, removed)) _slPlayer = null;
             if (ReferenceEquals(_webDav, removed)) _webDav = null;
+            if (ReferenceEquals(_reports, removed)) _reports = null;
         }
 
         try { removed.Shutdown(); }
@@ -232,8 +241,14 @@ public static class SLDataApiModuleHost
         try { _replay?.OnRoundEnded(); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] Replay OnRoundEnded 异常: {ex.Message}"); }
     }
 
+    public static void OnPlayerJoined(Player player)
+    {
+        try { _reports?.OnPlayerJoined(player); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] Reports OnPlayerJoined 异常: {ex.Message}"); }
+    }
+
     public static void OnPlayerLeft(Player player)
     {
+        try { _reports?.OnPlayerLeft(player); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] Reports OnPlayerLeft 异常: {ex.Message}"); }
         try { _displayKit?.OnPlayerLeft(player); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] DisplayKit OnPlayerLeft 异常: {ex.Message}"); }
     }
 
@@ -258,6 +273,7 @@ public static class SLDataApiModuleHost
             _map = null;
             _slPlayer = null;
             _webDav = null;
+            _reports = null;
             _lastContext = null;
         }
 
@@ -279,17 +295,69 @@ public static class SLDataApiModuleHost
 
     public static object GetStatusSnapshot()
     {
-        return new
+        return new Dictionary<string, object?> { ["loaded"] = GetLoadedModuleIds(),
+                ["danger_zone"] = _dangerZone != null,
+                ["replay"] = _replay != null,
+                ["display_kit"] = _displayKit != null,
+                ["map"] = _map != null,
+                ["slplayer"] = _slPlayer != null,
+                ["webdav"] = _webDav != null,
+                ["webdav_enabled"] = _webDav?.IsEnabled == true,
+                ["reports"] = _reports != null };
+    }
+
+    /// <summary>路径是否属于危险区命名空间（/control/danger 或 /control/danger/*）。</summary>
+    public static bool IsDangerZonePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        string p = path!.Trim();
+        return p.Equals(DangerZoneRootPath, StringComparison.OrdinalIgnoreCase) ||
+               p.StartsWith(DangerZonePrefixPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>仅需鉴权（任意有效 API Key）即可调用的探测端点：/control/danger/status 与 /control/whoami。</summary>
+    public static bool IsAuthOnlyPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        string p = path!.Trim();
+        return p.Equals(DangerStatusPath, StringComparison.OrdinalIgnoreCase) ||
+               p.Equals(WhoAmIPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>路径是否需要走危险区门控（危险区命名空间且不是仅需鉴权的探测端点）。</summary>
+    public static bool RequiresDangerGate(string? path) =>
+        IsDangerZonePath(path) && !IsAuthOnlyPath(path);
+
+    /// <summary>路径是否属于文件管理命名空间（/control/files/*）。</summary>
+    public static bool IsFileManagementPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        return path!.Trim().StartsWith(FilesPrefixPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>委托 DangerZone 模块评估危险区门控；模块未加载时 fail-closed 返回 503 module_not_loaded。</summary>
+    public static DangerGateResult EvaluateDangerGate(
+        string path,
+        Config? config,
+        bool authenticated,
+        bool isNativeTls,
+        bool isRoot)
+    {
+        var dz = _dangerZone;
+        if (dz == null)
         {
-            loaded = GetLoadedModuleIds(),
-            danger_zone = _dangerZone != null,
-            replay = _replay != null,
-            display_kit = _displayKit != null,
-            map = _map != null,
-            slplayer = _slPlayer != null,
-            webdav = _webDav != null,
-            webdav_enabled = _webDav?.IsEnabled == true,
-        };
+            string msg = Localization.BF(241,
+                "SLDataAPI.Module.DangerZone");
+            return new DangerGateResult(false, 503, CodeModuleNotLoaded, msg);
+        }
+
+        return dz.EvaluateGate(path, config, authenticated, isNativeTls, isRoot);
     }
 
     /// <summary>
@@ -297,9 +365,7 @@ public static class SLDataApiModuleHost
     /// </summary>
     public static (int status, string json) BuildModuleNotLoadedResponse(string moduleName, string? endpoint = null)
     {
-        string msg = Localization.F(
-            "模块 {0} 未加载，请安装对应模块或独立插件后再试",
-            "Module {0} is not loaded; install the corresponding module or standalone plugin",
+        string msg = Localization.BF(242,
             moduleName);
 
         string json = JsonConvert.SerializeObject(new ControlResponse
@@ -307,12 +373,9 @@ public static class SLDataApiModuleHost
             success = false,
             message = msg,
             code = CodeModuleNotLoaded,
-            data = new
-            {
-                code = CodeModuleNotLoaded,
-                module = moduleName,
-                endpoint = endpoint ?? "",
-            },
+            data = new Dictionary<string, object?> { ["code"] = CodeModuleNotLoaded,
+                ["module"] = moduleName,
+                ["endpoint"] = endpoint ?? "" },
         });
         return (503, json);
     }

@@ -86,9 +86,7 @@ public static class LogNoiseService
         if (_aggregator.TryTakeSummary(SummaryInterval, force, out int count, out int addrs, out TimeSpan span))
         {
             int minutes = Math.Max(1, (int)Math.Round(span.TotalMinutes));
-            Log.Info(Localization.F(
-                "[SLDataAPI][WsControl] 控制通道 {0} 分钟内建立 {1} 次，来自 {2} 个地址",
-                "[SLDataAPI][WsControl] Control channel: {1} connection(s) in {0} min from {2} address(es)",
+            Log.Info(Localization.BF(74,
                 minutes, count, addrs));
         }
     }
@@ -106,9 +104,7 @@ public static class LogNoiseService
 
         if (_firstSeenThrottle.TryAcquire("ws-first|" + remoteIp, FirstSeenWindow, out _))
         {
-            Log.Info(Localization.F(
-                "[SLDataAPI][WsControl] 新的控制通道来源 {0}（当前 {1}/{2}；后续连接仅输出聚合摘要）",
-                "[SLDataAPI][WsControl] Control channel from {0} (now {1}/{2}; later connections are summarized)",
+            Log.Info(Localization.BF(75,
                 remoteIp, current, max));
         }
     }
@@ -129,7 +125,7 @@ public static class LogNoiseService
         if (_warnThrottle.TryAcquire(key, WarnWindow, out int suppressed))
         {
             if (suppressed > 0)
-                message += Localization.F("（已抑制 {0} 条相同告警）", " ({0} identical warning(s) suppressed)", suppressed);
+                message += Localization.BF(76, suppressed);
             Log.Warn(message);
         }
     }

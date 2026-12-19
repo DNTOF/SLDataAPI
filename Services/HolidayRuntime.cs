@@ -181,12 +181,9 @@ public static class HolidayRuntime
     }
 
     /// <summary>节日状态快照（/control/map/status 的 holiday 段）。</summary>
-    public static object Snapshot() => new
-    {
-        active_holiday = HolidayFeatures.ActiveHoliday(),
-        game_version = HolidayFeatures.GameVersion(),
-        candy_pool = CandyPool(),
-        candy_kinds = CandyPoolKinds(),
-        test_override = HolidayGate.TestOverride,
-    };
+    public static object Snapshot() => new Dictionary<string, object?> { ["active_holiday"] = HolidayFeatures.ActiveHoliday(),
+                ["game_version"] = HolidayFeatures.GameVersion(),
+                ["candy_pool"] = CandyPool(),
+                ["candy_kinds"] = CandyPoolKinds(),
+                ["test_override"] = HolidayGate.TestOverride };
 }

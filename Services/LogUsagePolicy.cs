@@ -11,6 +11,34 @@ using Newtonsoft.Json.Linq;
 
 namespace SLDataAPI.Services;
 
+/// <summary>
+/// 危险区审计日志写入健康状态快照（纯值类型，不含任何错误文本以避免泄露路径信息）。
+/// </summary>
+public readonly struct DangerAuditHealthSnapshot
+{
+    public static DangerAuditHealthSnapshot Healthy => default;
+
+    public bool Active { get; }
+    public int FailureCount { get; }
+    public long TotalFailures { get; }
+    public DateTime? LastFailureUtc { get; }
+    public DateTime? LastSuccessUtc { get; }
+
+    public DangerAuditHealthSnapshot(
+        bool active,
+        int failureCount,
+        long totalFailures,
+        DateTime? lastFailureUtc,
+        DateTime? lastSuccessUtc)
+    {
+        Active = active;
+        FailureCount = active ? Math.Max(0, failureCount) : 0;
+        TotalFailures = Math.Max(0L, totalFailures);
+        LastFailureUtc = lastFailureUtc;
+        LastSuccessUtc = lastSuccessUtc;
+    }
+}
+
 /// <summary>单个日志分类的原始磁盘测量值。</summary>
 public readonly struct LogCategoryMeasurement
 {
@@ -251,21 +279,21 @@ public static class LogUsagePolicy
         {
             reasons.Add(ReasonTooLarge);
             codes.Add(CodeLogsTooLarge);
-            descParts.Add(Localization.T("总大小超出阈值", "total size exceeds limit"));
+            descParts.Add(Localization.B(77));
         }
 
         if (limits.FileCount > 0 && m.FileCount > limits.FileCount)
         {
             reasons.Add(ReasonTooManyFiles);
             codes.Add(CodeLogsTooManyFiles);
-            descParts.Add(Localization.T("文件数量超出阈值", "file count exceeds limit"));
+            descParts.Add(Localization.B(78));
         }
 
         if (limits.FileBytes > 0 && m.LargestFileBytes > limits.FileBytes)
         {
             reasons.Add(ReasonFileTooLarge);
             codes.Add(CodeLogsFileTooLarge);
-            descParts.Add(Localization.T("单个文件大小超出阈值", "single file size exceeds limit"));
+            descParts.Add(Localization.B(79));
         }
 
         DangerAuditHealthSnapshot? writeFailure = null;
@@ -280,9 +308,7 @@ public static class LogUsagePolicy
                 string lastText = h.LastFailureUtc.HasValue
                     ? h.LastFailureUtc.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
                     : "-";
-                descParts.Add(Localization.F(
-                    "危险区审计日志写入失败（连续 {0} 次，最近一次 UTC {1}；危险操作仍继续执行）",
-                    "danger audit log write failed ({0} consecutive, last at UTC {1}; danger operations continue)",
+                descParts.Add(Localization.BF(80,
                     h.FailureCount,
                     lastText));
             }
@@ -290,9 +316,7 @@ public static class LogUsagePolicy
 
         string message = reasons.Count == 0
             ? ""
-            : Localization.F(
-                "日志分类 {0} 触发占用告警：{1}",
-                "Log category {0} triggered usage warning: {1}",
+            : Localization.BF(81,
                 m.Category,
                 string.Join("; ", descParts));
 

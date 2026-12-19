@@ -86,8 +86,7 @@ public static class WsControlService
 
         if (method != "GET" || !WsFrameCodec.IsWebSocketUpgrade(headers))
         {
-            WriteHttpJson(stream, 400, Localization.T("该路径的 WebSocket 需要 GET 升级请求（Upgrade: websocket）；一次性调用请直接 POST /control/*",
-                "This WebSocket path requires a GET upgrade request (Upgrade: websocket); for one-shot calls, POST /control/* directly"),
+            WriteHttpJson(stream, 400, Localization.B(222),
                 errorCode: Localization.CodeBadRequest);
             return true;
         }
@@ -95,7 +94,7 @@ public static class WsControlService
         if (!config.ControlEnabled)
         {
             // 与 HTTP /control/* 的门控行为一致：未启用时一律 404
-            WriteHttpJson(stream, 404, Localization.T("控制接口未启用", "Control API is disabled"),
+            WriteHttpJson(stream, 404, Localization.B(42),
                 errorCode: Localization.CodeNotFound);
             return true;
         }
@@ -105,9 +104,8 @@ public static class WsControlService
         // data.code 是给上游平台的机器可读协商信号。
         if (!RuntimeSettings.IsWsTransport)
         {
-            WriteHttpJson(stream, 404, Localization.T("控制接口为 HTTP 模式（control_transport: http），WebSocket 未启用",
-                    "Control API is in HTTP mode (control_transport: http); WebSocket is disabled"),
-                new { code = "transport_mismatch", use = "http" }, errorCode: "transport_mismatch");
+            WriteHttpJson(stream, 404, Localization.B(223),
+                new Dictionary<string, object?> { ["code"] = "transport_mismatch", ["use"] = "http" }, errorCode: "transport_mismatch");
             return true;
         }
 
@@ -143,7 +141,7 @@ public static class WsControlService
         }
         if (!headers.TryGetValue("Sec-WebSocket-Key", out string? wsKey) || string.IsNullOrEmpty(wsKey))
         {
-            WriteHttpJson(stream, 400, Localization.T("缺少 Sec-WebSocket-Key", "Missing Sec-WebSocket-Key"),
+            WriteHttpJson(stream, 400, Localization.B(224),
                 errorCode: Localization.CodeBadRequest);
             return true;
         }
@@ -574,8 +572,8 @@ public static class WsControlService
                     for (int i = 0; i < 8; i++) len = (len << 8) | ext[i];
                 }
 
-                if (rsv) { CloseWithAsync(1002, Localization.T("不支持扩展位", "Unsupported reserved bits")); break; }
-                if (len > MaxMessageBytes) { CloseWithAsync(1009, Localization.T("消息过大", "Message too large")); break; }
+                if (rsv) { CloseWithAsync(1002, Localization.B(225)); break; }
+                if (len > MaxMessageBytes) { CloseWithAsync(1009, Localization.B(226)); break; }
 
                 var mask = new byte[4];
                 if (masked && ReadExact(mask, 4) < 4) break;
@@ -596,7 +594,7 @@ public static class WsControlService
                 if (opcode == 0xA) { LastActivity = DateTime.UtcNow; continue; }
 
                 // 数据帧：仅支持文本
-                if (opcode == 0x2) { CloseWithAsync(1003, Localization.T("仅支持文本帧", "Text frames only")); break; }
+                if (opcode == 0x2) { CloseWithAsync(1003, Localization.B(227)); break; }
                 if (opcode == 0x1)
                 {
                     fragments.Clear();
@@ -605,16 +603,16 @@ public static class WsControlService
                 }
                 else if (opcode == 0x0)
                 {
-                    if (messageOpcode < 0) { CloseWithAsync(1002, Localization.T("意外的续帧", "Unexpected continuation frame")); break; }
+                    if (messageOpcode < 0) { CloseWithAsync(1002, Localization.B(228)); break; }
                 }
-                else { CloseWithAsync(1002, Localization.T("未知 opcode", "Unknown opcode")); break; }
+                else { CloseWithAsync(1002, Localization.B(229)); break; }
 
                 fragments.AddRange(payload);
-                if (fragments.Count > MaxMessageBytes) { CloseWithAsync(1009, Localization.T("消息过大", "Message too large")); break; }
+                if (fragments.Count > MaxMessageBytes) { CloseWithAsync(1009, Localization.B(226)); break; }
                 // 分片滴流防护：组装中的消息超时（攻击者可夹 ping 帧保活绕过空闲超时）
                 if (messageOpcode >= 0 && (DateTime.UtcNow - messageStarted).TotalSeconds > MaxMessageAssemblySeconds)
                 {
-                    CloseWithAsync(1008, Localization.T("消息组装超时", "Message assembly timed out"));
+                    CloseWithAsync(1008, Localization.B(230));
                     break;
                 }
                 if (!fin) continue;
@@ -725,7 +723,7 @@ public static class WsControlService
             var arr = new JArray();
             var cfg = Plugin.Instance?.Config;
             if (cfg?.AdaptedPluginActions == true) arr.Add("adapted_actions");
-            if (cfg?.FileRootWs == true) arr.Add("file_chunks");
+            if (cfg?.FileRootWs == true && SLDataApiModuleHost.DangerZone != null) arr.Add("file_chunks");
             if (cfg?.RoundReplay == true) arr.Add("round_replay");
             return arr;
         }
@@ -736,7 +734,7 @@ public static class WsControlService
             try { msg = JObject.Parse(text); }
             catch
             {
-                SendError(Localization.T("消息不是合法 JSON", "Message is not valid JSON"), Localization.CodeBadRequest);
+                SendError(Localization.B(231), Localization.CodeBadRequest);
                 return;
             }
 
@@ -755,7 +753,7 @@ public static class WsControlService
                     }
                     if (!subPrincipal.Allows("ws:subscribe_events", wantWrite: false))
                     {
-                        SendError(Localization.T("API Key 未授权 ws:subscribe_events", "API key is not authorized for ws:subscribe_events"), Localization.CodeForbidden);
+                        SendError(Localization.B(232), Localization.CodeForbidden);
                         return;
                     }
                     EventsSubscribed = true;
@@ -772,8 +770,7 @@ public static class WsControlService
                     return;
 
                 default:
-                    SendError(Localization.F("未知消息类型: {0}（支持 ping / subscribe_events / call）",
-                            "Unknown message type: {0} (supported: ping / subscribe_events / call)", type),
+                    SendError(Localization.BF(233, type),
                         Localization.CodeInvalidArgument);
                     return;
             }
@@ -796,7 +793,7 @@ public static class WsControlService
             if (string.IsNullOrWhiteSpace(path) || !path.StartsWith("/control/", StringComparison.Ordinal))
             {
                 SendResult(reqId, ok: false, status: 400,
-                    message: Localization.T("path 必须是 /control/* 端点", "path must be a /control/* endpoint"),
+                    message: Localization.B(234),
                     code: Localization.CodeInvalidArgument);
                 return;
             }
@@ -804,8 +801,7 @@ public static class WsControlService
             if (!WsCallGate.TryEnter(ref _pendingCalls, MaxConcurrentCallsPerConnection))
             {
                 SendResult(reqId, ok: false, status: 429,
-                    message: Localization.F("并发调用过多（单连接上限 {0}）",
-                        "Too many concurrent calls (per-connection limit {0})", MaxConcurrentCallsPerConnection),
+                    message: Localization.BF(235, MaxConcurrentCallsPerConnection),
                     code: Localization.CodeTooManyRequests);
                 return;
             }
@@ -817,13 +813,21 @@ public static class WsControlService
                 return;
             }
 
-            if (DangerZoneGate.IsAuthOnlyPath(path))
+            if (SLDataApiModuleHost.IsAuthOnlyPath(path))
             {
                 // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控
             }
-            else if (DangerZoneGate.IsDangerZonePath(path))
+            else if (SLDataApiModuleHost.IsDangerZonePath(path))
             {
-                DangerZoneDecision gate = ControlController.EvaluateDangerZone(
+                if (SLDataApiModuleHost.DangerZone == null)
+                {
+                    var (st503, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+                    WsCallGate.Exit(ref _pendingCalls);
+                    JObject data503 = JObject.Parse(body503);
+                    SendResult(reqId, ok: false, status: st503, message: data503["message"]?.ToString(), data: data503, code: SLDataApiModuleHost.CodeModuleNotLoaded);
+                    return;
+                }
+                DangerGateResult gate = SLDataApiModuleHost.EvaluateDangerGate(
                     path, _config, authenticated: true, isNativeTls: _isTls, isRoot: livePrincipal.IsRoot);
                 if (!gate.Allowed)
                 {

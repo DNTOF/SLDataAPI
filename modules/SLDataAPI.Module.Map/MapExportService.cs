@@ -256,14 +256,12 @@ public static class MapExportService
         // ================= 5. 当前回合实际布局（验证用） =================
         result["actual_layout"] = MapLayoutService.ExportRooms();
 
-#if SCPSL15
         // ================= 6. SCP:SL 15.0 发电机（含地表应急发电机）与新增设施快照 =================
-        try { result["generators"] = ScpSl15FacilityProbe.CollectGeneratorsForExport(); }
+        try { result["generators"] = FacilityProbe.CollectGeneratorsForExport(); }
         catch (Exception ex) { result["generators_error"] = ex.Message; }
 
-        try { result["facilities_15"] = ScpSl15FacilityProbe.CollectSnapshot(); }
+        try { result["facilities_15"] = FacilityProbe.CollectSnapshot(); }
         catch (Exception ex) { result["facilities_15_error"] = ex.Message; }
-#endif
 
         return result;
     }

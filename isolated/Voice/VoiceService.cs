@@ -206,16 +206,14 @@ public static class VoiceService
         // SendingVoiceMessage 触发早于 ValidateReceive；回合结算阶段（RoundSummary.SummaryActive）
         // 除 Mimicry 外优先映射为 RoundSummary，非结算阶段满足 Intercom.CheckPerms 时映射为 Intercom；14.x 保持原值。
         byte effectiveChannel = (byte)msg.Channel;
-#if SCPSL15
         try
         {
             bool roundSummaryActive = global::RoundSummary.SummaryActive;
             bool intercomBroadcast = !roundSummaryActive && PlayerRoles.Voice.Intercom.CheckPerms(speaker, msg.Channel);
-            effectiveChannel = ScpSl15Compat.ResolveEffectiveVoiceChannel(
+            effectiveChannel = GameEntityLogic.ResolveEffectiveVoiceChannel(
                 (byte)msg.Channel, intercomBroadcast, roundSummaryActive);
         }
         catch { /* 忽略 */ }
-#endif
 
         float now = UnityEngine.Time.time;
 

@@ -9,7 +9,7 @@ using Xunit;
 
 namespace SLDataAPI.Features.Tests;
 
-public sealed class ScpSl15FacilityTests
+public sealed class FacilityLogicTests
 {
     private sealed class EmergencyGenerator
     {
@@ -37,7 +37,7 @@ public sealed class ScpSl15FacilityTests
     public void ComputeRoomLayoutRect_GridAlignedRoom_PreservesLegacyGridSnapping()
     {
         // LCZ 2x1 走廊：中心 (15.2, 30.1)，尺寸 (28.5, 14.2)，网格 15m -> 占 2x1 格 (30x15)，吸附到 (0, 30) 或 (0, 15)
-        var rect = ScpSl15FacilityLogic.ComputeRoomLayoutRect(
+        var rect = FacilityLogic.ComputeRoomLayoutRect(
             cx: 15.2, cz: 30.1, sizeX: 28.5, sizeZ: 14.2,
             hasBounds: true, gridScale: 15.0, notAlignedWithGrid: false);
 
@@ -51,7 +51,7 @@ public sealed class ScpSl15FacilityTests
     public void ComputeRoomLayoutRect_NotAlignedSurfaceRoom_UsesExactWorldspaceBounds()
     {
         // 15.0 地表 SzGarage / SzCassie：NotAlignedWithGrid=true，不再被 15m 网格吸附变形
-        var rect = ScpSl15FacilityLogic.ComputeRoomLayoutRect(
+        var rect = FacilityLogic.ComputeRoomLayoutRect(
             cx: 42.3, cz: -18.7, sizeX: 11.4, sizeZ: 8.6,
             hasBounds: true, gridScale: 15.0, notAlignedWithGrid: true);
 
@@ -66,7 +66,7 @@ public sealed class ScpSl15FacilityTests
     [Fact]
     public void ComputeRoomLayoutRect_NotAlignedWithoutBounds_FallsBackTo4x4()
     {
-        var rect = ScpSl15FacilityLogic.ComputeRoomLayoutRect(
+        var rect = FacilityLogic.ComputeRoomLayoutRect(
             cx: 10.0, cz: 20.0, sizeX: 0.0, sizeZ: 0.0,
             hasBounds: false, gridScale: 15.0, notAlignedWithGrid: true);
 
@@ -89,7 +89,7 @@ public sealed class ScpSl15FacilityTests
     [InlineData("VT01", new[] { "VT01", "LczGreenhouse2" })]
     public void ResolveRoomNameCandidates_Maps15SurfaceAndNewRoomAliases(string input, string[] expected)
     {
-        Assert.Equal(expected, ScpSl15Compat.ResolveRoomNameCandidates(input));
+        Assert.Equal(expected, GameEntityLogic.ResolveRoomNameCandidates(input));
     }
 
     [Theory]
@@ -103,7 +103,7 @@ public sealed class ScpSl15FacilityTests
     [InlineData(null, false)]
     public void Is15SurfaceRoomName_IdentifiesOnly15SurfaceRooms(string? name, bool expected)
     {
-        Assert.Equal(expected, ScpSl15Compat.Is15SurfaceRoomName(name));
+        Assert.Equal(expected, GameEntityLogic.Is15SurfaceRoomName(name));
     }
 
     // ────────────── EmergencyGenerator 分类、汇总与扩展字段 ──────────────
@@ -111,15 +111,15 @@ public sealed class ScpSl15FacilityTests
     [Fact]
     public void ClassifyAndSummarizeGenerators_SeparatesScp079AndEmergency()
     {
-        var (eType, isEm) = ScpSl15FacilityLogic.ClassifyGeneratorType("EmergencyGenerator");
+        var (eType, isEm) = FacilityLogic.ClassifyGeneratorType("EmergencyGenerator");
         Assert.Equal("EmergencyGenerator", eType);
         Assert.True(isEm);
 
-        var (sType, isScpEm) = ScpSl15FacilityLogic.ClassifyGeneratorType("Scp079Generator");
+        var (sType, isScpEm) = FacilityLogic.ClassifyGeneratorType("Scp079Generator");
         Assert.Equal("Scp079Generator", sType);
         Assert.False(isScpEm);
 
-        var summary = ScpSl15FacilityLogic.SummarizeGenerators(new[]
+        var summary = FacilityLogic.SummarizeGenerators(new[]
         {
             (IsEmergency: false, Engaged: true),
             (IsEmergency: false, Engaged: true),
@@ -138,13 +138,13 @@ public sealed class ScpSl15FacilityTests
     [Fact]
     public void TryReadEmergencyGeneratorExtra_ReadsPrivateStateAndReturnsNullForScp079()
     {
-        Assert.Null(ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(null));
-        Assert.Null(ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(new Scp079Generator()));
+        Assert.Null(FacilityLogic.TryReadEmergencyGeneratorExtra(null));
+        Assert.Null(FacilityLogic.TryReadEmergencyGeneratorExtra(new Scp079Generator()));
 
         var em = new EmergencyGenerator();
         em.SetState(warheadCountdown: true, forcedCountdown: false, wasActivated: true, time: 18.46f, target: 60.0f);
 
-        EmergencyGeneratorExtra? extra = ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(em);
+        EmergencyGeneratorExtra? extra = FacilityLogic.TryReadEmergencyGeneratorExtra(em);
         Assert.NotNull(extra);
         Assert.True(extra!.warhead_countdown);
         Assert.False(extra.forced_countdown);
@@ -169,17 +169,17 @@ public sealed class ScpSl15FacilityTests
     [InlineData(null, "other")]
     public void ClassifyDoorCategory_MapsAllLabApi12DoorWrappers(string? wrapperName, string expected)
     {
-        Assert.Equal(expected, ScpSl15FacilityLogic.ClassifyDoorCategory(wrapperName));
+        Assert.Equal(expected, FacilityLogic.ClassifyDoorCategory(wrapperName));
     }
 
     [Fact]
     public void ShouldSkipInBulkDoorScope_SkipsDummyAndIgnoreRaNonInteractable()
     {
-        Assert.True(ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope("DummyDoor", ignoreRemoteAdmin: false));
-        Assert.True(ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope("NonInteractableDoor", ignoreRemoteAdmin: true));
-        Assert.False(ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope("NonInteractableDoor", ignoreRemoteAdmin: false));
-        Assert.False(ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope("BulkheadDoor", ignoreRemoteAdmin: true));
-        Assert.False(ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope("Gate", ignoreRemoteAdmin: false));
+        Assert.True(FacilityLogic.ShouldSkipInBulkDoorScope("DummyDoor", ignoreRemoteAdmin: false));
+        Assert.True(FacilityLogic.ShouldSkipInBulkDoorScope("NonInteractableDoor", ignoreRemoteAdmin: true));
+        Assert.False(FacilityLogic.ShouldSkipInBulkDoorScope("NonInteractableDoor", ignoreRemoteAdmin: false));
+        Assert.False(FacilityLogic.ShouldSkipInBulkDoorScope("BulkheadDoor", ignoreRemoteAdmin: true));
+        Assert.False(FacilityLogic.ShouldSkipInBulkDoorScope("Gate", ignoreRemoteAdmin: false));
     }
 
     [Fact]
@@ -195,17 +195,17 @@ public sealed class ScpSl15FacilityTests
         };
 
         // 1. 既有 DoorName 优先
-        Assert.Equal(0, ScpSl15FacilityLogic.SelectDoorCandidateIndex("EzGateA", doors));
+        Assert.Equal(0, FacilityLogic.SelectDoorCandidateIndex("EzGateA", doors));
         // 2. 15.0 未映射门 NameTag 精确/子串命中
-        Assert.Equal(3, ScpSl15FacilityLogic.SelectDoorCandidateIndex("GARAGE_GATE", doors));
+        Assert.Equal(3, FacilityLogic.SelectDoorCandidateIndex("GARAGE_GATE", doors));
         // 3. ObjectName 命中 BulkDoor（无 NameTag）
-        Assert.Equal(4, ScpSl15FacilityLogic.SelectDoorCandidateIndex("BulkDoor", doors));
+        Assert.Equal(4, FacilityLogic.SelectDoorCandidateIndex("BulkDoor", doors));
         // 4. 按 15.0 地表房间别名 Garage -> SzGarage 回退：跳过 DummyDoor，优先 Gate（索引 3）
-        var roomCandidates = ScpSl15Compat.ResolveRoomNameCandidates("Garage");
-        Assert.Equal(3, ScpSl15FacilityLogic.SelectDoorCandidateIndex("Garage", doors, roomCandidates));
+        var roomCandidates = GameEntityLogic.ResolveRoomNameCandidates("Garage");
+        Assert.Equal(3, FacilityLogic.SelectDoorCandidateIndex("Garage", doors, roomCandidates));
         // 5. 按 15.0 检查点 C 房间名回退：命中 BulkheadDoor（索引 4）
-        var cCandidates = ScpSl15Compat.ResolveRoomNameCandidates("HczCheckpointC");
-        Assert.Equal(4, ScpSl15FacilityLogic.SelectDoorCandidateIndex("HczCheckpointC", doors, cCandidates));
+        var cCandidates = GameEntityLogic.ResolveRoomNameCandidates("HczCheckpointC");
+        Assert.Equal(4, FacilityLogic.SelectDoorCandidateIndex("HczCheckpointC", doors, cCandidates));
     }
 
     // ────────────── 回放 map.json 发电机字段向后兼容 ──────────────
@@ -259,15 +259,15 @@ public sealed class ScpSl15FacilityTests
     {
         var sp = new IntercomSpeakerInfo { nickname = "Alice", userid = "123@steam", player_id = 7 };
 
-        Assert.True(ScpSl15FacilityLogic.IsIntercomSpeakingState("Starting"));
-        Assert.True(ScpSl15FacilityLogic.IsIntercomSpeakingState("InUse"));
-        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState("Ready"));
-        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState("Cooldown"));
-        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState("NotFound"));
-        Assert.False(ScpSl15FacilityLogic.IsIntercomSpeakingState(null));
+        Assert.True(FacilityLogic.IsIntercomSpeakingState("Starting"));
+        Assert.True(FacilityLogic.IsIntercomSpeakingState("InUse"));
+        Assert.False(FacilityLogic.IsIntercomSpeakingState("Ready"));
+        Assert.False(FacilityLogic.IsIntercomSpeakingState("Cooldown"));
+        Assert.False(FacilityLogic.IsIntercomSpeakingState("NotFound"));
+        Assert.False(FacilityLogic.IsIntercomSpeakingState(null));
 
         // 正在播报：保留发言者与有效剩余秒数
-        var inUse = ScpSl15FacilityLogic.BuildIntercomStatus(
+        var inUse = FacilityLogic.BuildIntercomStatus(
             exists: true, state: "InUse", remainingTime: 14.26, bypassMode: false, overrideDisplayText: "LIVE", activeSpeaker: sp);
         Assert.True(inUse.exists);
         Assert.Equal("InUse", inUse.state);
@@ -279,7 +279,7 @@ public sealed class ScpSl15FacilityTests
         Assert.Equal(7, inUse.speaker.player_id);
 
         // 起呼阶段：in_use=false 但允许返回发言者
-        var starting = ScpSl15FacilityLogic.BuildIntercomStatus(
+        var starting = FacilityLogic.BuildIntercomStatus(
             exists: true, state: "Starting", remainingTime: 1.5, bypassMode: true, overrideDisplayText: null, activeSpeaker: sp);
         Assert.False(starting.in_use);
         Assert.True(starting.bypass_mode);
@@ -287,19 +287,19 @@ public sealed class ScpSl15FacilityTests
         Assert.NotNull(starting.speaker);
 
         // 冷却/就绪阶段：即使底层 _curSpeaker 残留旧引用，也必须屏蔽为 null
-        var cooldown = ScpSl15FacilityLogic.BuildIntercomStatus(
+        var cooldown = FacilityLogic.BuildIntercomStatus(
             exists: true, state: "Cooldown", remainingTime: 98.44, bypassMode: false, overrideDisplayText: "", activeSpeaker: sp);
         Assert.False(cooldown.in_use);
         Assert.Equal(98.4, cooldown.remaining_time);
         Assert.Null(cooldown.speaker);
 
-        var ready = ScpSl15FacilityLogic.BuildIntercomStatus(
+        var ready = FacilityLogic.BuildIntercomStatus(
             exists: true, state: "Ready", remainingTime: -3.2, bypassMode: false, overrideDisplayText: "", activeSpeaker: sp);
         Assert.Equal(0.0, ready.remaining_time);
         Assert.Null(ready.speaker);
 
         // 不存在或非有限值安全降级
-        var missing = ScpSl15FacilityLogic.BuildIntercomStatus(
+        var missing = FacilityLogic.BuildIntercomStatus(
             exists: false, state: "InUse", remainingTime: double.NaN, bypassMode: true, overrideDisplayText: "X", activeSpeaker: sp);
         Assert.False(missing.exists);
         Assert.Equal("NotFound", missing.state);
@@ -315,7 +315,7 @@ public sealed class ScpSl15FacilityTests
     [Fact]
     public void SummarizeLandlinePhones_CountsStatesAndClampsActiveUsers()
     {
-        var empty = ScpSl15FacilityLogic.SummarizeLandlinePhones(null, null);
+        var empty = FacilityLogic.SummarizeLandlinePhones(null, null);
         Assert.Equal(0, empty.total);
         Assert.Equal(0, empty.in_call);
         Assert.Equal(0, empty.ringing);
@@ -324,22 +324,22 @@ public sealed class ScpSl15FacilityTests
 
         var phones = new[]
         {
-            new ScpSl15LandlinePhoneEntry { name = "Gate A", state = "InCall", room = "SzGateA", zone = "Surface" },
-            new ScpSl15LandlinePhoneEntry { name = "Entrance", state = "InCall", room = "EzIntercom", zone = "Entrance" },
-            new ScpSl15LandlinePhoneEntry { name = "Office", state = "Ringing", room = "EzPcs", zone = "Entrance" },
-            new ScpSl15LandlinePhoneEntry { name = "Garage", state = "DialingOut", room = "SzGarage", zone = "Surface" },
-            new ScpSl15LandlinePhoneEntry { name = "Armory", state = "Idle", room = "LczArmory", zone = "LightContainment" },
-            new ScpSl15LandlinePhoneEntry { name = "Warhead", state = "Disconnected", room = "HczWarhead", zone = "HeavyContainment" },
+            new LandlinePhoneEntry { name = "Gate A", state = "InCall", room = "SzGateA", zone = "Surface" },
+            new LandlinePhoneEntry { name = "Entrance", state = "InCall", room = "EzIntercom", zone = "Entrance" },
+            new LandlinePhoneEntry { name = "Office", state = "Ringing", room = "EzPcs", zone = "Entrance" },
+            new LandlinePhoneEntry { name = "Garage", state = "DialingOut", room = "SzGarage", zone = "Surface" },
+            new LandlinePhoneEntry { name = "Armory", state = "Idle", room = "LczArmory", zone = "LightContainment" },
+            new LandlinePhoneEntry { name = "Warhead", state = "Disconnected", room = "HczWarhead", zone = "HeavyContainment" },
         };
 
-        var summary = ScpSl15FacilityLogic.SummarizeLandlinePhones(phones, activeUsers: 2);
+        var summary = FacilityLogic.SummarizeLandlinePhones(phones, activeUsers: 2);
         Assert.Equal(6, summary.total);
         Assert.Equal(2, summary.in_call);
         Assert.Equal(2, summary.ringing);
         Assert.Equal(2, summary.active_users);
         Assert.Equal(6, summary.list.Count);
 
-        var clamped = ScpSl15FacilityLogic.SummarizeLandlinePhones(phones, activeUsers: -4);
+        var clamped = FacilityLogic.SummarizeLandlinePhones(phones, activeUsers: -4);
         Assert.Equal(0, clamped.active_users);
     }
 
@@ -356,7 +356,7 @@ public sealed class ScpSl15FacilityTests
     [InlineData(null, null, false)]
     public void ShouldSkipInBulkElevatorScope_SkipsMiniwaveChambersOnly(string? chamberType, string? groupName, bool expected)
     {
-        Assert.Equal(expected, ScpSl15FacilityLogic.ShouldSkipInBulkElevatorScope(chamberType, groupName));
+        Assert.Equal(expected, FacilityLogic.ShouldSkipInBulkElevatorScope(chamberType, groupName));
     }
 
     // ────────────── 15.0 CASSIE 参数规整、字幕模式与队列快照 ──────────────
@@ -371,39 +371,39 @@ public sealed class ScpSl15FacilityTests
     [InlineData("cancel", false, "")]
     public void TryNormalizeCassieAction_ValidatesSupportedActions(string? raw, bool expectedOk, string expectedAction)
     {
-        Assert.Equal(expectedOk, ScpSl15FacilityLogic.TryNormalizeCassieAction(raw, out string norm));
+        Assert.Equal(expectedOk, FacilityLogic.TryNormalizeCassieAction(raw, out string norm));
         Assert.Equal(expectedAction, norm);
     }
 
     [Fact]
     public void TryNormalizeCassieParams_ClampsBoundsAndRejectsNonFinite()
     {
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeCassieParams(null, null, out float p0, out float g0));
+        Assert.True(FacilityLogic.TryNormalizeCassieParams(null, null, out float p0, out float g0));
         Assert.Equal(0f, p0);
         Assert.Equal(1f, g0);
 
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeCassieParams(5000f, -2f, out float p1, out float g1));
+        Assert.True(FacilityLogic.TryNormalizeCassieParams(5000f, -2f, out float p1, out float g1));
         Assert.Equal(1000f, p1);
         Assert.Equal(0f, g1);
 
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeCassieParams(-9999f, 42f, out float p2, out float g2));
+        Assert.True(FacilityLogic.TryNormalizeCassieParams(-9999f, 42f, out float p2, out float g2));
         Assert.Equal(-1000f, p2);
         Assert.Equal(10f, g2);
 
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeCassieParams(float.NaN, 1f, out _, out _));
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeCassieParams(0f, float.PositiveInfinity, out _, out _));
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeCassieParams(float.NegativeInfinity, 1f, out _, out _));
+        Assert.False(FacilityLogic.TryNormalizeCassieParams(float.NaN, 1f, out _, out _));
+        Assert.False(FacilityLogic.TryNormalizeCassieParams(0f, float.PositiveInfinity, out _, out _));
+        Assert.False(FacilityLogic.TryNormalizeCassieParams(float.NegativeInfinity, 1f, out _, out _));
     }
 
     [Fact]
     public void SelectCassieSubtitleMode_PrefersCustomThenAutomaticThenNone()
     {
-        Assert.Equal(CassieSubtitleSelection.Custom, ScpSl15FacilityLogic.SelectCassieSubtitleMode("自定义字幕", false));
-        Assert.Equal(CassieSubtitleSelection.Custom, ScpSl15FacilityLogic.SelectCassieSubtitleMode("自定义字幕", true));
-        Assert.Equal(CassieSubtitleSelection.Automatic, ScpSl15FacilityLogic.SelectCassieSubtitleMode("", true));
-        Assert.Equal(CassieSubtitleSelection.Automatic, ScpSl15FacilityLogic.SelectCassieSubtitleMode("   ", true));
-        Assert.Equal(CassieSubtitleSelection.None, ScpSl15FacilityLogic.SelectCassieSubtitleMode("", false));
-        Assert.Equal(CassieSubtitleSelection.None, ScpSl15FacilityLogic.SelectCassieSubtitleMode(null, false));
+        Assert.Equal(CassieSubtitleSelection.Custom, FacilityLogic.SelectCassieSubtitleMode("自定义字幕", false));
+        Assert.Equal(CassieSubtitleSelection.Custom, FacilityLogic.SelectCassieSubtitleMode("自定义字幕", true));
+        Assert.Equal(CassieSubtitleSelection.Automatic, FacilityLogic.SelectCassieSubtitleMode("", true));
+        Assert.Equal(CassieSubtitleSelection.Automatic, FacilityLogic.SelectCassieSubtitleMode("   ", true));
+        Assert.Equal(CassieSubtitleSelection.None, FacilityLogic.SelectCassieSubtitleMode("", false));
+        Assert.Equal(CassieSubtitleSelection.None, FacilityLogic.SelectCassieSubtitleMode(null, false));
     }
 
     [Fact]
@@ -423,7 +423,7 @@ public sealed class ScpSl15FacilityTests
             new CassieAnnouncementSummary { content = "Q3", priority = 0.0, play_background = true, glitch_scale = 1.0 },
         };
 
-        var snap = ScpSl15FacilityLogic.BuildCassieStatus(isSpeaking: true, current: current, queued: queued, maxQueuedPreview: 2);
+        var snap = FacilityLogic.BuildCassieStatus(isSpeaking: true, current: current, queued: queued, maxQueuedPreview: 2);
         Assert.True(snap.is_speaking);
         Assert.Equal(3, snap.queue_count);
         Assert.NotNull(snap.current);
@@ -434,7 +434,7 @@ public sealed class ScpSl15FacilityTests
         Assert.Equal(2.568, snap.queued[0].priority);
         Assert.Equal(0.0, snap.queued[1].glitch_scale);
 
-        var idle = ScpSl15FacilityLogic.BuildCassieStatus(false, null, null);
+        var idle = FacilityLogic.BuildCassieStatus(false, null, null);
         Assert.False(idle.is_speaking);
         Assert.Equal(0, idle.queue_count);
         Assert.Null(idle.current);
@@ -453,42 +453,42 @@ public sealed class ScpSl15FacilityTests
     [InlineData("edit", false, "")]
     public void TryNormalizeOutlineAction_ValidatesActions(string? raw, bool expectedOk, string expected)
     {
-        Assert.Equal(expectedOk, ScpSl15FacilityLogic.TryNormalizeOutlineAction(raw, out string norm));
+        Assert.Equal(expectedOk, FacilityLogic.TryNormalizeOutlineAction(raw, out string norm));
         Assert.Equal(expected, norm);
     }
 
     [Fact]
     public void TryNormalizeOutlineParams_ClampsBoundsAndRejectsNonFinite()
     {
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeOutlineParams(null, null, null, out float t0, out float s0, out int p0));
+        Assert.True(FacilityLogic.TryNormalizeOutlineParams(null, null, null, out float t0, out float s0, out int p0));
         Assert.Equal(2.0f, t0);
         Assert.Equal(0.0f, s0);
         Assert.Equal(0, p0);
 
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeOutlineParams(50f, 5f, 999, out float t1, out float s1, out int p1));
+        Assert.True(FacilityLogic.TryNormalizeOutlineParams(50f, 5f, 999, out float t1, out float s1, out int p1));
         Assert.Equal(10.0f, t1);
         Assert.Equal(1.0f, s1);
         Assert.Equal(100, p1);
 
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeOutlineParams(0f, -1f, -999, out float t2, out float s2, out int p2));
+        Assert.True(FacilityLogic.TryNormalizeOutlineParams(0f, -1f, -999, out float t2, out float s2, out int p2));
         Assert.Equal(0.1f, t2);
         Assert.Equal(0.0f, s2);
         Assert.Equal(-100, p2);
 
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeOutlineParams(float.NaN, 0f, 0, out _, out _, out _));
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeOutlineParams(2f, float.PositiveInfinity, 0, out _, out _, out _));
+        Assert.False(FacilityLogic.TryNormalizeOutlineParams(float.NaN, 0f, 0, out _, out _, out _));
+        Assert.False(FacilityLogic.TryNormalizeOutlineParams(2f, float.PositiveInfinity, 0, out _, out _, out _));
     }
 
     [Fact]
     public void OutlineHelpers_DetectPriorityConflictAndFormatHexColor()
     {
-        Assert.False(ScpSl15FacilityLogic.HasOutlinePriorityConflict(null, 0));
-        Assert.False(ScpSl15FacilityLogic.HasOutlinePriorityConflict(new[] { 1, 2, 5 }, 0));
-        Assert.True(ScpSl15FacilityLogic.HasOutlinePriorityConflict(new[] { 1, 0, 5 }, 0));
+        Assert.False(FacilityLogic.HasOutlinePriorityConflict(null, 0));
+        Assert.False(FacilityLogic.HasOutlinePriorityConflict(new[] { 1, 2, 5 }, 0));
+        Assert.True(FacilityLogic.HasOutlinePriorityConflict(new[] { 1, 0, 5 }, 0));
 
-        Assert.Equal("#FF0080", ScpSl15FacilityLogic.FormatColorHex(1f, 0f, 128f / 255f, 1f));
-        Assert.Equal("#00FF0080", ScpSl15FacilityLogic.FormatColorHex(0f, 1f, 0f, 128f / 255f));
-        Assert.Equal("#00000000", ScpSl15FacilityLogic.FormatColorHex(float.NaN, -1f, float.NegativeInfinity, 0f));
+        Assert.Equal("#FF0080", FacilityLogic.FormatColorHex(1f, 0f, 128f / 255f, 1f));
+        Assert.Equal("#00FF0080", FacilityLogic.FormatColorHex(0f, 1f, 0f, 128f / 255f));
+        Assert.Equal("#00000000", FacilityLogic.FormatColorHex(float.NaN, -1f, float.NegativeInfinity, 0f));
     }
 
     [Fact]
@@ -509,15 +509,15 @@ public sealed class ScpSl15FacilityTests
         };
 
         // 命中三层嵌套点：选择体积最小的 SzCassie（索引 4）
-        Assert.Equal(4, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(10, 1000, 0, rooms));
+        Assert.Equal(4, FacilityLogic.SelectTightestContainingRoomIndex(10, 1000, 0, rooms));
         // 命中 SzGarage 但不在 SzCassie：选择 SzGarage（索引 3）而非 SzExterior（索引 2）
-        Assert.Equal(3, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(25, 1000, 15, rooms));
+        Assert.Equal(3, FacilityLogic.SelectTightestContainingRoomIndex(25, 1000, 15, rooms));
         // 仅位于 SzExterior（例如 FreeFlight 高空 30 m 处）：选择 SzExterior（索引 2）
-        Assert.Equal(2, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(120, 1040, -80, rooms));
+        Assert.Equal(2, FacilityLogic.SelectTightestContainingRoomIndex(120, 1040, -80, rooms));
         // 越界 / 非有限输入 / 空列表
-        Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(500, 1000, 0, rooms));
-        Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(double.NaN, 1000, 0, rooms));
-        Assert.Equal(-1, ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(10, 1000, 0, null));
+        Assert.Equal(-1, FacilityLogic.SelectTightestContainingRoomIndex(500, 1000, 0, rooms));
+        Assert.Equal(-1, FacilityLogic.SelectTightestContainingRoomIndex(double.NaN, 1000, 0, rooms));
+        Assert.Equal(-1, FacilityLogic.SelectTightestContainingRoomIndex(10, 1000, 0, null));
     }
 
     [Theory]
@@ -534,7 +534,7 @@ public sealed class ScpSl15FacilityTests
     [InlineData("private", false, "")]
     public void TryNormalizeOutlineVisibility_ValidatesModesAndAliases(string? raw, bool expectedOk, string expected)
     {
-        Assert.Equal(expectedOk, ScpSl15FacilityLogic.TryNormalizeOutlineVisibility(raw, out string norm));
+        Assert.Equal(expectedOk, FacilityLogic.TryNormalizeOutlineVisibility(raw, out string norm));
         Assert.Equal(expected, norm);
     }
 
@@ -546,13 +546,13 @@ public sealed class ScpSl15FacilityTests
     [InlineData(null, "all")]
     public void ClassifyOutlineVisibilityType_MapsSubclassNames(string? typeName, string expected)
     {
-        Assert.Equal(expected, ScpSl15FacilityLogic.ClassifyOutlineVisibilityType(typeName));
+        Assert.Equal(expected, FacilityLogic.ClassifyOutlineVisibilityType(typeName));
     }
 
     [Fact]
     public void SummarizeAdminToys_GroupsOfficialNineWrappersAndFallback()
     {
-        var summary = ScpSl15FacilityLogic.SummarizeAdminToys(new string?[]
+        var summary = FacilityLogic.SummarizeAdminToys(new string?[]
         {
             "TextToy",
             "TextToy",
@@ -579,7 +579,7 @@ public sealed class ScpSl15FacilityTests
         Assert.Equal(1, summary.by_type["capybara"]);
         Assert.Equal(1, summary.by_type["other"]);
 
-        var empty = ScpSl15FacilityLogic.SummarizeAdminToys(null);
+        var empty = FacilityLogic.SummarizeAdminToys(null);
         Assert.Equal(0, empty.total);
         Assert.Empty(empty.by_type);
     }
@@ -588,43 +588,43 @@ public sealed class ScpSl15FacilityTests
     public void IntercomControlHelpers_SanitizeDisplayTextAndNormalizeCooldown()
     {
         // 空串允许（表示清空屏幕覆盖文案，恢复游戏原生状态显示），null 拒绝
-        Assert.False(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(null, out _));
-        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText("", out string empty));
+        Assert.False(FacilityLogic.TrySanitizeIntercomDisplayText(null, out _));
+        Assert.True(FacilityLogic.TrySanitizeIntercomDisplayText("", out string empty));
         Assert.Equal("", empty);
 
         // 换行统一与控制字符清洗
-        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText("ALERT\r\nLINE2\0\u0007\tOK", out string clean));
+        Assert.True(FacilityLogic.TrySanitizeIntercomDisplayText("ALERT\r\nLINE2\0\u0007\tOK", out string clean));
         Assert.Equal("ALERT\nLINE2\tOK", clean);
 
         // 长度上限校验（512）
-        string exactMax = new string('Z', ScpSl15FacilityLogic.MaxIntercomDisplayTextLength);
-        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(exactMax, out string ok));
-        Assert.Equal(ScpSl15FacilityLogic.MaxIntercomDisplayTextLength, ok.Length);
-        Assert.False(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(exactMax + "!", out _));
+        string exactMax = new string('Z', FacilityLogic.MaxIntercomDisplayTextLength);
+        Assert.True(FacilityLogic.TrySanitizeIntercomDisplayText(exactMax, out string ok));
+        Assert.Equal(FacilityLogic.MaxIntercomDisplayTextLength, ok.Length);
+        Assert.False(FacilityLogic.TrySanitizeIntercomDisplayText(exactMax + "!", out _));
 
         // 冷却时间校验与钳制
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(null, out _));
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(-0.1f, out _));
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(float.NaN, out _));
-        Assert.False(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(float.PositiveInfinity, out _));
+        Assert.False(FacilityLogic.TryNormalizeIntercomCooldown(null, out _));
+        Assert.False(FacilityLogic.TryNormalizeIntercomCooldown(-0.1f, out _));
+        Assert.False(FacilityLogic.TryNormalizeIntercomCooldown(float.NaN, out _));
+        Assert.False(FacilityLogic.TryNormalizeIntercomCooldown(float.PositiveInfinity, out _));
 
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(0f, out float cd0));
+        Assert.True(FacilityLogic.TryNormalizeIntercomCooldown(0f, out float cd0));
         Assert.Equal(0f, cd0);
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(45.5f, out float cd45));
+        Assert.True(FacilityLogic.TryNormalizeIntercomCooldown(45.5f, out float cd45));
         Assert.Equal(45.5f, cd45);
-        Assert.True(ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(9999f, out float cdMax));
-        Assert.Equal(ScpSl15FacilityLogic.MaxIntercomCooldownSeconds, cdMax);
+        Assert.True(FacilityLogic.TryNormalizeIntercomCooldown(9999f, out float cdMax));
+        Assert.Equal(FacilityLogic.MaxIntercomCooldownSeconds, cdMax);
     }
 
     [Fact]
     public void IntercomDisplayText_StripsTmpRichTextTagsAndUnicodeCfChars()
     {
         string raw = "\uFEFF<size=800><color=red>设施广播</color></size><sprite=1>\u200B\u202E\u2066状态\u2069";
-        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(raw, out string clean));
+        Assert.True(FacilityLogic.TrySanitizeIntercomDisplayText(raw, out string clean));
         Assert.Equal("设施广播状态", clean);
 
         // 零宽拆分标签绕过与未闭合标签
-        Assert.True(ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText("<v\u200Boffset=999>警告</voffset> <size=99", out string clean2));
+        Assert.True(FacilityLogic.TrySanitizeIntercomDisplayText("<v\u200Boffset=999>警告</voffset> <size=99", out string clean2));
         Assert.Equal("警告 ＜size=99", clean2);
     }
 }

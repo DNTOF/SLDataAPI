@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Original project: https://github.com/DNTOF/SLDataAPI
 
-#if SCPSL15
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -660,4 +659,3 @@ public static class DisplayKitService
         _ => TextAnchor.MiddleCenter,
     };
 }
-#endif

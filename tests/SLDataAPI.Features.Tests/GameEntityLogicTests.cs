@@ -13,9 +13,9 @@ namespace SLDataAPI.Features.Tests;
 /// <summary>
 /// SCP:SL 15.0 实体命名、电梯别名、网格坐标判定、受击角色过滤与本地化回归测试。
 /// </summary>
-public class ScpSl15CompatTests : IDisposable
+public class GameEntityLogicTests : IDisposable
 {
-    public ScpSl15CompatTests() => Localization.SetLanguage("zh-CN");
+    public GameEntityLogicTests() => Localization.SetLanguage("zh-CN");
 
     public void Dispose() => Localization.SetLanguage("zh-CN");
 
@@ -24,16 +24,16 @@ public class ScpSl15CompatTests : IDisposable
     [Fact]
     public void ResolveRoomNameCandidates_MapsOutsideAndSzExteriorBidirectionally()
     {
-        var fromOutside = ScpSl15Compat.ResolveRoomNameCandidates("Outside");
+        var fromOutside = GameEntityLogic.ResolveRoomNameCandidates("Outside");
         Assert.Equal(new[] { "Outside", "SzExterior" }, fromOutside);
 
-        var fromOutsideLower = ScpSl15Compat.ResolveRoomNameCandidates("  outside  ");
+        var fromOutsideLower = GameEntityLogic.ResolveRoomNameCandidates("  outside  ");
         Assert.Equal(new[] { "outside", "SzExterior" }, fromOutsideLower);
 
-        var fromSzExterior = ScpSl15Compat.ResolveRoomNameCandidates("SzExterior");
+        var fromSzExterior = GameEntityLogic.ResolveRoomNameCandidates("SzExterior");
         Assert.Equal(new[] { "SzExterior", "Outside" }, fromSzExterior);
 
-        var fromSzExteriorLower = ScpSl15Compat.ResolveRoomNameCandidates("szexterior");
+        var fromSzExteriorLower = GameEntityLogic.ResolveRoomNameCandidates("szexterior");
         Assert.Equal(new[] { "szexterior", "Outside" }, fromSzExteriorLower);
     }
 
@@ -48,7 +48,7 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("Hcz106")]
     public void ResolveRoomNameCandidates_PreservesRegularAndNew15Rooms(string roomName)
     {
-        var candidates = ScpSl15Compat.ResolveRoomNameCandidates($" {roomName} ");
+        var candidates = GameEntityLogic.ResolveRoomNameCandidates($" {roomName} ");
         Assert.Equal(new[] { roomName }, candidates);
     }
 
@@ -58,7 +58,7 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("   ")]
     public void ResolveRoomNameCandidates_EmptyInputReturnsEmpty(string? input)
     {
-        Assert.Empty(ScpSl15Compat.ResolveRoomNameCandidates(input));
+        Assert.Empty(GameEntityLogic.ResolveRoomNameCandidates(input));
     }
 
     // ────────────── 电梯别名（14.x + 15.0 新增） ──────────────
@@ -82,7 +82,7 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("miniwave", new[] { "SzMiniwaveSpawn01", "SzMiniwaveSpawn02", "SzMiniwaveSpawn03", "SzMiniwaveSpawn04", "SzMiniwaveSpawn05" })]
     public void ResolveElevatorGroupNames_ResolvesLegacyAnd15Aliases(string alias, string[] expected)
     {
-        var result = ScpSl15Compat.ResolveElevatorGroupNames(alias);
+        var result = GameEntityLogic.ResolveElevatorGroupNames(alias);
         Assert.Equal(expected, result);
     }
 
@@ -94,7 +94,7 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("UnknownLift")]
     public void ResolveElevatorGroupNames_UnknownAliasReturnsEmpty(string? alias)
     {
-        Assert.Empty(ScpSl15Compat.ResolveElevatorGroupNames(alias));
+        Assert.Empty(GameEntityLogic.ResolveElevatorGroupNames(alias));
     }
 
     // ────────────── 非人类受击角色过滤（DrivableChaosCar / Scp953） ──────────────
@@ -110,7 +110,7 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("", false)]
     public void IsNonHumanVehicleRole_DetectsDrivableChaosCar(string? roleCode, bool expected)
     {
-        Assert.Equal(expected, ScpSl15Compat.IsNonHumanVehicleRole(roleCode));
+        Assert.Equal(expected, GameEntityLogic.IsNonHumanVehicleRole(roleCode));
     }
 
     [Theory]
@@ -137,21 +137,21 @@ public class ScpSl15CompatTests : IDisposable
     public void ComputeRoomHasGrid_Respects15FlagsAnd14SurfaceFallback()
     {
         // 15.0 NotAlignedWithGrid = true -> 无网格
-        Assert.False(ScpSl15Compat.ComputeRoomHasGrid("HeavyContainment", true, 2, 3, notAlignedWithGrid: true));
-        Assert.False(ScpSl15Compat.ComputeRoomHasGrid("Surface", false, 0, 0, notAlignedWithGrid: true));
+        Assert.False(GameEntityLogic.ComputeRoomHasGrid("HeavyContainment", true, 2, 3, notAlignedWithGrid: true));
+        Assert.False(GameEntityLogic.ComputeRoomHasGrid("Surface", false, 0, 0, notAlignedWithGrid: true));
 
         // 15.0 MainCoords = null (hasMainCoords = false) -> 无网格
-        Assert.False(ScpSl15Compat.ComputeRoomHasGrid("LightContainment", false, 0, 0, notAlignedWithGrid: false));
+        Assert.False(GameEntityLogic.ComputeRoomHasGrid("LightContainment", false, 0, 0, notAlignedWithGrid: false));
 
         // 14.x Surface 默认 (0,0) -> 无网格
-        Assert.False(ScpSl15Compat.ComputeRoomHasGrid("Surface", true, 0, 0, notAlignedWithGrid: false));
+        Assert.False(GameEntityLogic.ComputeRoomHasGrid("Surface", true, 0, 0, notAlignedWithGrid: false));
 
         // 正常 LCZ/HCZ/EZ 房间，即使落在 (0,0) 也算有效网格
-        Assert.True(ScpSl15Compat.ComputeRoomHasGrid("LightContainment", true, 0, 0, notAlignedWithGrid: false));
-        Assert.True(ScpSl15Compat.ComputeRoomHasGrid("HeavyContainment", true, -3, 4, notAlignedWithGrid: false));
+        Assert.True(GameEntityLogic.ComputeRoomHasGrid("LightContainment", true, 0, 0, notAlignedWithGrid: false));
+        Assert.True(GameEntityLogic.ComputeRoomHasGrid("HeavyContainment", true, -3, 4, notAlignedWithGrid: false));
 
         // 15.0 若地表某房间对齐网格且拥有非零 MainCoords，视为有网格
-        Assert.True(ScpSl15Compat.ComputeRoomHasGrid("Surface", true, 1, 2, notAlignedWithGrid: false));
+        Assert.True(GameEntityLogic.ComputeRoomHasGrid("Surface", true, 1, 2, notAlignedWithGrid: false));
     }
 
     [Fact]
@@ -176,22 +176,22 @@ public class ScpSl15CompatTests : IDisposable
     [Fact]
     public void TryConvertFiniteDouble_HandlesNumericTypesAndRejectsNonFinite()
     {
-        Assert.True(ScpSl15Compat.TryConvertFiniteDouble(123.5f, out double fromFloat));
+        Assert.True(GameEntityLogic.TryConvertFiniteDouble(123.5f, out double fromFloat));
         Assert.Equal(123.5, fromFloat, precision: 3);
 
-        Assert.True(ScpSl15Compat.TryConvertFiniteDouble(456.75d, out double fromDouble));
+        Assert.True(GameEntityLogic.TryConvertFiniteDouble(456.75d, out double fromDouble));
         Assert.Equal(456.75, fromDouble, precision: 6);
 
-        Assert.True(ScpSl15Compat.TryConvertFiniteDouble(42, out double fromInt));
+        Assert.True(GameEntityLogic.TryConvertFiniteDouble(42, out double fromInt));
         Assert.Equal(42.0, fromInt);
 
-        Assert.True(ScpSl15Compat.TryConvertFiniteDouble(12.25m, out double fromDecimal));
+        Assert.True(GameEntityLogic.TryConvertFiniteDouble(12.25m, out double fromDecimal));
         Assert.Equal(12.25, fromDecimal);
 
-        Assert.False(ScpSl15Compat.TryConvertFiniteDouble(null, out _));
-        Assert.False(ScpSl15Compat.TryConvertFiniteDouble(float.NaN, out _));
-        Assert.False(ScpSl15Compat.TryConvertFiniteDouble(double.PositiveInfinity, out _));
-        Assert.False(ScpSl15Compat.TryConvertFiniteDouble("123.4", out _));
+        Assert.False(GameEntityLogic.TryConvertFiniteDouble(null, out _));
+        Assert.False(GameEntityLogic.TryConvertFiniteDouble(float.NaN, out _));
+        Assert.False(GameEntityLogic.TryConvertFiniteDouble(double.PositiveInfinity, out _));
+        Assert.False(GameEntityLogic.TryConvertFiniteDouble("123.4", out _));
     }
 
     // ────────────── 15.0 新增角色本地化 ──────────────
@@ -229,7 +229,7 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("lockmouse", "MouseLock")]
     public void ResolveEffectCanonicalName_SupportsLegacyAnd15Aliases(string alias, string expected)
     {
-        Assert.Equal(expected, ScpSl15Compat.ResolveEffectCanonicalName(alias));
+        Assert.Equal(expected, GameEntityLogic.ResolveEffectCanonicalName(alias));
     }
 
     [Theory]
@@ -247,7 +247,7 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("", false)]
     public void IsNew15StatusEffect_DetectsOnly15Effects(string? effectName, bool expected)
     {
-        Assert.Equal(expected, ScpSl15Compat.IsNew15StatusEffect(effectName));
+        Assert.Equal(expected, GameEntityLogic.IsNew15StatusEffect(effectName));
     }
 
     [Fact]
@@ -302,7 +302,7 @@ public class ScpSl15CompatTests : IDisposable
     public void ResolveEffectiveVoiceChannel_PromotesActiveIntercomBroadcasts(
         byte rawChannel, bool intercomBroadcast, byte expected)
     {
-        Assert.Equal(expected, ScpSl15Compat.ResolveEffectiveVoiceChannel(rawChannel, intercomBroadcast));
+        Assert.Equal(expected, GameEntityLogic.ResolveEffectiveVoiceChannel(rawChannel, intercomBroadcast));
     }
 
     [Theory]
@@ -316,7 +316,7 @@ public class ScpSl15CompatTests : IDisposable
     {
         Assert.Equal(
             expected,
-            ScpSl15Compat.ResolveEffectiveVoiceChannel(rawChannel, intercomBroadcast, roundSummaryActive));
+            GameEntityLogic.ResolveEffectiveVoiceChannel(rawChannel, intercomBroadcast, roundSummaryActive));
     }
 
     [Theory]
@@ -329,6 +329,6 @@ public class ScpSl15CompatTests : IDisposable
     [InlineData("  Access , , Seasonal , None ", new[] { "Access", "Seasonal" })]
     public void SplitFlagsNames_ParsesFlagsStringsCleanly(string? raw, string[] expected)
     {
-        Assert.Equal(expected, ScpSl15Compat.SplitFlagsNames(raw));
+        Assert.Equal(expected, GameEntityLogic.SplitFlagsNames(raw));
     }
 }

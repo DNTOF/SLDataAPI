@@ -12,10 +12,6 @@
     <LABAPI_DIR Condition="'$(LABAPI_DIR)' == ''">$(USERPROFILE)\AppData\Roaming\SCP Secret Laboratory\LabAPI</LABAPI_DIR>
     <!-- Built SLDataAPI.dll to reference (Release output of main project) -->
     <SLDATAAPI_DLL Condition="'$(SLDATAAPI_DLL)' == ''">$(MSBuildThisFileDirectory)..\..\bin\Release\net48\SLDataAPI.dll</SLDATAAPI_DLL>
-
-    <!-- Detect SCP:SL 15.0 split assemblies (Northwood.SCPSL.dll) automatically; 14.x stays unchanged -->
-    <HasScpSl15Assemblies Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll')">true</HasScpSl15Assemblies>
-    <DefineConstants Condition="'$(HasScpSl15Assemblies)' == 'true'">$(DefineConstants);SCPSL15</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

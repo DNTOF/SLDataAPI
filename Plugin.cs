@@ -32,11 +32,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.5-preview）";
     public override string Author => "DNT_OF";
     public override Version Version => new Version(2, 6, 5);
-#if SCPSL15
     public override Version RequiredApiVersion => new Version(2, 0, 0);
-#else
-    public override Version RequiredApiVersion => new Version(1, 1, 7);
-#endif
 
     private string? GetSelfFilePathSafe()
     {
@@ -141,7 +137,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
         ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
 
-        // 自动发现并初始化全部仓内模块（DangerZone / Replay / DisplayKit / WebDav）
+        // 自动发现并初始化全部仓内模块（DangerZone / Replay / DisplayKit / WebDav / Map / SlPlayer / Reports）
         SLDataApiModuleHost.DiscoverAndInitialize(new SLDataApiModuleContext(Config, reportConfigDir, Version.ToString()));
 
         // 可信代理集合：先于 IP 封禁服务与 HTTP/语音监听启动，确保首包即按 trusted_proxies 正确识别客户端 IP 并豁免代理自身
@@ -182,9 +178,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         // 语音转发（v2.3）：独立 WebSocket 端口，API Key 鉴权
         // 语音流与多轨录音已独立拆分为公开插件 EchoExpress，通过 PluginEndpointRegistry 桥接
-
-        // 举报功能（v2.5.4 推出，代号 GIS,GNSS,RS!）：SSS 面板举报 + 平台端点，默认关闭
-        ReportService.Init(Config.ReportEnabled, Config.ReportMaxRecords, Config.ReportRateLimit, Config.ReportRateWindowMinutes, reportConfigDir);
 
         // 日志空间使用周期监控（每 60s 扫描五分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
         LogUsageService.Init(Config, reportConfigDir);
@@ -230,7 +223,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         try
         {
             var tlsMode = TlsCertificateService.Mode;
-            var dzBanner = SLDataApiModuleHost.DangerZone?.GetBannerInfo() ?? new DangerZoneBannerInfo();
+            var dzBanner = SLDataApiModuleHost.DangerZone?.GetBannerInfo(Config) ?? new DangerZoneBannerInfo();
             var facts = new BannerFacts
             {
                 VersionText = ProbeBannerVersionText(),
@@ -276,11 +269,11 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 TerminalIdleTimeoutSeconds = dzBanner.TerminalIdleTimeoutSeconds,
                 TerminalMaxSessionSeconds = dzBanner.TerminalMaxSessionSeconds,
                 TerminalMaxOutputBytes = dzBanner.TerminalMaxOutputBytes,
-                DangerMaxWholeFileBytes = DangerLimits.ClampWholeFileBytes(Config.DangerMaxWholeFileBytes),
-                DangerMaxChunkBytes = DangerLimits.ClampChunkBytes(Config.DangerMaxChunkBytes),
-                DangerMaxBodyBytes = DangerLimits.ClampBodyBytes(Config.DangerMaxBodyBytes),
-                DangerPluginMaxBytes = DangerLimits.ClampPluginMaxBytes(Config.DangerPluginMaxBytes),
-                DangerRecordingChunkBytes = DangerLimits.ClampRecordingChunkBytes(Config.DangerRecordingChunkBytes),
+                DangerMaxWholeFileBytes = dzBanner.DangerMaxWholeFileBytes > 0 ? dzBanner.DangerMaxWholeFileBytes : Config.DangerMaxWholeFileBytes,
+                DangerMaxChunkBytes = dzBanner.DangerMaxChunkBytes > 0 ? dzBanner.DangerMaxChunkBytes : Config.DangerMaxChunkBytes,
+                DangerMaxBodyBytes = dzBanner.DangerMaxBodyBytes > 0 ? dzBanner.DangerMaxBodyBytes : Config.DangerMaxBodyBytes,
+                DangerPluginMaxBytes = dzBanner.DangerPluginMaxBytes > 0 ? dzBanner.DangerPluginMaxBytes : Config.DangerPluginMaxBytes,
+                DangerRecordingChunkBytes = dzBanner.DangerRecordingChunkBytes > 0 ? dzBanner.DangerRecordingChunkBytes : Config.DangerRecordingChunkBytes,
                 LogSummaryIntervalMinutes = Config.LogSummaryIntervalMinutes,
                 LogThrottleSeconds = Config.LogThrottleSeconds,
             };
@@ -446,7 +439,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         {
             RegisterAuditFileGuardPaths(after);
             HardenOwnedFileSystemPaths();
-            Log.Info(Localization.T("配置已重新加载，无变化。", "Config reloaded; no changes."));
+            Log.Info(Localization.B(0));
             return;
         }
 
@@ -469,17 +462,13 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         if (diff.Applied.Count > 0)
         {
-            Log.Info(Localization.F(
-                "配置已热重载，立即生效 {0} 项: {1}",
-                "Config reloaded; applied immediately ({0}): {1}",
+            Log.Info(Localization.BF(1,
                 diff.Applied.Count, string.Join(", ", diff.Applied)));
         }
 
         if (diff.RestartRequired.Count > 0)
         {
-            Log.Warn(Localization.F(
-                "以下 {0} 项需要重启服务器才能生效（当前仍按启动时的值运行）: {1}",
-                "These {0} setting(s) need a server restart to take effect (still running with startup values): {1}",
+            Log.Warn(Localization.BF(2,
                 diff.RestartRequired.Count, string.Join(", ", diff.RestartRequired)));
         }
     }
@@ -504,10 +493,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         HolidayGate.SetTestOverride(null);
 
         SLDataApiModuleHost.ShutdownAll();
-        ReportService.Dispose();
         server?.Stop();
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
-        ControlController.ClearFileUploads();  // 丢弃未完成的分块上传
         ControlController.ResetCassieGuard();  // 重置 CASSIE 限频窗口
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
         LogUsageService.Stop();
@@ -519,8 +506,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         UpdateChecker.Stop();
         SettingToolFetcher.Stop();
         CommandOutputCapture.Shutdown();
-#if SCPSL15
-#endif
 
         _enabledOnce = false;
         LogNoiseService.Stop();
@@ -545,7 +530,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ["nickname"] = p.Nickname ?? "?",
             ["userid"] = p.UserId ?? "",
         });
-        ReportService.OnPlayersChanged(); // 举报下拉：玩家列表变化即时刷新
+        SLDataApiModuleHost.OnPlayerJoined(p);
     }
 
     private void OnPlayerLeft(PlayerLeftEventArgs ev)
@@ -556,10 +541,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ["nickname"] = p.Nickname ?? "?",
             ["userid"] = p.UserId ?? "",
         });
-        ReportService.OnPlayersChanged(); // 举报下拉：玩家列表变化即时刷新
-#if SCPSL15
         SLDataApiModuleHost.OnPlayerLeft(p);
-#endif
     }
 
     private void OnPlayerDeath(PlayerDeathEventArgs ev)
@@ -578,17 +560,15 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 d["attacker_nickname"] = ev.Attacker.Nickname ?? "?";
                 d["attacker_userid"] = ev.Attacker.UserId ?? "";
             }
-#if SCPSL15
-            var causeInfo = ScpSl15DamageInfo.DescribeDamageHandler(ev.DamageHandler);
+            var causeInfo = DamageCauseInfo.DescribeDamageHandler(ev.DamageHandler);
             if (!string.IsNullOrEmpty(causeInfo.HandlerType))
                 d["damage_type"] = causeInfo.HandlerType;
             d["death_cause_code"] = causeInfo.CauseCode;
             if (!string.IsNullOrEmpty(causeInfo.DetailCode))
                 d["death_cause_detail"] = causeInfo.DetailCode;
-            string localizedCause = ScpSl15DamageInfo.FormatLocalizedDeathCause(causeInfo);
+            string localizedCause = DamageCauseInfo.FormatLocalizedDeathCause(causeInfo);
             if (!string.IsNullOrEmpty(localizedCause))
                 d["death_cause"] = localizedCause;
-#endif
             WsControlService.BroadcastEvent("player_died", d);
         }
         catch (Exception ex)

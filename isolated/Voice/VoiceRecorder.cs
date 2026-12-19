@@ -591,7 +591,7 @@ public static class VoiceRecorder
         bool resolvedFromCar = false;
         try
         {
-            if (ScpSl15EntityBridge.TryGetChaosCarState(
+            if (DataCollector.TryGetChaosCarState(
                     player, includeDriver: false, out _, out _, out _, out var carRoom, out var carZone, roleCode))
             {
                 zoneCode = carZone.ToString();
@@ -605,17 +605,15 @@ public static class VoiceRecorder
         {
             LabApi.Features.Wrappers.Room? resolvedRoom = null;
             try { resolvedRoom = player.Room; } catch { }
-#if SCPSL15
             if (resolvedRoom == null)
             {
                 try
                 {
                     if (player.IsAlive)
-                        ScpSl15FacilityProbe.TryResolveRoomAtPosition(player.Position, out resolvedRoom);
+                        FacilityProbe.TryResolveRoomAtPosition(player.Position, out resolvedRoom);
                 }
                 catch { }
             }
-#endif
             try
             {
                 var z = player.Zone;

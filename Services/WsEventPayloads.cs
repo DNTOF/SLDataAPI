@@ -12,7 +12,7 @@ namespace SLDataAPI.Services;
 /// SCP:SL 15.0 / LabAPI 1.2 新增低频 WebSocket 事件载荷构造器（纯逻辑，无 Unity / LabAPI 依赖，可单测）。
 /// 统一规整浮点非有限值、空字符串与枚举列表，且绝不包含 IP 等敏感字段。
 /// </summary>
-public static class WsEvent15Payloads
+public static class WsEventPayloads
 {
     /// <summary>构造 CASSIE 播报生命周期事件载荷（queued / played / finished / cancelled）。</summary>
     public static JObject BuildCassieAnnouncement(

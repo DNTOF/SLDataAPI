@@ -49,17 +49,20 @@ public static partial class ControlController
 {
     public static (int status, string json) Handle(string path, string body, string? actor = null, string? remoteAddress = null, bool isTls = false)
     {
-        bool isDanger = DangerZoneGate.RequiresGate(path);
+        bool isDanger = SLDataApiModuleHost.RequiresDangerGate(path);
         bool dangerGatePassed = !isDanger;
         try
         {
             // 纵深防御：任何通向危险区路径的调用都再次校验 DangerZoneGate（原生 TLS + danger_zone_enabled + root Key）
             if (isDanger)
             {
+                if (SLDataApiModuleHost.DangerZone == null)
+                    return SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+
                 bool isRoot = !string.IsNullOrEmpty(actor) &&
                               ApiKeyService.TryGetTemplate(actor, out string actorTmpl) &&
                               RootKeyPolicy.IsRootTemplate(actorTmpl);
-                DangerZoneDecision gate = EvaluateDangerZone(
+                DangerGateResult gate = SLDataApiModuleHost.EvaluateDangerGate(
                     path, Plugin.Instance?.Config, !string.IsNullOrEmpty(actor), isTls, isRoot);
                 if (!gate.Allowed)
                 {
@@ -88,10 +91,8 @@ public static partial class ControlController
                 // SERVER · Administration
                 "/control/admin/teleport" => PlayerAction(body, "teleport"),
                 "/control/admin/state" => PlayerAction(body, "state"),
-#if SCPSL15
                 "/control/admin/outline" => PlayerOutlineAction(body),
                 "/control/admin/display" => DisplayAction(body, actor),
-#endif
                 // SERVER · Broadcasting / Staff Chat
                 "/control/broadcast" => BroadcastAction(body),
                 "/control/staffchat" => StaffChatAction(body),
@@ -110,28 +111,23 @@ public static partial class ControlController
                 "/control/console/command" => RunCommand(body),
                 "/control/plugins" => PluginsAction(body),
                 "/control/plugins/slplayer" => DispatchModuleControl("SLDataAPI.Module.SlPlayer", SLDataApiModuleHost.SlPlayer is { } slpMod ? slpMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
-                "/control/files/list" => FilesAction(body, "list"),
-                "/control/files/read" => FilesAction(body, "read"),
-                "/control/files/write" => FilesAction(body, "write"),
                 "/control/logs" => LogsAction(body),
                 "/control/logs/status" => LogsStatusAction(),
-                "/control/reports" => ReportsAction(body),
+                "/control/reports" => DispatchModuleControl("SLDataAPI.Module.Reports", SLDataApiModuleHost.Reports is { } repMod ? repMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
                 "/control/audit/list" => AuditListAction(body, actor),
-                // 危险区 / 回放：委托仓内模块宿主，未加载统一返回 503 module_not_loaded
-                DangerZoneGate.WhoAmIPath => WhoAmIAction(actor),
+                // 危险区 / 回放 / 文件管理：委托仓内模块宿主，未加载统一返回 503 module_not_loaded
+                SLDataApiModuleHost.WhoAmIPath => WhoAmIAction(actor),
                 "/control/danger/replays/list"
                     or "/control/danger/replays/frames"
                     or "/control/danger/replays/map"
                     or "/control/danger/replays/read_chunk"
                     or "/control/danger/replays/stream" => DispatchModuleControl("SLDataAPI.Module.Replay", SLDataApiModuleHost.Replay is { } rpMod ? rpMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
                 _ when path.StartsWith("/control/danger/", StringComparison.Ordinal) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } dzMod ? dzMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
-                // file_root_ws：分块读写 + stat（HTTP / WS call 共用）
-                "/control/files/stat" => FilesChunkAction(body, "stat", actor),
-                "/control/files/read_chunk" => FilesChunkAction(body, "read_chunk", actor),
-                "/control/files/write_chunk" => FilesChunkAction(body, "write_chunk", actor),
+                // 文件管理（含 file_root_ws 分块读写与 stat）：委托 SLDataAPI.Module.DangerZone，未加载返回 503 module_not_loaded
+                _ when SLDataApiModuleHost.IsFileManagementPath(path) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } fileMod ? fileMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
                 // adapted_plugin_actions：适配插件写 / 动作路由
                 _ when path.StartsWith(AdaptedActionPrefix, StringComparison.Ordinal) => AdaptedPluginAction(path, body, actor),
-                _ => (404, Json(false, Localization.T("未知控制端点（2.6 已移除旧路径别名，请使用 RA 对齐新路径）", "Unknown control endpoint (legacy path aliases were removed in 2.6; use the RA-aligned paths)"), code: Localization.CodeNotFound)),
+                _ => (404, Json(false, Localization.B(157), code: Localization.CodeNotFound)),
             };
 
             // ★ 最终兜底：任何端点漏检查主线程派发错误而泄漏 (0, null) 时，
@@ -178,7 +174,7 @@ public static partial class ControlController
     /// /control/danger/status 与 /control/whoami 绕过 ACL 且恒不写审计；其余端点统一委托 EndpointAcl.IsWriteOperation。
     /// </summary>
     private static bool IsReadOnlyOperation(string path, string body) =>
-        DangerZoneGate.IsAuthOnlyPath(path) || !EndpointAcl.IsWriteOperation(path, body);
+        SLDataApiModuleHost.IsAuthOnlyPath(path) || !EndpointAcl.IsWriteOperation(path, body);
 
     // ------------------------------------------------------------------
     // /control/wave —— 重生波次控制（v2.5.4-preview 推出，代号 ENIGMA；v2.5.4 正式版，代号 GIS,GNSS,RS!）
@@ -189,7 +185,7 @@ public static partial class ControlController
     {
         var req = Parse<WaveRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
-            return (400, Json(false, Localization.T("缺少 action 字段", "Missing action field"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(158), code: Localization.CodeInvalidArgument));
 
         var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -197,12 +193,10 @@ public static partial class ControlController
             {
                 "mtf" => LabApi.Features.Wrappers.RespawnWaves.PrimaryMtfWave,
                 "chaos" => LabApi.Features.Wrappers.RespawnWaves.PrimaryChaosWave,
-                _ => throw new InvalidOperationException(Localization.F("未知阵营: {0}（支持 mtf / chaos）",
-                    "Unknown faction: {0} (supported: mtf / chaos)", req.faction)),
+                _ => throw new InvalidOperationException(Localization.BF(159, req.faction)),
             };
             if (wave == null)
-                throw new InvalidOperationException(Localization.T("该阵营当前没有待生成的波次",
-                    "No pending respawn wave for this faction"));
+                throw new InvalidOperationException(Localization.B(160));
 
             string action = req.action.Trim().ToLowerInvariant();
             switch (action)
@@ -216,8 +210,7 @@ public static partial class ControlController
                 case "status":
                     break;
                 default:
-                    throw new InvalidOperationException(Localization.F("未知 action: {0}（支持 instant / set / status）",
-                        "Unknown action: {0} (supported: instant / set / status)", req.action));
+                    throw new InvalidOperationException(Localization.BF(161, req.action));
             }
 
             var payload = new Dictionary<string, object?>
@@ -238,36 +231,6 @@ public static partial class ControlController
     }
 
     // ------------------------------------------------------------------
-    // /control/reports —— 举报记录管理（v2.5.4 推出，代号 GIS,GNSS,RS!；需 report_enabled=true）
-    //   action=list   → 返回全部未处理（pending）记录（举报人/被举报人 steam64、IP、原因、时间）
-    //   action=handle → 按 id 将记录标记为已处理（handled）
-    // ------------------------------------------------------------------
-    private static (int, string) ReportsAction(string body)
-    {
-        var req = Parse<ReportRequest>(body);
-        if (req == null || string.IsNullOrWhiteSpace(req.action))
-            return (400, Json(false, Localization.T("缺少 action 字段（支持 list / handle）",
-                "Missing action field (supported: list / handle)"), code: Localization.CodeInvalidArgument));
-
-        switch (req.action.Trim().ToLowerInvariant())
-        {
-            case "list":
-                return (200, Json(true, "ok", ReportService.ListPending()));
-            case "handle":
-                if (string.IsNullOrWhiteSpace(req.id))
-                    return (400, Json(false, Localization.T("缺少 id 字段（举报记录 id）",
-                    "Missing id field (report record id)"), code: Localization.CodeInvalidArgument));
-                return ReportService.MarkHandled(req.id.Trim())
-                    ? (200, Json(true, Localization.T("已标记为已处理", "Marked as handled")))
-                    : (404, Json(false, Localization.T("未找到该记录或该记录已处理",
-                        "Record not found or already handled"), code: Localization.CodeNotFound));
-            default:
-                return (400, Json(false, Localization.F("未知 action: {0}（支持 list / handle）",
-                    "Unknown action: {0} (supported: list / handle)", req.action), code: Localization.CodeInvalidArgument));
-        }
-    }
-
-    // ------------------------------------------------------------------
     // /control/command —— 任意服务器控制台命令。
     // ★ 安全警告：这等价于本机控制台权限（大多数 RA 命令通过 GameConsoleCommandHandler
     //   同时注册，可以在这里执行）。API Key 一旦泄露即完全沦陷，务必只在受信内网/
@@ -277,7 +240,7 @@ public static partial class ControlController
     {
         var req = Parse<CommandRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.command))
-            return (400, Json(false, Localization.T("缺少 command 字段", "Missing command field"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(162), code: Localization.CodeInvalidArgument));
 
         // SLDataAPI 自身的管理 CLI 一律不经远程控制通道执行（所有子命令，不只 apikey）。
         // 远程通道只能证明"持有某把 Key"，无法证明操作者身份；放行等于任何拿到 console 授权的 Key
@@ -301,7 +264,7 @@ public static partial class ControlController
         if (err != null)
         {
             Log.Error($"[SLDataAPI][Control] 命令执行失败（{sw.ElapsedMilliseconds}ms）: {err.GetType().Name}: {err.Message}");
-            return (500, Json(false, Localization.F("命令执行失败: {0}", "Command execution failed: {0}", err.Message), code: Localization.CodeOperationFailed));
+            return (500, Json(false, Localization.BF(163, err.Message), code: Localization.CodeOperationFailed));
         }
 
         output = cmdOutput ?? "";
@@ -310,7 +273,7 @@ public static partial class ControlController
         // 全链路诊断（不受 debug 开关限制——控制台回显是核心功能，问题要能一眼定位）
         LogNoiseService.Verbose($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output.Length}，console 长度 {consoleOutput.Length}");
 
-        return Ok(new Dictionary<string, object?> { ["output"] = output, ["console"] = consoleOutput }, Localization.T("已执行", "Executed"));
+        return Ok(new Dictionary<string, object?> { ["output"] = output, ["console"] = consoleOutput }, Localization.B(164));
     }
 
     private static readonly char[] SpaceSeparator = { ' ' };
@@ -356,15 +319,14 @@ public static partial class ControlController
 
         string[] array = trimmed.Substring(1).Trim().Split(SpaceSeparator, StringSplitOptions.RemoveEmptyEntries);
         if (array.Length == 0)
-            return (Localization.T("命令为空", "Command is empty"), "");
+            return (Localization.B(165), "");
 
         bool found = QueryProcessor.DotCommandHandler.TryGetCommand(array[0], out var dotCommand);
         var arguments = new ArraySegment<string>(array, 1, array.Length - 1);
 
         // 原生玩家路径以玩家身份执行（大量插件命令会取 sender.Player），专用服用主机玩家等效代替
         if (!ReferenceHub.TryGetLocalHub(out var hub) || hub == null)
-            return (Localization.T("主机玩家不存在，无法以玩家身份执行点命令",
-                "The host player does not exist; cannot execute dot commands as a player"), "");
+            return (Localization.B(166), "");
         var sender = new PlayerCommandSender(hub);
 
         using var dotCapture = CommandOutputCapture.BeginSession(sender);
@@ -434,19 +396,19 @@ public static partial class ControlController
     {
         var req = Parse<PlayerActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.target))
-            return (400, Json(false, Localization.T("缺少 target 字段", "Missing target field"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(167), code: Localization.CodeInvalidArgument));
 
         MainThreadExecutor.RunOnMainThread(() =>
         {
             var player = FindPlayer(req.target);
             if (player == null)
-                throw new InvalidOperationException(Localization.F("找不到玩家: {0}", "Player not found: {0}", req.target));
+                throw new InvalidOperationException(Localization.BF(112, req.target));
 
             switch (kind)
             {
                 case "kick":
                     player.Kick(string.IsNullOrWhiteSpace(req.reason)
-                        ? Localization.T("由管理端踢出", "Kicked by the administration")
+                        ? Localization.B(168)
                         : req.reason);
                     break;
 
@@ -455,14 +417,14 @@ public static partial class ControlController
                     // X-08：负数 duration 语义未定义，钳制为 0（永久）
                     player.Ban(
                         string.IsNullOrWhiteSpace(req.reason)
-                            ? Localization.T("由管理端封禁", "Banned by the administration")
+                            ? Localization.B(169)
                             : req.reason,
                         (long)Math.Max(0, req.duration) * 60);
                     break;
 
                 case "role":
                     if (!Enum.TryParse<RoleTypeId>(req.role, true, out var roleId))
-                        throw new InvalidOperationException(Localization.F("无效角色名: {0}", "Invalid role name: {0}", req.role));
+                        throw new InvalidOperationException(Localization.BF(146, req.role));
                     player.SetRole(roleId);
                     break;
 
@@ -473,8 +435,7 @@ public static partial class ControlController
                 case "mute":
                 {
                     if (req.mute == null)
-                        throw new InvalidOperationException(Localization.T("缺少 mute 字段（true=语音禁言 / false=解除）",
-                            "Missing mute field (true = mute voice / false = unmute)"));
+                        throw new InvalidOperationException(Localization.B(170));
 
                     // 四档化（v2.5.4-preview 推出，代号 ENIGMA；v2.5.4 正式版，代号 GIS,GNSS,RS!）：
                     // voice（全局语音）/ intercom（对讲机）× persistent（持久写入本地静音存储）
@@ -506,10 +467,9 @@ public static partial class ControlController
 
                 case "effect":
                     if (req.effect_intensity < 0 || req.effect_intensity > 255)
-                        throw new InvalidOperationException(Localization.F("effect_intensity 超出范围: {0}（0-255，0=关闭）",
-                            "effect_intensity is out of range: {0} (0-255; 0 disables the effect)", req.effect_intensity));
+                        throw new InvalidOperationException(Localization.BF(171, req.effect_intensity));
                     if (!TryEnableEffect(player, req.effect, Math.Max(0.1f, req.effect_duration), (byte)req.effect_intensity))
-                        throw new InvalidOperationException(Localization.F("无效效果名: {0}", "Invalid effect name: {0}", req.effect));
+                        throw new InvalidOperationException(Localization.BF(172, req.effect));
                     break;
 
                 case "state":
@@ -531,11 +491,11 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         Log.Info($"[SLDataAPI][Control] player/{kind} target={req.target}");
-        return (200, Json(true, Localization.T("操作完成", "Operation completed")));
+        return (200, Json(true, Localization.B(173)));
     }
 
     /// <summary>
-    /// 按名称给玩家上效果：先直接匹配，再走 <see cref="ScpSl15Compat.ResolveEffectCanonicalName"/> 别名表（兼容 14.x 旧别名与 15.0 新效果别名），最后按效果类名兜底。
+    /// 按名称给玩家上效果：先直接匹配，再走 <see cref="GameEntityLogic.ResolveEffectCanonicalName"/> 别名表（兼容 14.x 旧别名与 15.0 新效果别名），最后按效果类名兜底。
     /// intensity 默认 1（旧行为）；0 = 关闭该效果。
     /// </summary>
     private static bool TryEnableEffect(Player player, string? name, float duration, byte intensity = 1)
@@ -552,7 +512,7 @@ public static partial class ControlController
             return true;
         }
 
-        string? canonical = ScpSl15Compat.ResolveEffectCanonicalName(effect);
+        string? canonical = GameEntityLogic.ResolveEffectCanonicalName(effect);
         if (canonical != null &&
             player.TryGetEffect(canonical, out statusEffect))
         {
@@ -592,7 +552,6 @@ public static partial class ControlController
     /// </summary>
     private static void SetVoiceChannel(Player player, bool intercom)
     {
-#if SCPSL15
         try
         {
             player.IsGlobalIntercomEnabled = intercom;
@@ -600,34 +559,8 @@ public static partial class ControlController
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException(Localization.F("切换全局对讲机状态失败: {0}",
-                "Failed to toggle global intercom: {0}", ex.Message));
+            throw new InvalidOperationException(Localization.BF(174, ex.Message));
         }
-#else
-        var channel = intercom ? VoiceChatChannel.Intercom : VoiceChatChannel.Proximity;
-        try
-        {
-            var module = player.VoiceModule;
-            if (module == null)
-                throw new InvalidOperationException(Localization.T("玩家语音模块未初始化",
-                    "Player voice module is not initialized"));
-            var prop = typeof(PlayerRoles.Voice.VoiceModuleBase)
-                .GetProperty("CurrentChannel", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-            if (prop == null || !prop.CanWrite)
-                throw new InvalidOperationException(Localization.T("CurrentChannel 属性不可写",
-                    "The CurrentChannel property is not writable"));
-            prop.SetValue(module, channel);
-        }
-        catch (InvalidOperationException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(Localization.F("切换语音通道失败: {0}",
-                "Failed to switch voice channel: {0}", ex.Message));
-        }
-#endif
     }
 
     // ------------------------------------------------------------------
@@ -654,7 +587,7 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         Log.Info($"[SLDataAPI][Control] broadcast duration={seconds} clear={clear}");
-        return Ok(new Dictionary<string, object?> { ["duration_seconds"] = seconds, ["clear_previous"] = clear }, Localization.T("全服广播已发送", "Server-wide broadcast sent"));
+        return Ok(new Dictionary<string, object?> { ["duration_seconds"] = seconds, ["clear_previous"] = clear }, Localization.B(175));
     }
 
     // ------------------------------------------------------------------
@@ -672,8 +605,7 @@ public static partial class ControlController
         MainThreadExecutor.RunOnMainThread(() =>
         {
             if (Server.Host == null)
-                throw new InvalidOperationException(Localization.T("服务器主机未就绪，无法发送管理聊天",
-                    "Server host is not ready; admin chat cannot be sent"));
+                throw new InvalidOperationException(Localization.B(176));
 
             // LabAPI 1.1.7：SendAdminChatMessage 过滤 ReadyList 中具备 AdminChat 权限的玩家，
             // 走 EncryptedChannel.AdminChat（RA Staff Chat）。isSilent=true 时不附带屏幕广播提示。
@@ -684,7 +616,7 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         Log.Info($"[SLDataAPI][Control] staffchat silent={silent}");
-        return Ok(new Dictionary<string, object?> { ["is_silent"] = silent }, Localization.T("管理聊天已发送", "Admin chat sent"));
+        return Ok(new Dictionary<string, object?> { ["is_silent"] = silent }, Localization.B(177));
     }
 
     // ------------------------------------------------------------------
@@ -694,7 +626,7 @@ public static partial class ControlController
     {
         var req = Parse<RoundActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
-            return (400, Json(false, Localization.T("缺少 action 字段", "Missing action field"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(178), code: Localization.CodeInvalidArgument));
 
         MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -711,8 +643,7 @@ public static partial class ControlController
                     Round.Start();
                     break;
                 default:
-                    throw new InvalidOperationException(Localization.F("未知 action: {0}（支持 restart / end / start）",
-                        "Unknown action: {0} (supported: restart / end / start)", req.action));
+                    throw new InvalidOperationException(Localization.BF(179, req.action));
             }
         }, out var err);
 
@@ -720,7 +651,7 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         Log.Info($"[SLDataAPI][Control] round action={req.action}");
-        return (200, Json(true, Localization.T("回合操作完成", "Round operation completed")));
+        return (200, Json(true, Localization.B(180)));
     }
 
     // ------------------------------------------------------------------
@@ -756,11 +687,9 @@ public static partial class ControlController
     private static (int, string) CassieAction(string body, string? actor)
     {
         var req = Parse<CassieRequest>(body);
-#if SCPSL15
         string? rawAction = req?.action;
-        if (!ScpSl15FacilityLogic.TryNormalizeCassieAction(rawAction, out string cassieAction))
-            return (400, Json(false, Localization.F("未知 action: {0}（支持 send / clear / status）",
-                "Unknown action: {0} (supported: send / clear / status)", rawAction), code: Localization.CodeInvalidArgument));
+        if (!FacilityLogic.TryNormalizeCassieAction(rawAction, out string cassieAction))
+            return (400, Json(false, Localization.BF(181, rawAction), code: Localization.CodeInvalidArgument));
 
         if (cassieAction == "status")
         {
@@ -775,22 +704,17 @@ public static partial class ControlController
             MainThreadExecutor.RunOnMainThread(() => LabApi.Features.Wrappers.Announcer.Clear(), out var clrErr);
             if (clrErr != null)
                 return (400, Json(false, clrErr.Message));
-            return (200, Json(true, Localization.T("CASSIE 播报队列已清空", "CASSIE announcement queue cleared")));
+            return (200, Json(true, Localization.B(182)));
         }
-#endif
 
         if (req == null || string.IsNullOrWhiteSpace(req.message))
-            return (400, Json(false, Localization.T("缺少 message 字段", "Missing message field"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(107), code: Localization.CodeInvalidArgument));
         if (req.message.Length > CassiePolicy.MaxMessageLength)
-            return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 {1}）",
-                "message is too long ({0} characters; limit {1})", req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.BF(183, req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
         if (!CassiePolicy.TrySanitizeTranslation(req.translation, out string translation, out string transErr))
             return ErrCode(400, transErr, CassiePolicy.CodeInvalidTranslation, "max_length", CassiePolicy.MaxTranslationLength);
-#if SCPSL15
-        if (!ScpSl15FacilityLogic.TryNormalizeCassieParams(req.priority, req.glitch_scale, out float priority, out float glitchScale))
-            return (400, Json(false, Localization.T("无效的 priority 或 glitch_scale 数值",
-                "Invalid priority or glitch_scale value"), code: Localization.CodeInvalidArgument));
-#endif
+        if (!FacilityLogic.TryNormalizeCassieParams(req.priority, req.glitch_scale, out float priority, out float glitchScale))
+            return (400, Json(false, Localization.B(158), code: Localization.CodeInvalidArgument));
 
         var (cassieStatus, cassieJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -798,17 +722,13 @@ public static partial class ControlController
             CassieAdmissionDecision admission = CassieGuard.TryAdmit(actor, pending);
             if (!admission.Allowed)
             {
-                return (admission.Status, Json(false, admission.Message, new
-                {
-                    code = admission.Code,
-                    pending = admission.PendingCount,
-                    max_pending = admission.MaxPending,
-                    retry_after_seconds = admission.RetryAfterSeconds,
-                }, code: admission.Code));
+                return (admission.Status, Json(false, admission.Message, new Dictionary<string, object?> { ["code"] = admission.Code,
+                ["pending"] = admission.PendingCount,
+                ["max_pending"] = admission.MaxPending,
+                ["retry_after_seconds"] = admission.RetryAfterSeconds }, code: admission.Code));
             }
 
-#if SCPSL15
-            var subtitleMode = ScpSl15FacilityLogic.SelectCassieSubtitleMode(translation, req.isSubtitles);
+            var subtitleMode = FacilityLogic.SelectCassieSubtitleMode(translation, req.isSubtitles);
             if (subtitleMode == CassieSubtitleSelection.Custom)
             {
                 LabApi.Features.Wrappers.Announcer.Message(
@@ -826,21 +746,8 @@ public static partial class ControlController
                     playBackground: req.isNoisy);
                 LabApi.Features.Wrappers.Announcer.Message(payload, priority: priority, glitchScale: glitchScale);
             }
-#else
-            // LabAPI 1.1.7 把 Cassie.Message(msg, isHeld, isNoisy, isSubtitles) 标记为错误级过时
-            // （新版游戏 CASSIE 已改为 TTS 队列体系），这里用官方推荐的非过时重载：
-            //   - 无 translation：isNoisy → playBackground；isHeld/isSubtitles 在新 API 中无对应开关（忽略）
-            //   - 有 translation：message 播报原文（含 PITCH_0.5 等音效代码），translation 作为字幕文本
-            //     （纯文本，不解析音效代码）——实现"英文播报 + 中文字幕"
-            LabApi.Features.Wrappers.Announcer.Message(
-                req.message,
-                translation,
-                playBackground: req.isNoisy,
-                priority: 0f,
-                glitchScale: 1f);
-#endif
 
-            return (200, Json(true, Localization.T("CASSIE 播报已触发", "CASSIE announcement triggered")));
+            return (200, Json(true, Localization.B(184)));
         }, out var err);
 
         if (err != null)
@@ -856,7 +763,7 @@ public static partial class ControlController
     {
         var req = Parse<WarheadActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
-            return (400, Json(false, Localization.T("缺少 action 字段", "Missing action field"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(185), code: Localization.CodeInvalidArgument));
 
         MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -872,8 +779,7 @@ public static partial class ControlController
                     Warhead.Detonate();
                     break;
                 default:
-                    throw new InvalidOperationException(Localization.F("未知 action: {0}（支持 start / stop / detonate）",
-                        "Unknown action: {0} (supported: start / stop / detonate)", req.action));
+                    throw new InvalidOperationException(Localization.BF(186, req.action));
             }
         }, out var err);
 
@@ -881,7 +787,7 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         Log.Info($"[SLDataAPI][Control] warhead action={req.action}");
-        return (200, Json(true, Localization.T("核弹操作完成", "Warhead operation completed")));
+        return (200, Json(true, Localization.B(187)));
     }
 
     // ------------------------------------------------------------------
@@ -929,34 +835,32 @@ public static partial class ControlController
                     try { p.LoadConfigs(); count++; }
                     catch { /* 单个插件失败不影响其余 */ }
                 }
-                return Json(true, Localization.F("已热重载 {0} 个插件的配置（插件本体与启停状态需重启服务器生效）",
-                    "Reloaded configs for {0} plugin(s) (plugin assemblies and enabled state require a server restart)", count));
+                return Json(true, Localization.BF(188, count));
             }
 
             if (req?.action == "stage")
             {
                 if (string.IsNullOrWhiteSpace(req.name))
-                    throw new InvalidOperationException(Localization.T("缺少 name 字段", "Missing name field"));
+                    throw new InvalidOperationException(Localization.B(189));
                 bool found = FindLabPlugin(req.name) != null || ExiledInterop.FindPlugin(req.name) != null;
                 if (!found)
-                    throw new InvalidOperationException(Localization.F("未找到插件: {0}", "Plugin not found: {0}", req.name));
+                    throw new InvalidOperationException(Localization.BF(190, req.name));
                 var labSelf = FindLabPlugin(req.name);
                 if (labSelf != null && IsSelfPlugin(labSelf))
-                    throw new InvalidOperationException(Localization.T("禁止禁用 SLDataAPI 自身", "SLDataAPI itself cannot be disabled"));
+                    throw new InvalidOperationException(Localization.B(191));
                 PluginStaged[req.name.Trim()] = req.enabled;
                 string stagedAction = req.enabled
-                    ? Localization.T("启用", "enable")
-                    : Localization.T("禁用", "disable");
+                    ? Localization.B(192)
+                    : Localization.B(193);
                 return Json(true,
-                    Localization.F("已暂存{0}插件 {1}（点\"保存并重载\"统一生效）",
-                        "Staged {0} for plugin {1} (apply with \"Save and reload\")", stagedAction, req.name.Trim()),
+                    Localization.BF(194, stagedAction, req.name.Trim()),
                     new Dictionary<string, object?> { ["staged"] = StagedSnapshot() });
             }
 
             if (req?.action == "clear")
             {
                 PluginStaged.Clear();
-                return Json(true, Localization.T("已清空暂存", "Staged changes cleared"), new Dictionary<string, object?> { ["staged"] = StagedSnapshot() });
+                return Json(true, Localization.B(195), new Dictionary<string, object?> { ["staged"] = StagedSnapshot() });
             }
 
             if (req?.action == "apply")
@@ -971,18 +875,19 @@ public static partial class ControlController
                     {
                         if (IsSelfPlugin(labPlugin))
                         {
-                            failed.Add(new { name = kv.Key, reason = Localization.T("禁止禁用 SLDataAPI 自身", "SLDataAPI itself cannot be disabled") });
+                            failed.Add(new Dictionary<string, object?> { ["name"] = kv.Key, ["reason"] = Localization.B(191) });
                             continue;
                         }
                         try
                         {
                             WriteLabPluginEnabled(labPlugin, kv.Value);
-                            applied.Add(new { name = kv.Key, enabled = kv.Value,
-                                note = Localization.T("重启服务器后生效", "Takes effect after a server restart") });
+                            applied.Add(new Dictionary<string, object?> { ["name"] = kv.Key,
+                ["enabled"] = kv.Value,
+                ["note"] = Localization.B(196) });
                         }
                         catch (Exception ex)
                         {
-                            failed.Add(new { name = kv.Key, reason = ErrorMessageSanitizer.SanitizeException(ex) });
+                            failed.Add(new Dictionary<string, object?> { ["name"] = kv.Key, ["reason"] = ErrorMessageSanitizer.SanitizeException(ex) });
                         }
                         continue;
                     }
@@ -993,18 +898,19 @@ public static partial class ControlController
                         string? errReason = ExiledInterop.SetPluginEnabled(exiledPlugin, kv.Value);
                         if (errReason == null)
                         {
-                            applied.Add(new { name = kv.Key, enabled = kv.Value,
-                                note = Localization.T("EXILED 插件已重载生效", "EXILED plugin reloaded and applied") });
+                            applied.Add(new Dictionary<string, object?> { ["name"] = kv.Key,
+                ["enabled"] = kv.Value,
+                ["note"] = Localization.B(197) });
                             exiledTouched = true;
                         }
                         else
                         {
-                            failed.Add(new { name = kv.Key, reason = ErrorMessageSanitizer.SanitizeForClient(errReason) });
+                            failed.Add(new Dictionary<string, object?> { ["name"] = kv.Key, ["reason"] = ErrorMessageSanitizer.SanitizeForClient(errReason) });
                         }
                         continue;
                     }
 
-                    failed.Add(new { name = kv.Key, reason = Localization.T("插件不存在", "Plugin does not exist") });
+                    failed.Add(new Dictionary<string, object?> { ["name"] = kv.Key, ["reason"] = Localization.B(198) });
                 }
                 PluginStaged.Clear();
 
@@ -1012,17 +918,16 @@ public static partial class ControlController
                     ExiledInterop.ReloadPlugins();
 
                 return Json(true,
-                    Localization.F("已保存 {0} 个插件的启停设置", "Saved enabled state for {0} plugin(s)", applied.Count) +
+                    Localization.BF(199, applied.Count) +
                     (failed.Count > 0
-                        ? Localization.F("（{0} 个失败）", " ({0} failed)", failed.Count)
+                        ? Localization.BF(200, failed.Count)
                         : "") +
-                    Localization.T("。LabAPI 插件需重启服务器生效。",
-                        ". LabAPI plugins require a server restart."),
+                    Localization.B(201),
                     new Dictionary<string, object?> { ["applied"] = applied, ["failed"] = failed });
             }
 
             if (req != null && !string.IsNullOrEmpty(req.action) && req.action != "list")
-                throw new InvalidOperationException(Localization.F("未知 action: {0}", "Unknown action: {0}", req.action));
+                throw new InvalidOperationException(Localization.BF(118, req.action));
 
             // 列表：enabled 读【配置文件】（LabAPI properties.yml / EXILED is_enabled），
             // 而非运行时状态 —— 运行时可能被全局禁用/重载中，不代表配置文件里的启停设置
@@ -1030,18 +935,15 @@ public static partial class ControlController
 
             foreach (var p in PluginLoader.Plugins.Keys)
             {
-                plugins.Add(new
-                {
-                    name = p.Name,
-                    author = p.Author,
-                    version = p.Version.ToString(),
-                    prefix = "",
-                    priority = p.Priority.ToString(),
-                    enabled = p.Properties?.IsEnabled ?? true,
-                    self = IsSelfPlugin(p),
-                    staged = PluginStaged.TryGetValue(p.Name, out bool target) ? target : (bool?)null,
-                    source = "labapi",
-                });
+                plugins.Add(new Dictionary<string, object?> { ["name"] = p.Name,
+                ["author"] = p.Author,
+                ["version"] = p.Version.ToString(),
+                ["prefix"] = "",
+                ["priority"] = p.Priority.ToString(),
+                ["enabled"] = p.Properties?.IsEnabled ?? true,
+                ["self"] = IsSelfPlugin(p),
+                ["staged"] = PluginStaged.TryGetValue(p.Name, out bool target) ? target : (bool?)null,
+                ["source"] = "labapi" });
             }
 
             foreach (var p in ExiledInterop.GetPlugins())
@@ -1049,25 +951,22 @@ public static partial class ControlController
                 var info = ExiledInterop.GetInfo(p);
                 if (info == null) continue;
                 string name = info.Value.Name;
-                plugins.Add(new
-                {
-                    name,
-                    author = info.Value.Author,
-                    version = info.Value.Version,
-                    prefix = info.Value.Prefix,
-                    priority = info.Value.Priority,
-                    enabled = ExiledInterop.GetIsEnabled(p) ?? true,
-                    self = false,
-                    staged = PluginStaged.TryGetValue(name, out bool target) ? target : (bool?)null,
-                    source = "exiled",
-                });
+                plugins.Add(new Dictionary<string, object?> { ["name"] = name,
+                ["author"] = info.Value.Author,
+                ["version"] = info.Value.Version,
+                ["prefix"] = info.Value.Prefix,
+                ["priority"] = info.Value.Priority,
+                ["enabled"] = ExiledInterop.GetIsEnabled(p) ?? true,
+                ["self"] = false,
+                ["staged"] = PluginStaged.TryGetValue(name, out bool target) ? target : (bool?)null,
+                ["source"] = "exiled" });
             }
 
             return Json(true, "ok", new Dictionary<string, object?> { ["count"] = plugins.Count, ["plugins"] = plugins });
         }, out var err);
 
         if (err != null)
-            return (500, Json(false, Localization.F("插件操作失败: {0}", "Plugin operation failed: {0}", err.Message),
+            return (500, Json(false, Localization.BF(202, err.Message),
                 code: Localization.CodeOperationFailed));
 
         return (200, json);
@@ -1106,7 +1005,7 @@ public static partial class ControlController
         }, out var err);
 
         if (err != null)
-            return (500, Json(false, Localization.F("封禁列表读取失败: {0}", "Failed to read ban list: {0}", err.Message),
+            return (500, Json(false, Localization.BF(203, err.Message),
                 code: Localization.CodeOperationFailed));
 
         return (200, json);
@@ -1115,16 +1014,13 @@ public static partial class ControlController
     /// <summary>BanDetails → 对外 DTO。Expires/IssuanceTime 是 unix 秒（0 表示永久/未知）。</summary>
     private static object ToBanDto(GameBanDetails b, string banType)
     {
-        return new
-        {
-            user_id = b.Id,
-            original_name = b.OriginalName,
-            reason = b.Reason,
-            issuer = b.Issuer,
-            ban_type = banType,
-            expires = b.Expires,
-            issuance_time = b.IssuanceTime
-        };
+        return new Dictionary<string, object?> { ["user_id"] = b.Id,
+                ["original_name"] = b.OriginalName,
+                ["reason"] = b.Reason,
+                ["issuer"] = b.Issuer,
+                ["ban_type"] = banType,
+                ["expires"] = b.Expires,
+                ["issuance_time"] = b.IssuanceTime };
     }
 
     // ------------------------------------------------------------------
@@ -1134,7 +1030,7 @@ public static partial class ControlController
     {
         var req = Parse<BanRevokeRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.user_id))
-            return (400, Json(false, Localization.T("缺少 user_id 字段", "Missing user_id field"),
+            return (400, Json(false, Localization.B(204),
                 code: Localization.CodeInvalidArgument));
 
         bool ok = MainThreadExecutor.RunOnMainThread(() =>
@@ -1149,15 +1045,15 @@ public static partial class ControlController
         }, out var err);
 
         if (err != null)
-            return (500, Json(false, Localization.F("解除封禁失败: {0}", "Failed to revoke ban: {0}", err.Message),
+            return (500, Json(false, Localization.BF(205, err.Message),
                 code: Localization.CodeOperationFailed));
 
         if (!ok)
-            return (404, Json(false, Localization.F("未找到该封禁记录: {0}", "Ban record not found: {0}", req.user_id),
+            return (404, Json(false, Localization.BF(206, req.user_id),
                 code: Localization.CodeNotFound));
 
         Log.Info($"[SLDataAPI][Control] 解除封禁 user_id={req.user_id}");
-        return (200, Json(true, Localization.T("已解除封禁", "Ban revoked")));
+        return (200, Json(true, Localization.B(207)));
     }
 
     // ------------------------------------------------------------------
@@ -1167,7 +1063,7 @@ public static partial class ControlController
     {
         var req = Parse<BanAddRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.user_id))
-            return (400, Json(false, Localization.T("缺少 user_id 字段", "Missing user_id field"),
+            return (400, Json(false, Localization.B(204),
                 code: Localization.CodeInvalidArgument));
 
         string userId = req.user_id.Trim();
@@ -1191,15 +1087,14 @@ public static partial class ControlController
         }, out var err);
 
         if (err != null)
-            return (500, Json(false, Localization.F("封禁失败: {0}", "Ban failed: {0}", err.Message),
+            return (500, Json(false, Localization.BF(208, err.Message),
                 code: Localization.CodeOperationFailed));
 
         if (!ok)
-            return (400, Json(false, Localization.T("封禁写入失败（IssueBan 返回 false）",
-                    "Failed to write ban (IssueBan returned false)"), code: Localization.CodeOperationFailed));
+            return (400, Json(false, Localization.B(209), code: Localization.CodeOperationFailed));
 
         Log.Info($"[SLDataAPI][Control] 新增封禁 user_id={userId} type={req.ban_type} duration={req.duration}min");
-        return (200, Json(true, Localization.T("已封禁", "Banned")));
+        return (200, Json(true, Localization.B(210)));
     }
 
     // ------------------------------------------------------------------
@@ -1256,139 +1151,6 @@ public static partial class ControlController
         }
     }
 
-    // ------------------------------------------------------------------
-    // /control/files/{list|read|write} —— 文件管理（受 FileRoot 白名单约束）
-    // 纯 IO，直接在当前线程执行，不派发主线程。
-    // ------------------------------------------------------------------
-    private static (int, string) FilesAction(string body, string kind)
-    {
-        var req = Parse<FilesRequest>(body);
-        string root = Plugin.Instance?.Config.FileRoot ?? "";
-        if (!FileService.IsEnabled(root))
-            return (404, Json(false, Localization.FileRootNotConfigured, code: Localization.CodeServiceUnavailable));
-
-        try
-        {
-            object data = kind switch
-            {
-                "list" => FileService.List(root, req?.path ?? ""),
-                "read" => FileService.Read(root, req?.path ?? ""),
-                "write" => FileService.Write(root, req?.path ?? "", req?.content ?? ""),
-                _ => throw new InvalidOperationException(Localization.T("未知文件操作", "Unknown file operation"))
-            };
-            return (200, Json(true, "ok", data));
-        }
-        catch (ProtectedAuditFileException ex)
-        {
-            return (403, Json(false, ex.Message, code: Localization.CodeForbidden));
-        }
-        catch (Exception ex)
-        {
-            return (400, Json(false, ex.Message));
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // file_root_ws：/control/files/{stat|read_chunk|write_chunk}
-    // 与 files/list|read|write 同一套：FileRoot 沙箱（含 symlink/junction 拒绝）、ACL（/control/files/ 前缀）、
-    // 审计（write_chunk 记录，块数据在审计里只记长度）。纯 IO，不派发主线程。
-    // ------------------------------------------------------------------
-    private static readonly FileUploadSessions FileUploads = new(FileService.MaxWriteBytesLimit);
-
-    /// <summary>插件停用时清空未完成的分块上传（内存态）。</summary>
-    public static void ClearFileUploads() => FileUploads.Clear();
-
-    private static (int, string) FilesChunkAction(string body, string kind, string? actor)
-    {
-        if (Plugin.Instance?.Config.FileRootWs != true)
-            return (404, Json(false, Localization.T("功能未开启（config: file_root_ws: false）",
-                    "Feature is disabled (config: file_root_ws: false)"), code: Localization.CodeNotFound));
-
-        string root = Plugin.Instance?.Config.FileRoot ?? "";
-        if (!FileService.IsEnabled(root))
-            return (404, Json(false, Localization.FileRootNotConfigured, code: Localization.CodeServiceUnavailable));
-
-        JObject req;
-        try { req = string.IsNullOrWhiteSpace(body) ? new JObject() : JObject.Parse(body); }
-        catch { return (400, Json(false, Localization.T("请求体不是合法 JSON 对象", "Request body is not a valid JSON object"),
-                code: Localization.CodeInvalidArgument)); }
-        string relPath = req["path"]?.ToString() ?? "";
-        string who = actor ?? "";
-
-        try
-        {
-            switch (kind)
-            {
-                case "stat":
-                    return (200, Json(true, "ok", FileService.Stat(root, relPath)));
-
-                case "read_chunk":
-                {
-                    long offset = req["offset"]?.Value<long?>() ?? 0;
-                    int length = req["length"]?.Value<int?>() ?? FileService.DefaultChunkBytes;
-                    return (200, Json(true, "ok", FileService.ReadChunk(root, relPath, offset, length)));
-                }
-
-                case "write_chunk":
-                {
-                    string action = (req["action"]?.ToString() ?? "append").Trim().ToLowerInvariant();
-                    string uploadId = req["upload_id"]?.ToString() ?? "";
-
-                    if (action == "abort")
-                    {
-                        bool removed = FileUploads.Abort(uploadId, who);
-                        return (200, Json(true, removed
-                            ? Localization.T("已取消上传", "Upload cancelled")
-                            : Localization.T("会话不存在或已过期", "Session does not exist or has expired"),
-                        new Dictionary<string, object?> { ["upload_id"] = uploadId, ["aborted"] = removed }));
-                    }
-                    if (action != "append")
-                        return (400, Json(false, Localization.F("未知 action: {0}（支持 append / abort）",
-                        "Unknown action: {0} (supported: append / abort)", action), code: Localization.CodeInvalidArgument));
-
-                    long offset = req["offset"]?.Value<long?>() ?? 0;
-                    bool final = req["final"]?.Value<bool?>() ?? false;
-                    string? sha = req["sha256"]?.ToString();
-                    byte[] chunk;
-                    try { chunk = Convert.FromBase64String(req["data"]?.ToString() ?? ""); }
-                    catch { return (400, Json(false, Localization.T("data 不是合法 base64", "data is not valid base64"),
-                    code: Localization.CodeInvalidArgument)); }
-
-                    if (string.IsNullOrEmpty(uploadId))
-                    {
-                        if (offset != 0)
-                            return (400, Json(false, Localization.T("新上传必须从 offset 0 开始（或携带 upload_id 续传）",
-                                "A new upload must start at offset 0 (or include upload_id to resume)"),
-                                code: Localization.CodeInvalidArgument));
-                        FileService.PreflightWrite(root, relPath); // 开会话前就跑完全部写入防线，越界/受保护路径立即拒绝
-                        uploadId = FileUploads.Begin(who, relPath);
-                    }
-
-                    long received = FileUploads.Append(uploadId, who, relPath, offset, chunk);
-                    if (!final)
-                        return Ok(new Dictionary<string, object?> { ["upload_id"] = uploadId, ["received"] = received, ["committed"] = false });
-
-                    byte[] all = FileUploads.Complete(uploadId, who, relPath, sha);
-                    object written = FileService.WriteBytes(root, relPath, all);
-                    return Ok(new Dictionary<string, object?> { ["upload_id"] = uploadId, ["received"] = received, ["committed"] = true, ["file"] = written },
-                        Localization.T("已写入", "Written"));
-                }
-
-                default:
-                    return (400, Json(false, Localization.T("未知文件操作", "Unknown file operation"), code: Localization.CodeInvalidArgument));
-            }
-        }
-        catch (ProtectedAuditFileException ex)
-        {
-            return (403, Json(false, ex.Message, code: Localization.CodeForbidden));
-        }
-        catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is IOException ||
-                                   ex is UnauthorizedAccessException || ex is FormatException || ex is OverflowException)
-        {
-            return (400, Json(false, ex.Message));
-        }
-    }
-
     /// <summary>
     /// 控制审计落盘前整形：write_chunk 的 base64 块只记长度。
     /// 危险区路径已分流至 <see cref="DangerAuditService"/> / <see cref="DangerAuditStore.PrepareAuditBody"/>。
@@ -1412,7 +1174,6 @@ public static partial class ControlController
                 return "<unparsable body>";
             }
         }
-#if SCPSL15
         if (path == "/control/admin/display")
         {
             try
@@ -1431,7 +1192,6 @@ public static partial class ControlController
                 return body;
             }
         }
-#endif
         return body;
     }
 
@@ -1441,7 +1201,7 @@ public static partial class ControlController
     private static (int, string) WhoAmIAction(string? actor)
     {
         if (string.IsNullOrEmpty(actor) || !ApiKeyService.TryGetTemplate(actor, out string tmpl))
-            return (401, Json(false, Localization.T("API Key 无效或缺失", "API key is invalid or missing"), code: Localization.CodeUnauthorized));
+            return (401, Json(false, Localization.B(211), code: Localization.CodeUnauthorized));
 
         return Ok(new Dictionary<string, object?> { ["key_id"] = actor, ["role"] = (tmpl ?? "").Trim().ToLowerInvariant() });
     }
@@ -1449,20 +1209,6 @@ public static partial class ControlController
     // ------------------------------------------------------------------
     // 仓内模块与外部独立插件桥接分发
     // ------------------------------------------------------------------
-    internal static DangerZoneDecision EvaluateDangerZone(
-        string path, Config? cfg, bool authenticated, bool isNativeTls, bool isRoot) =>
-        DangerZoneGate.EvaluateForPath(
-            path,
-            authenticated: authenticated,
-            dangerZoneEnabled: cfg?.DangerZoneEnabled == true,
-            filesEnabled: cfg?.DangerFilesEnabled == true,
-            terminalEnabled: cfg?.DangerTerminalEnabled == true,
-            recordingsEnabled: cfg?.DangerRecordingsEnabled == true,
-            pluginsEnabled: cfg?.DangerPluginsEnabled == true,
-            replaysEnabled: cfg?.DangerReplaysEnabled == true,
-            isNativeTls: isNativeTls,
-            isRoot: isRoot);
-
     private delegate bool ModuleControlTryHandle(
         string path,
         string body,
@@ -1502,24 +1248,22 @@ public static partial class ControlController
     private static (int, string) AdaptedPluginAction(string path, string body, string? actor)
     {
         if (Plugin.Instance?.Config.AdaptedPluginActions != true)
-            return (404, Json(false, Localization.T("功能未开启（config: adapted_plugin_actions: false）",
-                    "Feature is disabled (config: adapted_plugin_actions: false)"), code: Localization.CodeNotFound));
+            return (404, Json(false, Localization.B(212), code: Localization.CodeNotFound));
 
         string rest = path.Substring(AdaptedActionPrefix.Length);
         string[] segs = rest.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
         if (segs.Length != 2)
-            return (404, Json(false, Localization.T("路径不存在（需要 /control/adapted/<plugin_id>/<action>）",
-                "Path not found (expected /control/adapted/<plugin_id>/<action>)"), code: Localization.CodeNotFound));
+            return (404, Json(false, Localization.B(213), code: Localization.CodeNotFound));
 
         string pluginId = segs[0];
         string actionPath = segs[1];
         if (pluginId.Contains("..") || actionPath.Contains(".."))
-            return (400, Json(false, Localization.T("invalid path", "invalid path"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(214), code: Localization.CodeInvalidArgument));
 
         if (!string.IsNullOrWhiteSpace(body))
         {
             try { JToken.Parse(body); }
-            catch { return (400, Json(false, Localization.T("请求体不是合法 JSON", "Request body is not valid JSON"),
+            catch { return (400, Json(false, Localization.B(215),
                 code: Localization.CodeInvalidArgument)); }
         }
 
@@ -1532,7 +1276,7 @@ public static partial class ControlController
         if (err != null)
         {
             Log.Warn($"[SLDataAPI][Control] adapted action dispatch failed {pluginId}/{actionPath}: {err.Message}");
-            return (504, Json(false, Localization.T("动作超时或派发失败", "Action timed out or dispatch failed"),
+            return (504, Json(false, Localization.B(216),
                 code: Localization.CodeTimeout));
         }
 
@@ -1547,7 +1291,7 @@ public static partial class ControlController
         }
 
         // 插件 / 注册表返回的错误体形如 {"success":false,"message":...}，统一转成 ControlResponse
-        string msg = TryExtractJsonMessage(data, Localization.T("动作失败", "Action failed"));
+        string msg = TryExtractJsonMessage(data, Localization.B(217));
         return (st <= 0 ? 500 : st, Json(false, msg, code: Localization.ErrorCodeFor(st <= 0 ? 500 : st, msg)));
     }
 
@@ -1559,36 +1303,33 @@ public static partial class ControlController
     {
         var req = Parse<PlayerActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.target))
-            return (400, Json(false, Localization.T("缺少 target 字段", "Missing target field"), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(158), code: Localization.CodeInvalidArgument));
 
         var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
         {
             // 不按 IP 匹配：UserId 精确 → PlayerId → UserId（忽略大小写）→ 昵称精确 → 昵称模糊
             var p = Player.Get(req.target) ?? FindPlayerWithoutIp(req.target);
             if (p == null)
-                throw new InvalidOperationException(Localization.F("未找到玩家: {0}", "Player not found: {0}", req.target));
+                throw new InvalidOperationException(Localization.BF(131, req.target));
             // 14.2.8：PlayerEffectsController.EnabledEffects（旧版自动回落），效果可提供开门权限（TemporaryBypass）
             var enabled = HolidayFeatures.EnabledEffects(p.ReferenceHub);
             var effectDoor = Interactables.Interobjects.DoorUtils.DoorPermissionFlags.None;
             foreach (var e in enabled)
                 effectDoor |= HolidayFeatures.EffectDoorPermissions(e);
-            bool isChaosCar = ScpSl15EntityBridge.TryGetChaosCarState(
+            bool isChaosCar = DataCollector.TryGetChaosCarState(
                 p, includeDriver: true, out var carSnap, out var carPos, out _, out var carRoom, out var carZone);
             var effectivePos = isChaosCar ? carPos : p.Position;
             Room? effectiveRoomObj = isChaosCar ? carRoom : p.Room;
             string? effectiveZoneOverride = isChaosCar ? carZone.ToString() : null;
-#if SCPSL15
             if (!isChaosCar && effectiveRoomObj == null && p.IsAlive &&
-                ScpSl15FacilityProbe.TryResolveRoomAtPosition(effectivePos, out var fallbackRoom) && fallbackRoom != null)
+                FacilityProbe.TryResolveRoomAtPosition(effectivePos, out var fallbackRoom) && fallbackRoom != null)
             {
                 effectiveRoomObj = fallbackRoom;
                 if (p.Zone == MapGeneration.FacilityZone.None)
                     effectiveZoneOverride = fallbackRoom.Zone.ToString();
             }
-#endif
             string effectiveRoom = effectiveRoomObj?.Name.ToString() ?? "";
             string? roomSublevel = null;
-#if SCPSL15
             try
             {
                 if (effectiveRoomObj?.Base is global::MapGeneration.Rooms.MultiLevelRoomIdentifier mlr &&
@@ -1596,7 +1337,6 @@ public static partial class ControlController
                     roomSublevel = levelName.ToString();
             }
             catch { /* 多层房间子层读取失败时省略 */ }
-#endif
 
             var data = new Dictionary<string, object?>
             {
@@ -1605,7 +1345,7 @@ public static partial class ControlController
                 ["player_id"] = p.PlayerId,
                 ["role"] = p.Role.ToString(),
                 ["health"] = p.Health,
-                ["position"] = new { x = effectivePos.x, y = effectivePos.y, z = effectivePos.z },
+                ["position"] = new Dictionary<string, object?> { ["x"] = effectivePos.x, ["y"] = effectivePos.y, ["z"] = effectivePos.z },
                 ["room"] = effectiveRoom,
                 ["effects"] = enabled.Select(HolidayFeatures.DescribeEffect).ToList(),
                 ["temporary_bypass"] = HolidayFeatures.DescribeTemporaryBypass(enabled),
@@ -1722,5 +1462,5 @@ public static partial class ControlController
 
     /// <summary>暂存清单快照（name → 目标 enabled）。</summary>
     private static object StagedSnapshot() =>
-        PluginStaged.Select(kv => new { name = kv.Key, enabled = kv.Value }).ToList();
+        PluginStaged.Select(kv => new Dictionary<string, object?> { ["name"] = kv.Key, ["enabled"] = kv.Value }).ToList();
 }

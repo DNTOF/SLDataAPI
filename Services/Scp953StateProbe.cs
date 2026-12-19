@@ -414,7 +414,7 @@ public static class Scp953StateProbe
                 if (ReadBool(dcAcc.HasStolenUnitId, disguiseCtrl))
                 {
                     object? unitRaw = ReadObj(dcAcc.StolenUnitId, disguiseCtrl);
-                    if (unitRaw != null && ScpSl15Compat.TryConvertFiniteDouble(unitRaw, out double unitVal))
+                    if (unitRaw != null && GameEntityLogic.TryConvertFiniteDouble(unitRaw, out double unitVal))
                         snap.stolen_unit_id = (int)Math.Round(unitVal);
                 }
             }
@@ -527,7 +527,7 @@ public static class Scp953StateProbe
                             snap.grappled_target_role = role;
 
                         object? pidRaw = ReadObj(fpAcc.PlayerId, fp);
-                        if (pidRaw != null && ScpSl15Compat.TryConvertFiniteDouble(pidRaw, out double pidVal) && pidVal > 0)
+                        if (pidRaw != null && GameEntityLogic.TryConvertFiniteDouble(pidRaw, out double pidVal) && pidVal > 0)
                             snap.grappled_target_player_id = (int)Math.Round(pidVal);
                     }
                 }
@@ -634,7 +634,7 @@ public static class Scp953StateProbe
     private static double ReadDouble(MemberInfo? member, object target, double fallback)
     {
         object? raw = ReadObj(member, target);
-        return ScpSl15Compat.TryConvertFiniteDouble(raw, out double v) ? v : fallback;
+        return GameEntityLogic.TryConvertFiniteDouble(raw, out double v) ? v : fallback;
     }
 
     private static double RoundNonNegative(double val, int digits)

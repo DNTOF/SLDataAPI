@@ -8,9 +8,9 @@ using Xunit;
 
 namespace SLDataAPI.Features.Tests;
 
-public sealed class ScpSl15DamageInfoTests : IDisposable
+public sealed class DamageCauseInfoTests : IDisposable
 {
-    public ScpSl15DamageInfoTests() => Localization.SetLanguage("zh-CN");
+    public DamageCauseInfoTests() => Localization.SetLanguage("zh-CN");
     public void Dispose() => Localization.SetLanguage("zh-CN");
 
     private sealed class Scp953DamageHandler
@@ -44,17 +44,17 @@ public sealed class ScpSl15DamageInfoTests : IDisposable
         string rawType, string expectedDetail, string expectedZh, string expectedEn)
     {
         var handler = new Scp953DamageHandler { DamageType = rawType };
-        DamageCauseInfo info = ScpSl15DamageInfo.DescribeDamageHandler(handler);
+        DamageCauseInfo info = DamageCauseInfo.DescribeDamageHandler(handler);
 
         Assert.Equal("Scp953DamageHandler", info.HandlerType);
         Assert.Equal("scp953", info.CauseCode);
         Assert.Equal(expectedDetail, info.DetailCode);
 
         Localization.SetLanguage("zh-CN");
-        Assert.Equal(expectedZh, ScpSl15DamageInfo.FormatLocalizedDeathCause(info));
+        Assert.Equal(expectedZh, DamageCauseInfo.FormatLocalizedDeathCause(info));
 
         Localization.SetLanguage("en");
-        Assert.Equal(expectedEn, ScpSl15DamageInfo.FormatLocalizedDeathCause(info));
+        Assert.Equal(expectedEn, DamageCauseInfo.FormatLocalizedDeathCause(info));
     }
 
     [Theory]
@@ -67,32 +67,32 @@ public sealed class ScpSl15DamageInfoTests : IDisposable
         string rawReason, string expectedDetail, string expectedZh, string expectedEn)
     {
         var handler = new TeslaDamageHandler { TriggerReason = rawReason };
-        DamageCauseInfo info = ScpSl15DamageInfo.DescribeDamageHandler(handler);
+        DamageCauseInfo info = DamageCauseInfo.DescribeDamageHandler(handler);
 
         Assert.Equal("TeslaDamageHandler", info.HandlerType);
         Assert.Equal("tesla", info.CauseCode);
         Assert.Equal(expectedDetail, info.DetailCode);
 
         Localization.SetLanguage("zh-CN");
-        Assert.Equal(expectedZh, ScpSl15DamageInfo.FormatLocalizedDeathCause(info));
+        Assert.Equal(expectedZh, DamageCauseInfo.FormatLocalizedDeathCause(info));
 
         Localization.SetLanguage("en");
-        Assert.Equal(expectedEn, ScpSl15DamageInfo.FormatLocalizedDeathCause(info));
+        Assert.Equal(expectedEn, DamageCauseInfo.FormatLocalizedDeathCause(info));
     }
 
     [Fact]
     public void DescribeDamageHandler_StandardUnknownAndNull_FallbackSafely()
     {
-        var gun = ScpSl15DamageInfo.DescribeDamageHandler(new FirearmDamageHandler());
+        var gun = DamageCauseInfo.DescribeDamageHandler(new FirearmDamageHandler());
         Assert.Equal("firearm", gun.CauseCode);
-        Assert.Equal("枪械击杀", ScpSl15DamageInfo.FormatLocalizedDeathCause(gun));
+        Assert.Equal("枪械击杀", DamageCauseInfo.FormatLocalizedDeathCause(gun));
 
-        var custom = ScpSl15DamageInfo.DescribeDamageHandler(new CustomMysteryDamageHandler());
+        var custom = DamageCauseInfo.DescribeDamageHandler(new CustomMysteryDamageHandler());
         Assert.Equal("CustomMysteryDamageHandler", custom.HandlerType);
         Assert.Equal("Mysterious Hazard", custom.ServerLogsText);
-        Assert.Equal("Mysterious Hazard", ScpSl15DamageInfo.FormatLocalizedDeathCause(custom));
+        Assert.Equal("Mysterious Hazard", DamageCauseInfo.FormatLocalizedDeathCause(custom));
 
-        var missing = ScpSl15DamageInfo.DescribeDamageHandler(null);
+        var missing = DamageCauseInfo.DescribeDamageHandler(null);
         Assert.Equal("unknown", missing.CauseCode);
         Assert.Equal("", missing.HandlerType);
     }
@@ -133,36 +133,36 @@ public sealed class ScpSl15DamageInfoTests : IDisposable
     [Fact]
     public void DescribeDamageHandler_StandardHandlersInheritedBaseAndThrowingGetter()
     {
-        Assert.Equal("warhead", ScpSl15DamageInfo.DescribeDamageHandler(new WarheadDamageHandler()).CauseCode);
-        Assert.Equal("explosion", ScpSl15DamageInfo.DescribeDamageHandler(new ExplosionDamageHandler()).CauseCode);
-        Assert.Equal("micro_hid", ScpSl15DamageInfo.DescribeDamageHandler(new MicroHidDamageHandler()).CauseCode);
-        Assert.Equal("jailbird", ScpSl15DamageInfo.DescribeDamageHandler(new JailbirdDamageHandler()).CauseCode);
-        Assert.Equal("disruptor", ScpSl15DamageInfo.DescribeDamageHandler(new DisruptorDamageHandler()).CauseCode);
-        Assert.Equal("recontainment", ScpSl15DamageInfo.DescribeDamageHandler(new RecontainmentDamageHandler()).CauseCode);
-        Assert.Equal("scp", ScpSl15DamageInfo.DescribeDamageHandler(new ScpDamageHandler()).CauseCode);
-        Assert.Equal("scp049", ScpSl15DamageInfo.DescribeDamageHandler(new Scp049DamageHandler()).CauseCode);
-        Assert.Equal("universal", ScpSl15DamageInfo.DescribeDamageHandler(new UniversalDamageHandler()).CauseCode);
-        Assert.Equal("custom", ScpSl15DamageInfo.DescribeDamageHandler(new CustomReasonDamageHandler()).CauseCode);
+        Assert.Equal("warhead", DamageCauseInfo.DescribeDamageHandler(new WarheadDamageHandler()).CauseCode);
+        Assert.Equal("explosion", DamageCauseInfo.DescribeDamageHandler(new ExplosionDamageHandler()).CauseCode);
+        Assert.Equal("micro_hid", DamageCauseInfo.DescribeDamageHandler(new MicroHidDamageHandler()).CauseCode);
+        Assert.Equal("jailbird", DamageCauseInfo.DescribeDamageHandler(new JailbirdDamageHandler()).CauseCode);
+        Assert.Equal("disruptor", DamageCauseInfo.DescribeDamageHandler(new DisruptorDamageHandler()).CauseCode);
+        Assert.Equal("recontainment", DamageCauseInfo.DescribeDamageHandler(new RecontainmentDamageHandler()).CauseCode);
+        Assert.Equal("scp", DamageCauseInfo.DescribeDamageHandler(new ScpDamageHandler()).CauseCode);
+        Assert.Equal("scp049", DamageCauseInfo.DescribeDamageHandler(new Scp049DamageHandler()).CauseCode);
+        Assert.Equal("universal", DamageCauseInfo.DescribeDamageHandler(new UniversalDamageHandler()).CauseCode);
+        Assert.Equal("custom", DamageCauseInfo.DescribeDamageHandler(new CustomReasonDamageHandler()).CauseCode);
 
         // 继承自基类的 ServerLogsText 可正确读取，未映射英文死因代码回退日志原文
-        var customReason = ScpSl15DamageInfo.DescribeDamageHandler(new CustomReasonDamageHandler());
+        var customReason = DamageCauseInfo.DescribeDamageHandler(new CustomReasonDamageHandler());
         Assert.Equal("Admin slay", customReason.ServerLogsText);
-        Assert.Equal("Admin slay", ScpSl15DamageInfo.FormatLocalizedDeathCause(customReason));
+        Assert.Equal("Admin slay", DamageCauseInfo.FormatLocalizedDeathCause(customReason));
 
         // 抛异常属性绝不向外冒泡，安全降级为空日志文本
-        var throwing = ScpSl15DamageInfo.DescribeDamageHandler(new ThrowingDamageHandler());
+        var throwing = DamageCauseInfo.DescribeDamageHandler(new ThrowingDamageHandler());
         Assert.Equal("throwingdamagehandler", throwing.CauseCode);
         Assert.Equal("", throwing.ServerLogsText);
-        Assert.Equal("throwingdamagehandler", ScpSl15DamageInfo.FormatLocalizedDeathCause(throwing));
+        Assert.Equal("throwingdamagehandler", DamageCauseInfo.FormatLocalizedDeathCause(throwing));
 
         // null 与仅 HandlerType 兜底
-        Assert.Equal("", ScpSl15DamageInfo.FormatLocalizedDeathCause(null!));
-        Assert.Equal("SomeHandler", ScpSl15DamageInfo.FormatLocalizedDeathCause(new DamageCauseInfo("SomeHandler", "", "", "")));
+        Assert.Equal("", DamageCauseInfo.FormatLocalizedDeathCause(null!));
+        Assert.Equal("SomeHandler", DamageCauseInfo.FormatLocalizedDeathCause(new DamageCauseInfo("SomeHandler", "", "", "")));
 
         // 未来新增枚举值规整为小写保留
-        Assert.Equal("tailwhip", ScpSl15DamageInfo.NormalizeScp953Detail(" TailWhip "));
-        Assert.Equal("", ScpSl15DamageInfo.NormalizeScp953Detail("  "));
-        Assert.Equal("overcharge", ScpSl15DamageInfo.NormalizeTeslaDetail(" Overcharge "));
-        Assert.Equal("", ScpSl15DamageInfo.NormalizeTeslaDetail(null));
+        Assert.Equal("tailwhip", DamageCauseInfo.NormalizeScp953Detail(" TailWhip "));
+        Assert.Equal("", DamageCauseInfo.NormalizeScp953Detail("  "));
+        Assert.Equal("overcharge", DamageCauseInfo.NormalizeTeslaDetail(" Overcharge "));
+        Assert.Equal("", DamageCauseInfo.NormalizeTeslaDetail(null));
     }
 }

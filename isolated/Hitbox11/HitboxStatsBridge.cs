@@ -3,10 +3,8 @@
 // Original project: https://github.com/DNTOF/SLDataAPI
 
 using System;
-#if SCPSL15
 using System.Collections.Generic;
 using System.Reflection;
-#endif
 using LabApi.Events.Arguments.PlayerEvents;
 using Newtonsoft.Json.Linq;
 using PlayerRoles;
@@ -26,7 +24,6 @@ public static class HitboxStatsBridge
     public static readonly HitboxStatsService Service = new HitboxStatsService();
 
     private static bool _registered;
-#if SCPSL15
     private static readonly HitboxFineEventQueue HitregHintQueue = new HitboxFineEventQueue();
     // volatile：BuildSnapshot 与 HitboxFineHintPatch.OnDamagePrefix 读取，ConfigureFineCapture/Disable 在主线程修改
     private static volatile bool _hitregEventRegistered;
@@ -36,7 +33,6 @@ public static class HitboxStatsBridge
 
     /// <summary>当前是否实际处于 LabAPI 1.2 <c>PlayerEvents.HitregApplyingDamage</c> 激活状态（订阅失败回退时为 false）。</summary>
     internal static bool IsHitregEventActive => _hitregEventRegistered;
-#endif
 
     private static bool IsEnabled => Plugin.Instance?.Config?.HitboxStatsEnabled ?? false;
 
@@ -68,9 +64,7 @@ public static class HitboxStatsBridge
             _registered = false;
         }
 
-#if SCPSL15
         DisableHitregEventCapture();
-#endif
 
         HitboxFineHintPatch.Shutdown();
         Service.Reset();
@@ -79,9 +73,7 @@ public static class HitboxStatsBridge
     /// <summary>清空本局统计（等待玩家 / 回合开始时调用；回合结束不清空以便赛后查询）。</summary>
     public static void Reset()
     {
-#if SCPSL15
         HitregHintQueue.Clear();
-#endif
         Service.Reset();
     }
 
@@ -104,13 +96,10 @@ public static class HitboxStatsBridge
     {
         if (!enabled)
         {
-#if SCPSL15
             DisableHitregEventCapture();
-#endif
             return;
         }
 
-#if SCPSL15
         if (useLabApiHitregEvent)
         {
             if (!_hitregEventRegistered)
@@ -140,9 +129,6 @@ public static class HitboxStatsBridge
         }
 
         DisableHitregEventCapture();
-#else
-        _ = useLabApiHitregEvent;
-#endif
         HitboxFineHintPatch.Init();
     }
 
@@ -150,14 +136,11 @@ public static class HitboxStatsBridge
     {
         if (!enabled)
             return "disabled";
-#if SCPSL15
         if (_hitregEventRegistered)
             return "active";
-#endif
         return HitboxFineHintPatch.GetStatus(enabled);
     }
 
-#if SCPSL15
     private static void DisableHitregEventCapture()
     {
         if (_hitregEventRegistered)
@@ -263,7 +246,6 @@ public static class HitboxStatsBridge
         try { return buckshot.BasePattern.MaxHits; }
         catch { return 0; }
     }
-#endif
 
     /// <summary>构建 <c>/get_sl_data.hitbox_summary</c> 精简摘要（不触碰游戏主线程）。</summary>
     public static JObject BuildCompactSummary() => Service.BuildCompactSummary(IsEnabled);
@@ -297,12 +279,10 @@ public static class HitboxStatsBridge
 
             HitboxCoarse coarse = MapCoarse(firearmHandler.Hitbox);
             HitboxFineHint? hint = null;
-#if SCPSL15
             // 先于 damage <= 0 早退消费队首匹配提示：友伤关闭 / 极限衰减致零伤时 Hurt 仍会触发，
             // 若提前 return 而不消费，会遗留幻影条目错配到后续射击。
             if (_hitregEventRegistered && attacker.ReferenceHub != null && victim.ReferenceHub != null)
                 HitregHintQueue.TryDequeue(attacker.ReferenceHub.netId, victim.ReferenceHub.netId, coarse, out hint);
-#endif
 
             double damage = firearmHandler.TotalDamageDealt;
             if (!HitboxStatsPolicy.IsFinite(damage) || damage <= 0.0)

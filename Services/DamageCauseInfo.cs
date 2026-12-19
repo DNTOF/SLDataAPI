@@ -32,15 +32,7 @@ public sealed class DamageCauseInfo
         DetailCode = detailCode;
         ServerLogsText = serverLogsText;
     }
-}
 
-/// <summary>
-/// SCP:SL 15.0 新增伤害处理器（<c>Scp953DamageHandler</c>、位于 <c>_Scripts.Multiplayer_Core.PlayerStats</c> 的
-/// <c>TeslaDamageHandler</c>）及通用 <c>DamageHandlerBase</c> 分类与死亡原因解析辅助。
-/// 反射元数据按具体 <see cref="Type"/> 进程级缓存；14.x 与 15.0 共用且安全降级。
-/// </summary>
-public static class ScpSl15DamageInfo
-{
     private const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 
     private sealed class HandlerAccessors

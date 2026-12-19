@@ -218,7 +218,7 @@ public static class PluginEndpointRegistry
             }
             catch
             {
-                return (200, JsonConvert.SerializeObject(new { ok = true, data = body }));
+                return (200, JsonConvert.SerializeObject(new Dictionary<string, object?> { ["ok"] = true, ["data"] = body }));
             }
         }
         catch (Exception ex)
@@ -387,7 +387,7 @@ public static class PluginEndpointRegistry
             if (Encoding.UTF8.GetByteCount(raw) > MaxStatusJsonBytes)
             {
                 Log.Warn($"[SLDataAPI] Adapted status for {r.Id} exceeded {MaxStatusJsonBytes} bytes — truncated/dropped");
-                return JObject.FromObject(new { error = "status_too_large" });
+                return JObject.FromObject(new Dictionary<string, object?> { ["error"] = "status_too_large" });
             }
             try { return JToken.Parse(raw!); }
             catch { return JValue.CreateString(raw); }
@@ -395,7 +395,7 @@ public static class PluginEndpointRegistry
         catch (Exception ex)
         {
             Log.Debug($"[SLDataAPI] Adapted status callback failed for {r.Id}: {ex.Message}");
-            return JObject.FromObject(new { error = "status_failed" });
+            return JObject.FromObject(new Dictionary<string, object?> { ["error"] = "status_failed" });
         }
     }
 
@@ -486,13 +486,10 @@ public static class PluginEndpointRegistry
     }
 
     private static string Err(string message) =>
-        JsonConvert.SerializeObject(new
-        {
-            success = false,
-            message,
-            code = Localization.ErrorCodeFor(400, message),
-            lang = Localization.Language,
-        });
+        JsonConvert.SerializeObject(new Dictionary<string, object?> { ["success"] = false,
+                ["message"] = message,
+                ["code"] = Localization.ErrorCodeFor(400, message),
+                ["lang"] = Localization.Language });
 
     private sealed class Registration
     {

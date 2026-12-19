@@ -35,7 +35,7 @@ public static class ControlMessageValidation
         sanitized = "";
         if (string.IsNullOrWhiteSpace(message))
         {
-            error = Localization.T("缺少 message 字段", "Missing message field");
+            error = Localization.B(185);
             return false;
         }
 
@@ -47,8 +47,7 @@ public static class ControlMessageValidation
             out bool exceededRaw);
         if (exceededRaw)
         {
-            error = Localization.F("message 过长（{0} 字符，上限 {1}）",
-                "message is too long ({0} characters; limit {1})",
+            error = Localization.BF(183,
                 message!.Length, MaxMessageLength);
             return false;
         }
@@ -56,14 +55,13 @@ public static class ControlMessageValidation
         string filtered = RichTextSanitizer.SanitizeBroadcastTmpTags(stripped);
         if (!RichTextSanitizer.HasVisibleContent(filtered))
         {
-            error = Localization.T("缺少 message 字段", "Missing message field");
+            error = Localization.B(185);
             return false;
         }
 
         if (filtered.Length > MaxMessageLength)
         {
-            error = Localization.F("message 过长（{0} 字符，上限 {1}）",
-                "message is too long ({0} characters; limit {1})",
+            error = Localization.BF(183,
                 filtered.Length, MaxMessageLength);
             return false;
         }

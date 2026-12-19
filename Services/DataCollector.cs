@@ -3,6 +3,9 @@
 // Original project: https://github.com/DNTOF/SLDataAPI
 
 using System;
+using Room = LabApi.Features.Wrappers.Room;
+using UnityEngine;
+using MapGeneration;
 using System.Collections.Generic;
 using System.Linq;
 using LabApi.Features.Wrappers;
@@ -154,7 +157,7 @@ public static class DataCollector
                     string roleCode = p.Role.ToString();
                     var pos = p.Position;
                     ChaosCarSummary? vehicleSummary = null;
-                    if (ScpSl15EntityBridge.TryGetChaosCarState(
+                    if (DataCollector.TryGetChaosCarState(
                             p, includeDriver: false, out var carSnap, out var carPos, out _, out _, out _, roleCode) &&
                         carSnap != null)
                     {
@@ -162,7 +165,7 @@ public static class DataCollector
                         vehicleSummary = carSnap.ToSummary();
                     }
 
-                    var scp953Summary = ScpSl15EntityBridge.TryGetScp953State(p, roleCode)?.ToSummary();
+                    var scp953Summary = DataCollector.TryGetScp953State(p, roleCode)?.ToSummary();
                     return new PlayerInfo
                     {
                         nickname = Sanitize(p.Nickname),
@@ -245,4 +248,171 @@ public static class DataCollector
 
     private static string GetTeamText(Team team) =>
         Localization.TeamText(team.ToString());
+
+    // --- Runtime Entity Helpers (SCP-953 / ChaosCar) ---
+
+    /// <summary>读取玩家当前的 SCP-953 完整状态快照；非 SCP-953 或 14.x 返回 <c>null</c>。</summary>
+    public static Scp953StateSnapshot? TryGetScp953State(Player? player, string? roleCode = null)
+    {
+        if (player == null)
+            return null;
+
+        try
+        {
+            string code = roleCode ?? player.Role.ToString();
+            if (!string.Equals(code, "Scp953", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return Scp953StateProbe.TryRead(player.RoleBase);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>快速读取 SCP-953 当前伪装目标角色名（供回放采样）；未伪装或非 953 返回 <c>null</c>。</summary>
+    public static string? TryGetScp953DisguiseRole(Player? player, string? roleCode = null)
+    {
+        if (player == null)
+            return null;
+
+        try
+        {
+            string code = roleCode ?? player.Role.ToString();
+            if (!string.Equals(code, "Scp953", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return Scp953StateProbe.TryReadDisguiseRole(player.RoleBase);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 读取 <c>DrivableChaosCar</c> 的完整状态快照与真实世界坐标/朝向/房间/区域。
+    /// 解决 15.0 中 <c>ChaosCarRole</c> 未实现 <c>IFpcRole</c> 导致 <c>Player.Position</c> 恒为零向量的问题。
+    /// 非载具角色或 14.x 立即返回 <c>false</c>。
+    /// </summary>
+    public static bool TryGetChaosCarState(
+        Player? player,
+        bool includeDriver,
+        out ChaosCarStateSnapshot? snapshot,
+        out Vector3 worldPosition,
+        out float worldYaw,
+        out Room? room,
+        out FacilityZone zone,
+        string? roleCode = null)
+    {
+        snapshot = null;
+        worldPosition = Vector3.zero;
+        worldYaw = 0f;
+        room = null;
+        zone = FacilityZone.None;
+
+        if (player == null)
+            return false;
+
+        try
+        {
+            string code = roleCode ?? player.Role.ToString();
+            if (!GameEntityLogic.IsNonHumanVehicleRole(code))
+                return false;
+
+            ChaosCarDriverInfo? driver = includeDriver
+                ? new ChaosCarDriverInfo
+                {
+                    player_id = player.PlayerId,
+                    userid = player.UserId ?? "",
+                    nickname = player.Nickname ?? "",
+                }
+                : null;
+
+            snapshot = ChaosCarStateProbe.TryRead(player.RoleBase, driver, ResolveUnityWorldPose);
+            if (snapshot == null)
+                return false;
+
+            worldPosition = new Vector3((float)snapshot.position.x, (float)snapshot.position.y, (float)snapshot.position.z);
+            worldYaw = (float)snapshot.yaw;
+
+            try
+            {
+                if (FacilityProbe.TryResolveRoomAtPosition(worldPosition, out Room? resolvedRoom) && resolvedRoom != null)
+                {
+                    room = resolvedRoom;
+                    zone = resolvedRoom.Zone;
+                }
+            }
+            catch { /* 房间查询失败时保持 room=null / zone=None */ }
+
+            return true;
+        }
+        catch
+        {
+            snapshot = null;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 将 <c>ChaosCarSynchronizer</c> 的局部同步帧转换为世界坐标与朝向；
+    /// 尚未收到客户端同步帧时回退到载具实例 Transform 或 <c>ChaosCarRole.transform</c>（初始生成点）。
+    /// </summary>
+    private static bool ResolveUnityWorldPose(
+        object roleBase,
+        object? vehicleInstance,
+        ChaosCarRawFrame rawFrame,
+        out double worldX,
+        out double worldY,
+        out double worldZ,
+        out double worldYaw)
+    {
+        worldX = 0.0;
+        worldY = 0.0;
+        worldZ = 0.0;
+        worldYaw = 0.0;
+
+        Transform? instTransform = vehicleInstance is Component instComp && instComp != null ? instComp.transform : null;
+        Transform? roleTransform = roleBase is Component roleComp && roleComp != null ? roleComp.transform : null;
+
+        if (rawFrame.HasValidPose)
+        {
+            var localPos = new Vector3((float)rawFrame.LocalX, (float)rawFrame.LocalY, (float)rawFrame.LocalZ);
+            var localRot = new Quaternion((float)rawFrame.RotX, (float)rawFrame.RotY, (float)rawFrame.RotZ, (float)rawFrame.RotW);
+
+            Transform? parent = instTransform != null ? instTransform.parent : null;
+            if (parent != null)
+            {
+                Vector3 wp = parent.TransformPoint(localPos);
+                Quaternion wr = parent.rotation * localRot;
+                worldX = wp.x;
+                worldY = wp.y;
+                worldZ = wp.z;
+                worldYaw = wr.eulerAngles.y;
+                return true;
+            }
+
+            worldX = localPos.x;
+            worldY = localPos.y;
+            worldZ = localPos.z;
+            worldYaw = localRot.eulerAngles.y;
+            return true;
+        }
+
+        Transform? fallback = instTransform != null ? instTransform : roleTransform;
+        if (fallback != null)
+        {
+            Vector3 p = fallback.position;
+            worldX = p.x;
+            worldY = p.y;
+            worldZ = p.z;
+            worldYaw = fallback.eulerAngles.y;
+            return true;
+        }
+
+        return false;
+    }
+
 }

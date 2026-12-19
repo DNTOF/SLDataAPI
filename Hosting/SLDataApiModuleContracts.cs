@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
 using LabApi.Features.Wrappers;
-using SLDataAPI.Control;
 using SLDataAPI.Services;
 
 namespace SLDataAPI.Modules;
@@ -30,7 +29,7 @@ public sealed class SLDataApiModuleContext
 }
 
 /// <summary>
-/// SLDataAPI 仓内模块统一契约。所有仓内子项目（DangerZone / Replay / DisplayKit / Map / SlPlayer / WebDav）实现此接口，
+/// SLDataAPI 仓内模块统一契约。所有仓内子项目（DangerZone / Replay / DisplayKit / Map / SlPlayer / WebDav / Reports）实现此接口，
 /// 通过 <see cref="SLDataApiModuleHost"/> 接受 Core 的生命周期管理与能力挂载。
 /// </summary>
 public interface ISLDataApiModule
@@ -59,6 +58,27 @@ public abstract class SLDataApiModuleBase : ISLDataApiModule
 }
 
 /// <summary>
+/// 危险区门控判定结果（Core 与 DangerZone 模块间的最小契约类型）。
+/// </summary>
+public readonly struct DangerGateResult
+{
+    public bool Allowed { get; }
+    public int Status { get; }
+    public string Code { get; }
+    public string Message { get; }
+
+    public DangerGateResult(bool allowed, int status, string code, string message)
+    {
+        Allowed = allowed;
+        Status = status;
+        Code = code ?? "";
+        Message = message ?? "";
+    }
+
+    public static DangerGateResult Allow() => new DangerGateResult(true, 200, "", "");
+}
+
+/// <summary>
 /// 启动横幅所需的危险区运行时摘要。
 /// </summary>
 public sealed class DangerZoneBannerInfo
@@ -72,6 +92,11 @@ public sealed class DangerZoneBannerInfo
     public int TerminalIdleTimeoutSeconds { get; set; }
     public int TerminalMaxSessionSeconds { get; set; }
     public int TerminalMaxOutputBytes { get; set; }
+    public int DangerMaxWholeFileBytes { get; set; }
+    public int DangerMaxChunkBytes { get; set; }
+    public int DangerMaxBodyBytes { get; set; }
+    public int DangerPluginMaxBytes { get; set; }
+    public int DangerRecordingChunkBytes { get; set; }
 }
 
 /// <summary>
@@ -98,15 +123,25 @@ public interface IDangerZoneModule : ISLDataApiModule
         Config config,
         bool isTls);
 
+    DangerGateResult EvaluateGate(
+        string path,
+        Config? config,
+        bool authenticated,
+        bool isNativeTls,
+        bool isRoot);
+
+    bool IsLargeBodyDangerPath(string? path);
+    int ClampMaxBodyBytes(long configuredBytes);
+
     void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message);
-    void RecordGateDenial(DangerZoneDecision gate, string? actor, string? remoteIp, string path, string body);
+    void RecordGateDenial(DangerGateResult gate, string? actor, string? remoteIp, string path, string body);
     void TryProbeAuditRecoveryIfActive();
     DangerAuditHealthSnapshot GetAuditHealthSnapshot();
     string GetTerminalAuditLogPath(Config? config, string configDir);
     string GetDangerAuditLogPath(Config? config, string configDir);
     string GetDangerUploadIndexPath(string configDir);
     string GetPluginStagingDir(string configDir);
-    DangerZoneBannerInfo GetBannerInfo();
+    DangerZoneBannerInfo GetBannerInfo(Config? config);
 }
 
 /// <summary>
@@ -201,4 +236,21 @@ public interface ISlPlayerModule : ISLDataApiModule
         string? remoteAddress,
         bool isTls,
         out (int status, string json) result);
+}
+
+/// <summary>
+/// 游戏内举报面板与举报记录管理模块能力契约。
+/// </summary>
+public interface IReportsModule : ISLDataApiModule
+{
+    bool TryHandleControl(
+        string path,
+        string body,
+        string? actor,
+        string? remoteAddress,
+        bool isTls,
+        out (int status, string json) result);
+
+    void OnPlayerJoined(Player player);
+    void OnPlayerLeft(Player player);
 }

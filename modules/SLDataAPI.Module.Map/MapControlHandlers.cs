@@ -52,13 +52,8 @@ internal static class MapControlHandlers
     {
         var req = ControlController.ParseJsonPublic<MapControlRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
-#if SCPSL15
             return (400, ControlController.FormatJson(false, Localization.T("缺少 action 字段（doors / elevators / lights / intercom）",
                 "Missing action field (doors / elevators / lights / intercom)"), code: Localization.CodeInvalidArgument));
-#else
-            return (400, ControlController.FormatJson(false, Localization.T("缺少 action 字段（doors / elevators / lights）",
-                "Missing action field (doors / elevators / lights)"), code: Localization.CodeInvalidArgument));
-#endif
 
         string action = req.action.Trim().ToLowerInvariant();
         if (action is "layout" or "seed")
@@ -80,30 +75,29 @@ internal static class MapControlHandlers
                 return (400, ControlController.FormatJson(false, Localization.T("无效 flicker_seconds", "Invalid flicker_seconds"),
                     new { code = "invalid_flicker" }, code: "invalid_flicker"));
         }
-#if SCPSL15
         string? intercomDisplayText = null;
         float? intercomCooldown = null;
         if (action == "intercom")
         {
             if (req.display_text != null)
             {
-                if (!ScpSl15FacilityLogic.TrySanitizeIntercomDisplayText(req.display_text, out string cleanText))
+                if (!FacilityLogic.TrySanitizeIntercomDisplayText(req.display_text, out string cleanText))
                     return (400, ControlController.FormatJson(false, Localization.F(
                         "无效 display_text 或超出长度上限（{0} 字符）",
                         "Invalid display_text or exceeds max length ({0} chars)",
-                        ScpSl15FacilityLogic.MaxIntercomDisplayTextLength),
-                        new { code = "invalid_display_text", max_length = ScpSl15FacilityLogic.MaxIntercomDisplayTextLength },
+                        FacilityLogic.MaxIntercomDisplayTextLength),
+                        new { code = "invalid_display_text", max_length = FacilityLogic.MaxIntercomDisplayTextLength },
                         code: "invalid_display_text"));
                 intercomDisplayText = cleanText;
             }
 
             if (req.cooldown_seconds.HasValue)
             {
-                if (!ScpSl15FacilityLogic.TryNormalizeIntercomCooldown(req.cooldown_seconds, out float cd))
+                if (!FacilityLogic.TryNormalizeIntercomCooldown(req.cooldown_seconds, out float cd))
                     return (400, ControlController.FormatJson(false, Localization.F(
                         "无效 cooldown_seconds（需为非负有限秒数，上限 {0}）",
                         "Invalid cooldown_seconds (must be a non-negative finite number, max {0})",
-                        ScpSl15FacilityLogic.MaxIntercomCooldownSeconds),
+                        FacilityLogic.MaxIntercomCooldownSeconds),
                         code: Localization.CodeInvalidArgument));
                 intercomCooldown = cd;
             }
@@ -114,7 +108,6 @@ internal static class MapControlHandlers
                     "action=intercom requires at least one of display_text / reset / cooldown_seconds"),
                     code: Localization.CodeInvalidArgument));
         }
-#endif
 
         var (mapStatus, mapJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -128,45 +121,35 @@ internal static class MapControlHandlers
                         : req.scope.Trim().ToLowerInvariant();
 
                     List<Door> targets;
-#if SCPSL15
                     int skipped = 0;
-#endif
                     if (scope == "all")
                     {
-#if SCPSL15
                         var allDoors = Door.List.Where(d => d != null && !d.IsDestroyed).ToList();
                         targets = new List<Door>(allDoors.Count);
                         foreach (var d in allDoors)
                         {
-                            if (ScpSl15FacilityProbe.ShouldSkipInBulkDoorScope(d))
+                            if (FacilityProbe.ShouldSkipInBulkDoorScope(d))
                             {
                                 skipped++;
                                 continue;
                             }
                             targets.Add(d);
                         }
-#else
-                        targets = Door.List.ToList();
-#endif
                     }
                     else if (scope == "all_not_list")
                     {
                         // 除 DoorType 枚举能匹配到的门之外的所有门（机关门/随机门等未列出的门）
-#if SCPSL15
                         var unmapped = Door.List.Where(d => d != null && !d.IsDestroyed && d.DoorName == DoorName.None).ToList();
                         targets = new List<Door>(unmapped.Count);
                         foreach (var d in unmapped)
                         {
-                            if (ScpSl15FacilityProbe.ShouldSkipInBulkDoorScope(d))
+                            if (FacilityProbe.ShouldSkipInBulkDoorScope(d))
                             {
                                 skipped++;
                                 continue;
                             }
                             targets.Add(d);
                         }
-#else
-                        targets = Door.List.Where(d => d.DoorName == DoorName.None).ToList();
-#endif
                     }
                     else
                     {
@@ -217,9 +200,7 @@ internal static class MapControlHandlers
                             opened,
                             closed,
                             failed,
-#if SCPSL15
                             skipped,
-#endif
                         }));
                 }
 
@@ -231,26 +212,20 @@ internal static class MapControlHandlers
                         : req.scope.Trim().ToLowerInvariant();
 
                     List<Elevator> targets;
-#if SCPSL15
                     int skipped = 0;
-#endif
                     if (escope == "all")
                     {
-#if SCPSL15
                         var allElevators = Elevator.List.Where(e => e != null && !e.IsDestroyed && !e.IsPrefab).ToList();
                         targets = new List<Elevator>(allElevators.Count);
                         foreach (var e in allElevators)
                         {
-                            if (ScpSl15FacilityProbe.ShouldSkipInBulkElevatorScope(e))
+                            if (FacilityProbe.ShouldSkipInBulkElevatorScope(e))
                             {
                                 skipped++;
                                 continue;
                             }
                             targets.Add(e);
                         }
-#else
-                        targets = Elevator.List.ToList();
-#endif
                     }
                     else
                     {
@@ -270,14 +245,9 @@ internal static class MapControlHandlers
                                 req.elevator_type));
 
                         targets = Elevator.List
-#if SCPSL15
                             .Where(e => e != null && !e.IsDestroyed && !e.IsPrefab &&
                                         ((asGroup && e.Group == group) ||
                                          (asAlias && aliasGroups.Contains(e.Group))))
-#else
-                            .Where(e => (asGroup && e.Group == group) ||
-                                        (asAlias && aliasGroups.Contains(e.Group)))
-#endif
                             .ToList();
                         if (targets.Count == 0)
                             throw new InvalidOperationException(Localization.F("未找到电梯: {0}", "Elevator not found: {0}", req.elevator_type));
@@ -358,9 +328,7 @@ internal static class MapControlHandlers
                             moved,
                             invalid,
                             total = targets.Count,
-#if SCPSL15
                             skipped,
-#endif
                         }));
                 }
 
@@ -414,7 +382,6 @@ internal static class MapControlHandlers
                     }));
                 }
 
-#if SCPSL15
                 case "intercom":
                 {
                     var icomRoom = LabApi.Features.Wrappers.IntercomRoom.Instance;
@@ -453,18 +420,11 @@ internal static class MapControlHandlers
 
                     return (200, ControlController.FormatJson(true, Localization.T("已更新广播台状态", "Updated intercom state"), ReadIntercomStatus()));
                 }
-#endif
 
                 default:
-#if SCPSL15
                     return (404, ControlController.FormatJson(false, Localization.F("未知 action: {0}（支持 doors/elevators/lights/intercom）",
                         "Unknown action: {0} (supported: doors/elevators/lights/intercom)", req.action),
                         code: Localization.CodeNotFound));
-#else
-                    return (404, ControlController.FormatJson(false, Localization.F("未知 action: {0}（支持 layout/doors/elevators/lights）",
-                        "Unknown action: {0} (supported: layout/doors/elevators/lights)", req.action),
-                        code: Localization.CodeNotFound));
-#endif
             }
         }, out var err);
 
@@ -520,10 +480,8 @@ internal static class MapControlHandlers
                     locked = Round.IsLocked,
                     lobby_locked = Round.IsLobbyLocked,
                     players = Player.ReadyList.Count(),
-#if SCPSL15
                     authenticated_players = Player.AuthenticatedList.Count(),
                     dummies = Player.DummyList.Count(),
-#endif
                     total_deaths = Round.TotalDeaths,
                     killed_by_scps = Round.KilledBySCPs,
                     escaped_class_d = Round.EscapedClassD,
@@ -539,19 +497,18 @@ internal static class MapControlHandlers
                 }),
                 ["generators"] = SafeValue<object>(() =>
                 {
-#if SCPSL15
                     var rawItems = new List<(bool IsEmergency, bool Engaged)>();
                     var list = new List<object>();
                     foreach (var g in Generator.List)
                     {
                         if (g == null) continue;
-                        var room = ScpSl15FacilityProbe.ResolveGeneratorRoom(g);
-                        var (typeName, isEmergency) = ScpSl15FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name);
+                        var room = FacilityProbe.ResolveGeneratorRoom(g);
+                        var (typeName, isEmergency) = FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name);
                         bool engaged = g.Engaged;
                         rawItems.Add((isEmergency, engaged));
                         Vector3 pos = g.Position;
                         EmergencyGeneratorExtra? emergency = isEmergency
-                            ? ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(g.Base)
+                            ? FacilityLogic.TryReadEmergencyGeneratorExtra(g.Base)
                             : null;
 
                         var item = new Dictionary<string, object?>
@@ -571,7 +528,7 @@ internal static class MapControlHandlers
                             item["emergency"] = emergency;
                         list.Add(item);
                     }
-                    var summary = ScpSl15FacilityLogic.SummarizeGenerators(rawItems);
+                    var summary = FacilityLogic.SummarizeGenerators(rawItems);
                     return new
                     {
                         total = summary.Total,
@@ -582,18 +539,6 @@ internal static class MapControlHandlers
                         emergency_engaged = summary.EmergencyEngaged,
                         list,
                     };
-#else
-                    var list = Generator.List.Where(g => g != null).Select(g => new
-                    {
-                        room = g.Room?.Name.ToString() ?? "",
-                        engaged = g.Engaged,
-                        activating = g.Activating,
-                        remaining_time = (int)g.RemainingTime,
-                        is_open = g.IsOpen,
-                        is_unlocked = g.IsUnlocked,
-                    }).ToList();
-                    return new { total = list.Count, engaged = list.Count(x => x.engaged), list };
-#endif
                 }),
                 ["warhead"] = SafeValue<object>(() => new
                 {
@@ -608,12 +553,10 @@ internal static class MapControlHandlers
                 ["scp914"] = SafeValue<object>(ReadScp914Status),
                 ["holiday"] = SafeValue(HolidayRuntime.Snapshot),
             };
-#if SCPSL15
             data["intercom"] = SafeValue<object>(ReadIntercomStatus);
             data["cassie"] = SafeValue<object>(ControlController.ReadCassieStatusPublic);
             data["display_kit"] = SafeValue<object>(() => SLDataApiModuleHost.DisplayKit?.GetCompactStatus() ?? new { loaded = false });
-            data["facilities_15"] = SafeValue<object>(ScpSl15FacilityProbe.CollectSnapshot);
-#endif
+            data["facilities_15"] = SafeValue<object>(FacilityProbe.CollectSnapshot);
             return (200, ControlController.FormatJson(true, "ok", data));
         }, out var err);
         return err != null ? (400, ControlController.FormatJson(false, err.Message)) : (status, json);
@@ -637,7 +580,6 @@ internal static class MapControlHandlers
                 ReflectionLookup.FindMember(scp914Type, "IsUpgrading"));
         });
 
-#if SCPSL15
     private static readonly Lazy<MemberInfo?> IntercomCurSpeakerMember =
         new Lazy<MemberInfo?>(() =>
             ReflectionLookup.FindMember(typeof(PlayerRoles.Voice.Intercom), "_curSpeaker"));
@@ -651,7 +593,7 @@ internal static class MapControlHandlers
         var icomRoom = LabApi.Features.Wrappers.IntercomRoom.Instance;
         var icomBase = icomRoom?.IntercomBase;
         if (icomRoom == null || icomBase == null)
-            return ScpSl15FacilityLogic.BuildIntercomStatus(false, null, 0.0, false, "");
+            return FacilityLogic.BuildIntercomStatus(false, null, 0.0, false, "");
 
         string state = icomRoom.State.ToString();
         double remaining = icomBase.RemainingTime;
@@ -665,7 +607,7 @@ internal static class MapControlHandlers
         catch { /* 显示屏未就绪时忽略 */ }
 
         IntercomSpeakerInfo? speaker = null;
-        if (ScpSl15FacilityLogic.IsIntercomSpeakingState(state) &&
+        if (FacilityLogic.IsIntercomSpeakingState(state) &&
             ReflectionLookup.TryGetValue(IntercomCurSpeakerMember.Value, icomBase, out object? rawHub) &&
             rawHub is ReferenceHub hub &&
             hub != null)
@@ -686,9 +628,8 @@ internal static class MapControlHandlers
             catch { /* 发言者已离线或销毁时省略 */ }
         }
 
-        return ScpSl15FacilityLogic.BuildIntercomStatus(true, state, remaining, bypass, overrideText, speaker);
+        return FacilityLogic.BuildIntercomStatus(true, state, remaining, bypass, overrideText, speaker);
     }
-#endif
 
     /// <summary>
     /// 跨版本读取 LCZ 净化计时：15.0（LabAPI 1.2）改名为 <c>ElapsedTime (float)</c>，
@@ -697,7 +638,7 @@ internal static class MapControlHandlers
     private static double ReadDecontaminationTime()
     {
         if (ReflectionLookup.TryGetValue(DecontaminationTimeMember.Value, null, out object? raw) &&
-            ScpSl15Compat.TryConvertFiniteDouble(raw, out double value))
+            GameEntityLogic.TryConvertFiniteDouble(raw, out double value))
             return value;
         return 0.0;
     }
@@ -724,13 +665,13 @@ internal static class MapControlHandlers
     }
 
     /// <summary>
-    /// 电梯类型别名解析：经 <see cref="ScpSl15Compat.ResolveElevatorGroupNames"/> 映射并动态解析为
+    /// 电梯类型别名解析：经 <see cref="GameEntityLogic.ResolveElevatorGroupNames"/> 映射并动态解析为
     /// 当前运行版本实际存在的 <see cref="ElevatorGroup"/> 枚举值（14.x 与 15.0 共用，无编译期硬编码新增枚举成员）。
     /// </summary>
     private static bool TryResolveElevatorAlias(string typeKey, out HashSet<ElevatorGroup> resolved)
     {
         resolved = new HashSet<ElevatorGroup>();
-        var candidateNames = ScpSl15Compat.ResolveElevatorGroupNames(typeKey);
+        var candidateNames = GameEntityLogic.ResolveElevatorGroupNames(typeKey);
         for (int i = 0; i < candidateNames.Count; i++)
         {
             if (Enum.TryParse<ElevatorGroup>(candidateNames[i], true, out var parsed))
@@ -745,7 +686,7 @@ internal static class MapControlHandlers
     private static bool TryParseRoomName(string? input, out MapGeneration.RoomName roomName)
     {
         roomName = default;
-        var candidates = ScpSl15Compat.ResolveRoomNameCandidates(input);
+        var candidates = GameEntityLogic.ResolveRoomNameCandidates(input);
         for (int i = 0; i < candidates.Count; i++)
         {
             if (Enum.TryParse<MapGeneration.RoomName>(candidates[i], true, out roomName))
@@ -776,7 +717,6 @@ internal static class MapControlHandlers
                ?? Door.List.FirstOrDefault(d =>
                    !string.IsNullOrEmpty(d.NameTag) &&
                    d.NameTag!.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0);
-#if SCPSL15
         if (direct != null)
             return direct;
 
@@ -810,12 +750,9 @@ internal static class MapControlHandlers
                 isDummy: string.Equals(wrapperType, "DummyDoor", StringComparison.OrdinalIgnoreCase)));
         }
 
-        var roomCandidates = ScpSl15Compat.ResolveRoomNameCandidates(tag);
-        int matchedIndex = ScpSl15FacilityLogic.SelectDoorCandidateIndex(tag, candidates, roomCandidates);
+        var roomCandidates = GameEntityLogic.ResolveRoomNameCandidates(tag);
+        int matchedIndex = FacilityLogic.SelectDoorCandidateIndex(tag, candidates, roomCandidates);
         return matchedIndex >= 0 && matchedIndex < doors.Count ? doors[matchedIndex] : null;
-#else
-        return direct;
-#endif
     }
 
     private static T? SafeValue<T>(Func<T?> f) where T : class

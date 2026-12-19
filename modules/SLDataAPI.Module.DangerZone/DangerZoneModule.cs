@@ -55,6 +55,24 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
     {
         switch (path)
         {
+            case "/control/files/list":
+                result = FileManagementControlHandlers.FilesAction(body, "list");
+                return true;
+            case "/control/files/read":
+                result = FileManagementControlHandlers.FilesAction(body, "read");
+                return true;
+            case "/control/files/write":
+                result = FileManagementControlHandlers.FilesAction(body, "write");
+                return true;
+            case "/control/files/stat":
+                result = FileManagementControlHandlers.FilesChunkAction(body, "stat", actor);
+                return true;
+            case "/control/files/read_chunk":
+                result = FileManagementControlHandlers.FilesChunkAction(body, "read_chunk", actor);
+                return true;
+            case "/control/files/write_chunk":
+                result = FileManagementControlHandlers.FilesChunkAction(body, "write_chunk", actor);
+                return true;
             case "/control/danger/files/list":
                 result = DangerZoneControlHandlers.DangerFilesAction(body, "list");
                 return true;
@@ -143,14 +161,40 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
         return WsTerminalService.TryHandle(client, stream, method, path, query, headers, remoteIp, config, isTls);
     }
 
+    public DangerGateResult EvaluateGate(
+        string path,
+        Config? config,
+        bool authenticated,
+        bool isNativeTls,
+        bool isRoot)
+    {
+        DangerZoneDecision decision = DangerZoneGate.EvaluateForPath(
+            path,
+            authenticated: authenticated,
+            dangerZoneEnabled: config?.DangerZoneEnabled == true,
+            filesEnabled: config?.DangerFilesEnabled == true,
+            terminalEnabled: config?.DangerTerminalEnabled == true,
+            recordingsEnabled: config?.DangerRecordingsEnabled == true,
+            pluginsEnabled: config?.DangerPluginsEnabled == true,
+            replaysEnabled: config?.DangerReplaysEnabled == true,
+            isNativeTls: isNativeTls,
+            isRoot: isRoot);
+        return new DangerGateResult(decision.Allowed, decision.Status, decision.Code, decision.Message);
+    }
+
+    public bool IsLargeBodyDangerPath(string? path) => DangerLimits.IsLargeBodyDangerPath(path);
+
+    public int ClampMaxBodyBytes(long configuredBytes) => DangerLimits.ClampBodyBytes(configuredBytes);
+
     public void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message)
     {
         DangerAuditService.Record(actor, remoteIp, path, body, success, status, message);
     }
 
-    public void RecordGateDenial(DangerZoneDecision gate, string? actor, string? remoteIp, string path, string body)
+    public void RecordGateDenial(DangerGateResult gate, string? actor, string? remoteIp, string path, string body)
     {
-        DangerAuditService.RecordGateDenial(gate, actor, remoteIp, path, body);
+        var decision = new DangerZoneDecision(gate.Allowed, gate.Status, gate.Code, gate.Message);
+        DangerAuditService.RecordGateDenial(decision, actor, remoteIp, path, body);
     }
 
     public void TryProbeAuditRecoveryIfActive()
@@ -189,7 +233,7 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
         return PluginInspector.ResolveStagingDir(configDir);
     }
 
-    public DangerZoneBannerInfo GetBannerInfo()
+    public DangerZoneBannerInfo GetBannerInfo(Config? config)
     {
         var term = TerminalService.CurrentSettings;
         return new DangerZoneBannerInfo
@@ -203,6 +247,11 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
             TerminalIdleTimeoutSeconds = term.IdleTimeoutSeconds,
             TerminalMaxSessionSeconds = term.MaxSessionSeconds,
             TerminalMaxOutputBytes = term.MaxOutputBytes,
+            DangerMaxWholeFileBytes = DangerLimits.ClampWholeFileBytes(config?.DangerMaxWholeFileBytes ?? 0),
+            DangerMaxChunkBytes = DangerLimits.ClampChunkBytes(config?.DangerMaxChunkBytes ?? 0),
+            DangerMaxBodyBytes = DangerLimits.ClampBodyBytes(config?.DangerMaxBodyBytes ?? 0),
+            DangerPluginMaxBytes = DangerLimits.ClampPluginMaxBytes(config?.DangerPluginMaxBytes ?? 0),
+            DangerRecordingChunkBytes = DangerLimits.ClampRecordingChunkBytes(config?.DangerRecordingChunkBytes ?? 0),
         };
     }
 
@@ -212,5 +261,6 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
         TerminalService.Shutdown();
         DangerUploadCleanupService.Stop();
         DangerAuditService.Shutdown();
+        FileManagementControlHandlers.ClearFileUploads();
     }
 }

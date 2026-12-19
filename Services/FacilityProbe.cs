@@ -27,34 +27,18 @@ namespace SLDataAPI.Services;
 ///     在回合切换（<see cref="InvalidateRoundCache"/>）时清空，避免高频轮询 <c>/control/map/status</c> 重复扫描场景对象；
 ///   - 实时动态集合（<c>Door.List</c>、<c>Hazard.List</c>、<c>Generator.List</c>）直接 O(N) 读取且逐项异常隔离。
 /// </summary>
-public static class ScpSl15FacilityProbe
+public static class FacilityProbe
 {
     private static readonly object StaticCacheLock = new();
     private static bool _staticSceneScanned;
-    private static List<ScpSl15LinkedDoorGroup> _cachedLinkedGroups = new();
-    private static List<ScpSl15HazardEntry> _cachedBarbedWires = new();
-    private static List<ScpSl15HazardEntry> _cachedMetalGates = new();
+    private static List<LinkedDoorGroup> _cachedLinkedGroups = new();
+    private static List<HazardEntry> _cachedBarbedWires = new();
+    private static List<HazardEntry> _cachedMetalGates = new();
     private static int _cachedEmergencyDoorReleases;
 
-    // 进程级缓存 15.0 场景组件类型与反射字段，14.x 下首次查不到即缓存为 null
-    private static readonly Lazy<Type?> BarbedWireType = new(() => ReflectionLookup.FindType("Hazards.BarbedWireHazard"));
-    private static readonly Lazy<Type?> MetalGateType = new(() => ReflectionLookup.FindType("Hazards.MetalGateHazard"));
-    private static readonly Lazy<Type?> MultipleDoorType = new(() => ReflectionLookup.FindType("Interactables.Interobjects.MultipleDoorController"));
-    private static readonly Lazy<Type?> EmergencyDoorReleaseType = new(() => ReflectionLookup.FindType("Interactables.Interobjects.EmergencyDoorRelease"));
-    private static readonly Lazy<FieldInfo?> MultipleDoorDoorsField = new(() =>
-        MultipleDoorType.Value?.GetField("_doors", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance));
-
-    // 进程级缓存 15.0 设施座机电话反射成员（LandlinePhone.AllInstances 为静态列表，无需场景扫描）
-    private static readonly Lazy<Type?> LandlinePhoneType = new(() =>
-        ReflectionLookup.FindType("PlayerRoles.Voice.LandlinePhones.LandlinePhone"));
-    private static readonly Lazy<MemberInfo?> LandlineAllInstancesMember = new(() =>
-        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "AllInstances") : null);
-    private static readonly Lazy<MemberInfo?> LandlinePhoneNameMember = new(() =>
-        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "PhoneName") : null);
-    private static readonly Lazy<MemberInfo?> LandlineCurStateMember = new(() =>
-        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "CurState") : null);
-    private static readonly Lazy<MemberInfo?> LandlinePositionMember = new(() =>
-        LandlinePhoneType.Value != null ? ReflectionLookup.FindMember(LandlinePhoneType.Value, "Position") : null);
+    private static readonly FieldInfo? MultipleDoorDoorsField =
+        typeof(global::Interactables.Interobjects.MultipleDoorController)
+            .GetField("_doors", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
 
     /// <summary>清空本回合静态场景设施缓存（回合开始 / 等待玩家 / 布局重置时调用）。</summary>
     public static void InvalidateRoundCache()
@@ -62,9 +46,9 @@ public static class ScpSl15FacilityProbe
         lock (StaticCacheLock)
         {
             _staticSceneScanned = false;
-            _cachedLinkedGroups = new List<ScpSl15LinkedDoorGroup>();
-            _cachedBarbedWires = new List<ScpSl15HazardEntry>();
-            _cachedMetalGates = new List<ScpSl15HazardEntry>();
+            _cachedLinkedGroups = new List<LinkedDoorGroup>();
+            _cachedBarbedWires = new List<HazardEntry>();
+            _cachedMetalGates = new List<HazardEntry>();
             _cachedEmergencyDoorReleases = 0;
         }
     }
@@ -88,7 +72,6 @@ public static class ScpSl15FacilityProbe
         }
         catch { /* 忽略 */ }
 
-#if SCPSL15
         try
         {
             var all = global::MapGeneration.RoomIdentifier.AllRoomIdentifiers;
@@ -114,7 +97,7 @@ public static class ScpSl15FacilityProbe
                 catch { /* 单个房间包围盒读取失败跳过 */ }
             }
 
-            int bestIdx = ScpSl15FacilityLogic.SelectTightestContainingRoomIndex(
+            int bestIdx = FacilityLogic.SelectTightestContainingRoomIndex(
                 worldPos.x, worldPos.y, worldPos.z, boundsList);
             if (bestIdx >= 0)
             {
@@ -123,7 +106,6 @@ public static class ScpSl15FacilityProbe
             }
         }
         catch { /* 兜底定位失败保持 null */ }
-#endif
 
         return false;
     }
@@ -167,7 +149,7 @@ public static class ScpSl15FacilityProbe
                 if (ReflectionLookup.TryGetValue(m, door.Base, out object? raw) && raw is bool b)
                     ignoreRa = b;
             }
-            return ScpSl15FacilityLogic.ShouldSkipInBulkDoorScope(wrapperName, ignoreRa);
+            return FacilityLogic.ShouldSkipInBulkDoorScope(wrapperName, ignoreRa);
         }
         catch
         {
@@ -185,7 +167,7 @@ public static class ScpSl15FacilityProbe
         {
             string? chamberTypeName = elevator.Base?.GetType().Name;
             string groupName = elevator.Group.ToString();
-            return ScpSl15FacilityLogic.ShouldSkipInBulkElevatorScope(chamberTypeName, groupName);
+            return FacilityLogic.ShouldSkipInBulkElevatorScope(chamberTypeName, groupName);
         }
         catch
         {
@@ -205,10 +187,10 @@ public static class ScpSl15FacilityProbe
                 try
                 {
                     var room = ResolveGeneratorRoom(g);
-                    var (typeName, isEmergency) = ScpSl15FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name);
+                    var (typeName, isEmergency) = FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name);
                     Vector3 pos = g.Position;
                     EmergencyGeneratorExtra? emergency = isEmergency
-                        ? ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(g.Base)
+                        ? FacilityLogic.TryReadEmergencyGeneratorExtra(g.Base)
                         : null;
 
                     var entry = new Dictionary<string, object?>
@@ -240,13 +222,13 @@ public static class ScpSl15FacilityProbe
     }
 
     /// <summary>收集 15.0 新增设施只读快照（主线程调用）。</summary>
-    public static ScpSl15FacilitiesSnapshot CollectSnapshot()
+    public static FacilitiesSnapshot CollectSnapshot()
     {
         EnsureStaticSceneScanned();
 
-        List<ScpSl15LinkedDoorGroup> linkedGroups;
-        List<ScpSl15HazardEntry> barbedWires;
-        List<ScpSl15HazardEntry> metalGates;
+        List<LinkedDoorGroup> linkedGroups;
+        List<HazardEntry> barbedWires;
+        List<HazardEntry> metalGates;
         int emergencyReleases;
 
         lock (StaticCacheLock)
@@ -264,7 +246,7 @@ public static class ScpSl15FacilityProbe
         var landlinePhones = CollectLandlinePhones();
         var adminToys = CollectAdminToysSummary();
 
-        return new ScpSl15FacilitiesSnapshot
+        return new FacilitiesSnapshot
         {
             doors = doorSummary,
             linked_door_group_count = linkedGroups.Count,
@@ -281,10 +263,9 @@ public static class ScpSl15FacilityProbe
     }
 
     /// <summary>收集场景中活动 <c>AdminToys</c> 的只读分类汇总（跳过预制体与已销毁对象）。</summary>
-    public static ScpSl15AdminToysSummary CollectAdminToysSummary()
+    public static AdminToysSummary CollectAdminToysSummary()
     {
         var names = new List<string?>();
-#if SCPSL15
         try
         {
             foreach (var toy in LabApi.Features.Wrappers.AdminToy.List)
@@ -295,69 +276,46 @@ public static class ScpSl15FacilityProbe
             }
         }
         catch { /* 忽略 */ }
-#endif
-        return ScpSl15FacilityLogic.SummarizeAdminToys(names);
+        return FacilityLogic.SummarizeAdminToys(names);
     }
 
     /// <summary>收集 15.0 场景座机电话实时状态快照（读取静态 <c>LandlinePhone.AllInstances</c>，零场景扫描）。</summary>
-    public static ScpSl15LandlineSummary CollectLandlinePhones()
+    public static LandlineSummary CollectLandlinePhones()
     {
-        var entries = new List<ScpSl15LandlinePhoneEntry>();
+        var entries = new List<LandlinePhoneEntry>();
         try
         {
-            if (ReflectionLookup.TryGetValue(LandlineAllInstancesMember.Value, null, out object? rawList) &&
-                rawList is IEnumerable phones)
+            foreach (var phone in global::PlayerRoles.Voice.LandlinePhones.LandlinePhone.AllInstances)
             {
-                MemberInfo? nameMember = LandlinePhoneNameMember.Value;
-                MemberInfo? stateMember = LandlineCurStateMember.Value;
-                MemberInfo? posMember = LandlinePositionMember.Value;
+                if (phone == null)
+                    continue;
 
-                foreach (object? phone in phones)
+                try
                 {
-                    if (phone == null)
-                        continue;
-                    if (phone is UnityEngine.Object uo && uo == null)
-                        continue;
+                    Vector3 pos = phone.Position;
+                    Room? room = null;
+                    TryResolveRoomAtPosition(pos, out room);
 
-                    try
+                    entries.Add(new LandlinePhoneEntry
                     {
-                        string phoneName = ReflectionLookup.TryGetValue(nameMember, phone, out object? rawName)
-                            ? (rawName?.ToString() ?? "")
-                            : "";
-                        string state = ReflectionLookup.TryGetValue(stateMember, phone, out object? rawState)
-                            ? (rawState?.ToString() ?? "")
-                            : "";
-
-                        Vector3 pos = Vector3.zero;
-                        if (ReflectionLookup.TryGetValue(posMember, phone, out object? rawPos) && rawPos is Vector3 vp)
-                            pos = vp;
-                        else if (phone is Component comp && comp != null)
-                            pos = comp.transform.position;
-
-                        Room? room = null;
-                        TryResolveRoomAtPosition(pos, out room);
-
-                        entries.Add(new ScpSl15LandlinePhoneEntry
-                        {
-                            name = phoneName,
-                            state = state,
-                            room = room?.Name.ToString() ?? "",
-                            zone = room?.Zone.ToString() ?? "",
-                            x = Math.Round(pos.x, 1),
-                            y = Math.Round(pos.y, 1),
-                            z = Math.Round(pos.z, 1),
-                        });
-                    }
-                    catch { /* 单台座机读取异常跳过 */ }
+                        name = phone.PhoneName ?? "",
+                        state = phone.CurState.ToString(),
+                        room = room?.Name.ToString() ?? "",
+                        zone = room?.Zone.ToString() ?? "",
+                        x = Math.Round(pos.x, 1),
+                        y = Math.Round(pos.y, 1),
+                        z = Math.Round(pos.z, 1),
+                    });
                 }
+                catch { /* 单台座机读取异常跳过 */ }
             }
         }
         catch { /* 忽略 */ }
 
-        return ScpSl15FacilityLogic.SummarizeLandlinePhones(entries, LandlineCallProbe.TryGetActiveUserCount());
+        return FacilityLogic.SummarizeLandlinePhones(entries, LandlineCallProbe.TryGetActiveUserCount());
     }
 
-    private static ScpSl15DoorSummary CollectDoorSummary()
+    private static DoorSummary CollectDoorSummary()
     {
         var byType = new Dictionary<string, int>(StringComparer.Ordinal);
         var unmappedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -370,7 +328,7 @@ public static class ScpSl15FacilityProbe
                 if (d == null || d.IsDestroyed) continue;
                 total++;
 
-                string cat = ScpSl15FacilityLogic.ClassifyDoorCategory(d.GetType().Name);
+                string cat = FacilityLogic.ClassifyDoorCategory(d.GetType().Name);
                 byType[cat] = byType.TryGetValue(cat, out int cur) ? cur + 1 : 1;
 
                 if (d.DoorName == DoorName.None && !string.IsNullOrWhiteSpace(d.NameTag))
@@ -379,7 +337,7 @@ public static class ScpSl15FacilityProbe
         }
         catch { /* 忽略 */ }
 
-        return new ScpSl15DoorSummary
+        return new DoorSummary
         {
             total = total,
             by_type = byType,
@@ -396,9 +354,9 @@ public static class ScpSl15FacilityProbe
         }
 
         var linkedGroups = ScanMultipleDoorControllers();
-        var barbedWires = ScanComponentHazards(BarbedWireType.Value);
-        var metalGates = ScanComponentHazards(MetalGateType.Value);
-        int emergencyReleases = CountSceneComponents(EmergencyDoorReleaseType.Value);
+        var barbedWires = ScanComponentHazards(typeof(global::Hazards.BarbedWireHazard));
+        var metalGates = ScanComponentHazards(typeof(global::Hazards.MetalGateHazard));
+        int emergencyReleases = CountSceneComponents(typeof(global::Interactables.Interobjects.EmergencyDoorRelease));
 
         lock (StaticCacheLock)
         {
@@ -410,12 +368,12 @@ public static class ScpSl15FacilityProbe
         }
     }
 
-    private static List<ScpSl15LinkedDoorGroup> ScanMultipleDoorControllers()
+    private static List<LinkedDoorGroup> ScanMultipleDoorControllers()
     {
-        var list = new List<ScpSl15LinkedDoorGroup>();
-        Type? ctrlType = MultipleDoorType.Value;
-        FieldInfo? doorsField = MultipleDoorDoorsField.Value;
-        if (ctrlType == null || doorsField == null)
+        var list = new List<LinkedDoorGroup>();
+        Type ctrlType = typeof(global::Interactables.Interobjects.MultipleDoorController);
+        FieldInfo? doorsField = MultipleDoorDoorsField;
+        if (doorsField == null)
             return list;
 
         try
@@ -460,7 +418,7 @@ public static class ScpSl15FacilityProbe
                     if (doorNames.Count == 0)
                         continue;
 
-                    list.Add(new ScpSl15LinkedDoorGroup
+                    list.Add(new LinkedDoorGroup
                     {
                         name = obj.name ?? "",
                         door_count = doorNames.Count,
@@ -476,9 +434,9 @@ public static class ScpSl15FacilityProbe
         return list;
     }
 
-    private static List<ScpSl15HazardEntry> ScanComponentHazards(Type? compType)
+    private static List<HazardEntry> ScanComponentHazards(Type? compType)
     {
-        var list = new List<ScpSl15HazardEntry>();
+        var list = new List<HazardEntry>();
         if (compType == null)
             return list;
 
@@ -497,7 +455,7 @@ public static class ScpSl15FacilityProbe
                     Room? room = null;
                     TryResolveRoomAtPosition(pos, out room);
 
-                    list.Add(new ScpSl15HazardEntry
+                    list.Add(new HazardEntry
                     {
                         name = comp.gameObject != null ? comp.gameObject.name : "",
                         room = room?.Name.ToString() ?? "",

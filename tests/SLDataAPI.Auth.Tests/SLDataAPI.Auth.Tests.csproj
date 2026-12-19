@@ -27,7 +27,7 @@
     <Compile Include="..\..\Auth\TrustedProxyPolicy.cs" Link="TrustedProxyPolicy.cs" />
     <Compile Include="..\..\Auth\IpBanPolicy.cs" Link="IpBanPolicy.cs" />
     <Compile Include="..\..\Control\ControlAuth.cs" Link="ControlAuth.cs" />
-    <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
     <Compile Include="..\..\Control\WsCallGate.cs" Link="WsCallGate.cs" />
     <Compile Include="..\..\Control\WsBoundedSendQueue.cs" Link="WsBoundedSendQueue.cs" />
     <Compile Include="..\..\Control\WsSessionAdmissionPolicy.cs" Link="WsSessionAdmissionPolicy.cs" />
@@ -35,15 +35,15 @@
     <Compile Include="..\..\Control\ControlRequestBodyNormalizer.cs" Link="ControlRequestBodyNormalizer.cs" />
     <Compile Include="..\..\Services\AuditFileGuard.cs" Link="AuditFileGuard.cs" />
     <Compile Include="..\..\Services\PathPermissionHardener.cs" Link="PathPermissionHardener.cs" />
-    <Compile Include="..\..\Services\FileSandbox.cs" Link="FileSandbox.cs" />
-    <Compile Include="..\..\Services\FileUploadSessions.cs" Link="FileUploadSessions.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\FileSandbox.cs" Link="FileSandbox.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\FileUploadSessions.cs" Link="FileUploadSessions.cs" />
     <Compile Include="..\..\Services\TlsPolicy.cs" Link="TlsPolicy.cs" />
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
     <Compile Include="..\..\Services\ErrorMessageSanitizer.cs" Link="ErrorMessageSanitizer.cs" />
     <Compile Include="..\..\Services\LogSanitizer.cs" Link="LogSanitizer.cs" />
     <Compile Include="..\..\Services\RichTextSanitizer.cs" Link="RichTextSanitizer.cs" />
     <Compile Include="..\..\Services\OutboundUrlGuard.cs" Link="OutboundUrlGuard.cs" />
-    <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\TerminalAccess.cs" Link="TerminalAccess.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
   </ItemGroup>
 </Project>

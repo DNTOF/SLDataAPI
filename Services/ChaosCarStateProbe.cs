@@ -562,7 +562,7 @@ public static class ChaosCarStateProbe
         object? raw = ReadObj(member, target);
         if (raw is int i)
             return i > 0 ? i : 0;
-        if (raw != null && ScpSl15Compat.TryConvertFiniteDouble(raw, out double v) && v > 0.0 && v <= int.MaxValue)
+        if (raw != null && GameEntityLogic.TryConvertFiniteDouble(raw, out double v) && v > 0.0 && v <= int.MaxValue)
             return (int)Math.Round(v);
         return 0;
     }
@@ -654,7 +654,7 @@ public static class ChaosCarStateProbe
     private static double ReadDouble(MemberInfo? member, object target, double fallback)
     {
         object? raw = ReadObj(member, target);
-        return ScpSl15Compat.TryConvertFiniteDouble(raw, out double v) ? v : fallback;
+        return GameEntityLogic.TryConvertFiniteDouble(raw, out double v) ? v : fallback;
     }
 
     private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);

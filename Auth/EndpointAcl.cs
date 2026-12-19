@@ -384,11 +384,7 @@ public static class EndpointAcl
     /// </summary>
     public static bool IsWriteOperation(string path, string? body)
     {
-#if SCPSL15
         return IsWriteOperation(path, body, scpsl15: true);
-#else
-        return IsWriteOperation(path, body, scpsl15: false);
-#endif
     }
 
     /// <summary>

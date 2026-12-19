@@ -36,8 +36,7 @@ public static class TlsPolicy
     public const string TlsRequiredCode = "tls_required";
 
     public static string TlsRequiredMessage =>
-        Localization.T("该端口要求 TLS（tls_mode: required）：请改用 https:// / wss:// 并校验证书指纹",
-            "This port requires TLS (tls_mode: required): use https:// / wss:// and verify the certificate fingerprint");
+        Localization.B(104);
 
     /// <summary>
     /// 解析 <c>tls_mode</c>：off / optional / required（大小写、首尾空白不敏感）。

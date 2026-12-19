@@ -17,7 +17,7 @@ namespace SLDataAPI.Services;
 ///   - <c>MapGeneration.RoomIdentifier</c>：<c>MainCoords</c> 改为可空并新增 <c>NotAlignedWithGrid</c>；
 ///   - <c>LabApi.Features.Wrappers.Decontamination</c>：<c>ServerTime (double)</c> 替换为 <c>ElapsedTime (float)</c>。
 /// </summary>
-public static class ScpSl15Compat
+public static class GameEntityLogic
 {
     private static readonly Dictionary<string, string[]> ElevatorGroupAliases =
         new(StringComparer.OrdinalIgnoreCase)

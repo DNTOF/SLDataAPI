@@ -8,34 +8,6 @@ using System.Threading;
 namespace SLDataAPI.Services;
 
 /// <summary>
-/// 危险区审计日志写入健康状态快照（纯值类型，不含任何错误文本以避免泄露路径信息）。
-/// </summary>
-public readonly struct DangerAuditHealthSnapshot
-{
-    public static DangerAuditHealthSnapshot Healthy => default;
-
-    public bool Active { get; }
-    public int FailureCount { get; }
-    public long TotalFailures { get; }
-    public DateTime? LastFailureUtc { get; }
-    public DateTime? LastSuccessUtc { get; }
-
-    public DangerAuditHealthSnapshot(
-        bool active,
-        int failureCount,
-        long totalFailures,
-        DateTime? lastFailureUtc,
-        DateTime? lastSuccessUtc)
-    {
-        Active = active;
-        FailureCount = active ? Math.Max(0, failureCount) : 0;
-        TotalFailures = Math.Max(0L, totalFailures);
-        LastFailureUtc = lastFailureUtc;
-        LastSuccessUtc = lastSuccessUtc;
-    }
-}
-
-/// <summary>
 /// 危险区审计写入健康追踪器（纯逻辑，仅依赖 BCL，线程安全，可供单元测试直接链接）。
 ///
 /// 性能约定：成功热路径先读 volatile <c>_active</c>，非激活态不获取任何锁。

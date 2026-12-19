@@ -59,7 +59,7 @@ public static class MapLayoutService
         {
             try
             {
-                ScpSl15FacilityProbe.InvalidateRoundCache();
+                FacilityProbe.InvalidateRoundCache();
                 _cachedLayout = BuildLayout();
                 _captureFailures = 0;
             }
@@ -77,7 +77,7 @@ public static class MapLayoutService
     /// <summary>清空缓存（回合结束/等待玩家时调用，避免显示上一回合地图）。</summary>
     public static void Clear()
     {
-        ScpSl15FacilityProbe.InvalidateRoundCache();
+        FacilityProbe.InvalidateRoundCache();
         lock (Lock)
         {
             _cachedLayout = null;
@@ -136,7 +136,7 @@ public static class MapLayoutService
             }
             catch { }
 
-            RoomLayoutRect rect = ScpSl15FacilityLogic.ComputeRoomLayoutRect(
+            RoomLayoutRect rect = FacilityLogic.ComputeRoomLayoutRect(
                 cx, cz,
                 hasBounds ? b.size.x : 0.0,
                 hasBounds ? b.size.z : 0.0,
@@ -157,7 +157,6 @@ public static class MapLayoutService
             string zone = ZoneField?.GetValue(id)?.ToString() ?? "";
             string shape = ShapeField?.GetValue(id)?.ToString() ?? "";
 
-#if SCPSL15
             bool hasGrid = ReadHasGrid(id, zone, notAligned, out _, out _);
             string[]? sublevels = ReadMultiLevelSublevels(id);
             var roomObj = new Dictionary<string, object?>
@@ -183,26 +182,6 @@ public static class MapLayoutService
             if (sublevels != null && sublevels.Length > 0)
                 roomObj["sublevels"] = sublevels;
             rooms.Add(roomObj);
-#else
-            rooms.Add(new
-            {
-                name = roomName,
-                zone,
-                shape,
-                // 网格对齐矩形（世界坐标）：前端直接画，顶点落在网格线上
-                ax = Math.Round(rect.Left, 1),
-                az = Math.Round(rect.Top, 1),
-                aw = Math.Round(rect.Width, 1),
-                ad = Math.Round(rect.Depth, 1),
-                grid_scale = Math.Round(gridScale, 3),
-                // 原始中心/尺寸（备用）
-                x = Math.Round(cx, 1),
-                z = Math.Round(cz, 1),
-                y = Math.Round(hasBounds ? b.center.y : id.transform.position.y, 1),
-                w = hasBounds ? Math.Round(b.size.x, 1) : 4.0,
-                d = hasBounds ? Math.Round(b.size.z, 1) : 4.0
-            });
-#endif
         }
 
         return new
@@ -265,7 +244,6 @@ public static class MapLayoutService
             string zone = ZoneField?.GetValue(id)?.ToString() ?? "";
             bool hasGrid = ReadHasGrid(id, zone, notAligned, out int gx, out int gz);
 
-#if SCPSL15
             string[]? sublevels = ReadMultiLevelSublevels(id);
             var exportObj = new Dictionary<string, object?>
             {
@@ -284,22 +262,6 @@ public static class MapLayoutService
             if (sublevels != null && sublevels.Length > 0)
                 exportObj["sublevels"] = sublevels;
             rooms.Add(exportObj);
-#else
-            // 14.x 保持与基线完全一致的 9 字段结构（不追加 15.0 新增字段；回放房间查找表缺省自动推导地表无网格）
-            _ = hasGrid;
-            rooms.Add(new Dictionary<string, object?>
-            {
-                ["name"] = name,
-                ["zone"] = zone,
-                ["shape"] = ShapeField?.GetValue(id)?.ToString() ?? "",
-                ["gx"] = gx,
-                ["gz"] = gz,
-                ["rot_y"] = Math.Round(id.transform.eulerAngles.y, 0),
-                ["x"] = Math.Round(id.transform.position.x, 1),
-                ["z"] = Math.Round(id.transform.position.z, 1),
-                ["y"] = Math.Round(id.transform.position.y, 1),
-            });
-#endif
         }
         return rooms;
     }
@@ -341,10 +303,9 @@ public static class MapLayoutService
         }
         catch { }
 
-        return ScpSl15Compat.ComputeRoomHasGrid(zone, hasMainCoords, gx, gz, notAligned);
+        return GameEntityLogic.ComputeRoomHasGrid(zone, hasMainCoords, gx, gz, notAligned);
     }
 
-#if SCPSL15
     private static string[]? ReadMultiLevelSublevels(global::MapGeneration.RoomIdentifier id)
     {
         try
@@ -360,5 +321,4 @@ public static class MapLayoutService
         catch { }
         return null;
     }
-#endif
 }

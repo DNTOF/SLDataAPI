@@ -30,11 +30,7 @@ public sealed class DisplayKitModule : SLDataApiModuleBase, IDisplayKitModule
     {
         if (string.Equals(path, "/control/admin/display", StringComparison.Ordinal))
         {
-#if SCPSL15
             result = DisplayKitControlHandler.HandleDisplayAction(body, actor);
-#else
-            result = (501, SLDataAPI.Control.ControlController.FormatJson(false, Localization.T("当前 SCP:SL 版本不支持 DisplayKit", "DisplayKit is not supported on this SCP:SL version"), code: Localization.CodeNotImplemented));
-#endif
             return true;
         }
         result = default;
@@ -43,32 +39,22 @@ public sealed class DisplayKitModule : SLDataApiModuleBase, IDisplayKitModule
 
     public object? GetCompactStatus()
     {
-#if SCPSL15
         return DisplayKitService.GetCompactStatus();
-#else
-        return null;
-#endif
     }
 
     public void OnWaitingForPlayers()
     {
-#if SCPSL15
         DisplayKitService.ClearRoundScoped();
-#endif
     }
 
     public void OnPlayerLeft(Player player)
     {
-#if SCPSL15
         if (player != null)
             DisplayKitService.OnPlayerLeft(player);
-#endif
     }
 
     public override void Shutdown()
     {
-#if SCPSL15
         DisplayKitService.Shutdown();
-#endif
     }
 }

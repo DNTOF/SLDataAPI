@@ -14,7 +14,6 @@
     <NoWarn>CS0618;CS1591;CS8002</NoWarn>
     <SCPSL_DIR Condition="'$(SCPSL_DIR)' == ''">D:\SteamLibrary\steamapps\common\SCP Secret Laboratory Dedicated Server\SCPSL_Data\Managed</SCPSL_DIR>
     <LABAPI_DIR Condition="'$(LABAPI_DIR)' == ''">$(USERPROFILE)\AppData\Roaming\SCP Secret Laboratory\LabAPI</LABAPI_DIR>
-    <DefineConstants Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll')">$(DefineConstants);SCPSL15</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">

@@ -200,8 +200,7 @@ public static class ApiKeyService
         if (Control.ControlAuth.IsControlLocked(ip, out var remaining))
         {
             IpBanService.RecordAuthRejection(ip);
-            error = Localization.F("该来源已因多次鉴权失败被临时锁定，请 {0} 秒后重试",
-                "This source is temporarily locked after repeated authentication failures; retry in {0} seconds",
+            error = Localization.BF(9,
                 Math.Ceiling(remaining.TotalSeconds));
             errorCode = Localization.CodeAuthLocked;
             return false;
@@ -211,8 +210,7 @@ public static class ApiKeyService
         {
             Control.ControlAuth.RegisterControlFailure(ip);
             IpBanService.RecordAuthRejection(ip);
-            error = Localization.T("缺少 API Key（请使用 Authorization: Bearer 或 X-SLDataAPI-Key）",
-                "Missing API key (use Authorization: Bearer or X-SLDataAPI-Key)");
+            error = Localization.B(10);
             errorCode = Localization.CodeUnauthorized;
             return false;
         }
@@ -223,8 +221,8 @@ public static class ApiKeyService
             Control.ControlAuth.RegisterControlFailure(ip);
             IpBanService.RecordAuthRejection(ip);
             error = expiredNow
-                ? Localization.T("API Key 已过期", "API key has expired")
-                : Localization.T("API Key 无效", "Invalid API key");
+                ? Localization.B(11)
+                : Localization.B(12);
             errorCode = Localization.CodeUnauthorized;
             return false;
         }

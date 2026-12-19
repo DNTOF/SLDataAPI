@@ -111,8 +111,7 @@ public static class HolidayGate
 
         if (!featurePresent)
             return new HolidayGateResult(false, StatusFeatureUnavailable, CodeFeatureUnavailable, feature, active, required,
-                Localization.F("当前游戏版本不提供该功能（{0}：所需类型或成员不存在）",
-                    "This game version does not provide the feature ({0}: required type or member is missing)",
+                Localization.BF(28,
                     feature), simulated);
 
         bool matches = required.Count == 0 ||
@@ -125,13 +124,12 @@ public static class HolidayGate
             return new HolidayGateResult(true, 200, "", feature, active, required, "ok", simulated);
 
         string need = required.Count == 0
-            ? Localization.T("特定节日", "a specific holiday")
+            ? Localization.B(29)
             : string.Join(" / ", required);
         return new HolidayGateResult(false, StatusHolidayInactive, CodeHolidayInactive, feature, active, required,
-            Localization.F("节日功能未开启：{0} 需要 {1}，当前节日 {2}",
-                "Holiday feature is not active: {0} requires {1}; current holiday is {2}",
+            Localization.BF(30,
                 feature, need, active)
-            + (simulated ? Localization.T("（测试覆盖）", " (test override)") : ""), simulated);
+            + (simulated ? Localization.B(31) : ""), simulated);
     }
 
     /// <summary>空 / null / 空白 → "None"；其余原样去空白。</summary>

@@ -21,19 +21,19 @@
     <Compile Include="..\..\Services\ReflectionLookup.cs" Link="ReflectionLookup.cs" />
     <Compile Include="..\..\Services\GameVersionInfo.cs" Link="GameVersionInfo.cs" />
     <Compile Include="..\..\Data\Models.cs" Link="Models.cs" />
-    <Compile Include="..\..\Services\ScpSl15Compat.cs" Link="ScpSl15Compat.cs" />
+    <Compile Include="..\..\Services\GameEntityLogic.cs" Link="GameEntityLogic.cs" />
     <Compile Include="..\..\Services\Scp953StateProbe.cs" Link="Scp953StateProbe.cs" />
     <Compile Include="..\..\Services\ChaosCarStateProbe.cs" Link="ChaosCarStateProbe.cs" />
-    <Compile Include="..\..\Services\ScpSl15FacilityLogic.cs" Link="ScpSl15FacilityLogic.cs" />
+    <Compile Include="..\..\Services\FacilityLogic.cs" Link="FacilityLogic.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DisplayKit\DisplayKitPolicy.cs" Link="DisplayKitPolicy.cs" />
     <Compile Include="..\..\Services\RichTextSanitizer.cs" Link="RichTextSanitizer.cs" />
     <Compile Include="..\..\Services\CassiePolicy.cs" Link="CassiePolicy.cs" />
     <Compile Include="..\..\Services\ErrorMessageSanitizer.cs" Link="ErrorMessageSanitizer.cs" />
     <Compile Include="..\..\Capture\CommandOutputCaptureRouter.cs" Link="CommandOutputCaptureRouter.cs" />
-    <Compile Include="..\..\Services\ScpSl15DamageInfo.cs" Link="ScpSl15DamageInfo.cs" />
+    <Compile Include="..\..\Services\DamageCauseInfo.cs" Link="DamageCauseInfo.cs" />
     <Compile Include="..\..\Services\LandlineCallProbe.cs" Link="LandlineCallProbe.cs" />
     <Compile Include="..\..\isolated\Hitbox11\HitboxFineEventQueue.cs" Link="HitboxFineEventQueue.cs" />
-    <Compile Include="..\..\Services\WsEvent15Payloads.cs" Link="WsEvent15Payloads.cs" />
+    <Compile Include="..\..\Services\WsEventPayloads.cs" Link="WsEventPayloads.cs" />
     <Compile Include="..\..\Control\FeatureInputRules.cs" Link="FeatureInputRules.cs" />
     <Compile Include="..\..\Control\PlayerLookup.cs" Link="PlayerLookup.cs" />
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
@@ -43,12 +43,12 @@
     <Compile Include="..\..\Auth\RootKeyPolicy.cs" Link="RootKeyPolicy.cs" />
     <Compile Include="..\..\Auth\ApiKeySessionPolicy.cs" Link="ApiKeySessionPolicy.cs" />
     <Compile Include="..\..\Auth\ControlAuditView.cs" Link="ControlAuditView.cs" />
-    <Compile Include="..\..\Auth\TerminalAccess.cs" Link="TerminalAccess.cs" />
-    <Compile Include="..\..\Control\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\TerminalAccess.cs" Link="TerminalAccess.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerZoneGate.cs" Link="DangerZoneGate.cs" />
     <Compile Include="..\..\Services\AuditFileGuard.cs" Link="AuditFileGuard.cs" />
     <Compile Include="..\..\Services\PathPermissionHardener.cs" Link="PathPermissionHardener.cs" />
-    <Compile Include="..\..\Services\DangerLimits.cs" Link="DangerLimits.cs" />
-    <Compile Include="..\..\Services\DangerAuditHealth.cs" Link="DangerAuditHealth.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerLimits.cs" Link="DangerLimits.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerAuditHealth.cs" Link="DangerAuditHealth.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\DangerAuditStore.cs" Link="DangerAuditStore.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\TerminalRedactor.cs" Link="TerminalRedactor.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\TerminalPolicy.cs" Link="TerminalPolicy.cs" />
@@ -67,7 +67,7 @@
     <Compile Include="..\..\modules\SLDataAPI.Module.Replay\ReplayFiles.cs" Link="ReplayFiles.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.Replay\ReplayFrameBuilder.cs" Link="ReplayFrameBuilder.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.Replay\ReplayCatalog.cs" Link="ReplayCatalog.cs" />
-    <Compile Include="..\..\Services\HttpRange.cs" Link="HttpRange.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\HttpRange.cs" Link="HttpRange.cs" />
     <Compile Include="..\..\Services\UpdateCheckLogic.cs" Link="UpdateCheckLogic.cs" />
     <Compile Include="..\..\Services\StrongNameVerifier.cs" Link="StrongNameVerifier.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\PluginInspector.cs" Link="PluginInspector.cs" />
@@ -79,6 +79,7 @@
     <Compile Include="..\..\Services\OutboundUrlGuard.cs" Link="OutboundUrlGuard.cs" />
     <Compile Include="..\..\Hosting\SLDataApiModuleContracts.cs" Link="SLDataApiModuleContracts.cs" />
     <Compile Include="..\..\Hosting\SLDataApiModuleHost.cs" Link="SLDataApiModuleHost.cs" />
+    <Compile Include="..\..\modules\SLDataAPI.Module.Reports\ReportStorage.cs" Link="ReportStorage.cs" />
     <Compile Include="..\..\Data\ControlModels.cs" Link="ControlModels.cs" />
     <Compile Include="..\..\isolated\Hitbox11\HitboxStatsPolicy.cs" Link="HitboxStatsPolicy.cs" />
     <Compile Include="..\..\isolated\Hitbox11\HitboxStatsService.cs" Link="HitboxStatsService.cs" />

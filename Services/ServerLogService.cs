@@ -107,20 +107,14 @@ public static class ServerLogService
         }
 
         var roots = GetLogDirs();
-        return new
-        {
-            count = files.Count,
-            files = files
+        return new Dictionary<string, object?> { ["count"] = files.Count,
+                ["files"] = files
                 .OrderByDescending(x => x.time)
-                .Select(x => new
-                {
-                    path = RelativizeLogPath(x.path, roots),
-                    name = x.name,
-                    size = x.size,
-                    modified = x.modified,
-                })
-                .ToList(),
-        };
+                .Select(x => new Dictionary<string, object?> { ["path"] = RelativizeLogPath(x.path, roots),
+                ["name"] = x.name,
+                ["size"] = x.size,
+                ["modified"] = x.modified })
+                .ToList() };
     }
 
     /// <summary>
@@ -133,9 +127,7 @@ public static class ServerLogService
         if (string.IsNullOrWhiteSpace(path))
         {
             file = FindLatestLogFile()
-                ?? throw new InvalidOperationException(Localization.T(
-                    "找不到服务器日志文件（已探测 %AppData%/SCP Secret Laboratory/ServerLogs 与 SCPSL_Data/Logs）",
-                    "No server log file found (checked %AppData%/SCP Secret Laboratory/ServerLogs and SCPSL_Data/Logs)"));
+                ?? throw new InvalidOperationException(Localization.B(99));
         }
         else
         {
@@ -148,8 +140,7 @@ public static class ServerLogService
                 if (resolved == null)
                 {
                     AuditFileGuard.EnsureAllowedForNonRoot(path);
-                    throw new ArgumentException(Localization.T("日志路径不在服务器日志目录内，拒绝读取",
-                    "Log path is outside the server log directory; read refused"));
+                    throw new ArgumentException(Localization.B(100));
                 }
                 path = resolved;
             }
@@ -157,29 +148,27 @@ public static class ServerLogService
             // 安全校验：规范化后先过审计文件守卫，再校验位于候选日志目录内 + 扩展名白名单（.log/.txt）
             string full;
             try { full = Path.GetFullPath(path); }
-            catch { throw new ArgumentException(Localization.T("日志路径非法", "Invalid log path")); }
+            catch { throw new ArgumentException(Localization.B(101)); }
 
             AuditFileGuard.EnsureAllowedForNonRoot(full);
 
             string ext = Path.GetExtension(full);
             if (!string.Equals(ext, ".log", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException(Localization.F("日志接口只允许读取 .log/.txt 文件（收到 {0}）",
-                    "The log endpoint only reads .log/.txt files (got {0})", ext));
+                throw new ArgumentException(Localization.BF(102, ext));
 
             bool inside = GetLogDirs().Any(dir =>
             {
                 string rootTrim;
                 try { rootTrim = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar); }
                 catch { return false; }
-                return FileSandbox.IsInside(rootTrim, full);
+                return IsPathInsideRoot(rootTrim, full);
             });
             if (!inside)
-                throw new ArgumentException(Localization.T("日志路径不在服务器日志目录内，拒绝读取",
-                    "Log path is outside the server log directory; read refused"));
+                throw new ArgumentException(Localization.B(100));
 
             if (!File.Exists(full))
-                throw new ArgumentException(Localization.F("日志文件不存在: {0}", "Log file does not exist: {0}",
+                throw new ArgumentException(Localization.BF(103,
                     ErrorMessageSanitizer.SanitizeForClient(path)));
             file = full;
         }
@@ -191,13 +180,10 @@ public static class ServerLogService
         if (!string.IsNullOrWhiteSpace(filter))
             tail = tail.Where(l => l.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
 
-        return new
-        {
-            file = Path.GetFileName(file),
-            path = RelativizeLogPath(file, GetLogDirs()),
-            total = tail.Length,
-            lines = tail
-        };
+        return new Dictionary<string, object?> { ["file"] = Path.GetFileName(file),
+                ["path"] = RelativizeLogPath(file, GetLogDirs()),
+                ["total"] = tail.Length,
+                ["lines"] = tail };
     }
 
     /// <summary>对 duty 可见列表：返回相对日志根的路径，避免泄露主机绝对路径。</summary>
@@ -229,6 +215,42 @@ public static class ServerLogService
             }
         }
         return best;
+    }
+
+    private static bool IsPathInsideRoot(string rootNoTrailingSep, string full)
+    {
+        if (string.IsNullOrEmpty(rootNoTrailingSep) || string.IsNullOrEmpty(full))
+            return false;
+
+        char sep = Path.DirectorySeparatorChar;
+        StringComparison cmp = PathPermissionHardener.IsWindowsPlatform()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        string normRoot = TrimTrailingSeparatorPreservingRoot(rootNoTrailingSep, sep);
+        string normFull = TrimTrailingSeparatorPreservingRoot(full, sep);
+
+        if (string.Equals(normFull, normRoot, cmp))
+            return true;
+
+        string prefix = normRoot[normRoot.Length - 1] == sep
+            ? normRoot
+            : normRoot + sep;
+
+        return normFull.StartsWith(prefix, cmp);
+    }
+
+    private static string TrimTrailingSeparatorPreservingRoot(string path, char sep)
+    {
+        if (string.IsNullOrEmpty(path))
+            return "";
+
+        string trimmed = path.TrimEnd(sep);
+        if (trimmed.Length == 0)
+            return sep.ToString();
+        if (trimmed.Length == 2 && trimmed[1] == ':')
+            return trimmed + sep;
+        return trimmed;
     }
 
     private static bool IsAbsolutePath(string path)

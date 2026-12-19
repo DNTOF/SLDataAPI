@@ -156,21 +156,21 @@ public static class ExiledInterop
         {
             var config = GetProp(plugin, "Config");
             if (config == null)
-                return Localization.T("插件没有配置对象", "The plugin does not expose a configuration object");
+                return Localization.B(4);
 
             var isEnabled = config.GetType().GetProperty("IsEnabled", BindingFlags.Public | BindingFlags.Instance);
             if (isEnabled == null || !isEnabled.CanWrite)
-                return Localization.T("配置对象缺少可写的 IsEnabled", "The configuration object has no writable IsEnabled");
+                return Localization.B(5);
             isEnabled.SetValue(config, enabled);
 
             string? configPath = GetString(plugin, "ConfigPath");
             if (string.IsNullOrWhiteSpace(configPath))
-                return Localization.T("插件未暴露 ConfigPath", "The plugin does not expose ConfigPath");
+                return Localization.B(6);
 
             Resolve();
             object? serializer = _serializerProp?.GetValue(null);
             if (serializer == null)
-                return Localization.T("EXILED 序列化器不可用", "The EXILED serializer is not available");
+                return Localization.B(7);
 
             // 兼容 Serialize(object) 与 Serialize<T>(T) 两种签名
             var methods = serializer.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
@@ -189,7 +189,7 @@ public static class ExiledInterop
                     serialized = generic.MakeGenericMethod(config.GetType()).Invoke(serializer, new[] { config });
             }
             if (serialized is not string yaml)
-                return Localization.T("序列化结果不是文本", "The serializer did not return text");
+                return Localization.B(8);
 
             File.WriteAllText(configPath, yaml, System.Text.Encoding.UTF8);
             return null;

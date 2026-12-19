@@ -119,7 +119,7 @@ public readonly struct DoorCandidate
 }
 
 /// <summary>15.0 设施门分类统计与未映射 NameTag 汇总。</summary>
-public sealed class ScpSl15DoorSummary
+public sealed class DoorSummary
 {
     public int total { get; set; }
     public Dictionary<string, int> by_type { get; set; } = new();
@@ -127,7 +127,7 @@ public sealed class ScpSl15DoorSummary
 }
 
 /// <summary>15.0 <c>MultipleDoorController</c> 联动门组摘要（如车库联动双门等）。</summary>
-public sealed class ScpSl15LinkedDoorGroup
+public sealed class LinkedDoorGroup
 {
     public string name { get; set; } = "";
     public int door_count { get; set; }
@@ -136,7 +136,7 @@ public sealed class ScpSl15LinkedDoorGroup
 }
 
 /// <summary>15.0 场景危险设施位置条目（<c>BarbedWireHazard</c> / <c>MetalGateHazard</c>）。</summary>
-public sealed class ScpSl15HazardEntry
+public sealed class HazardEntry
 {
     public string name { get; set; } = "";
     public string room { get; set; } = "";
@@ -167,7 +167,7 @@ public sealed class IntercomStatusSnapshot
 }
 
 /// <summary>SCP:SL 15.0 设施座机电话位置与实时状态条目（<c>LandlinePhone</c>）。</summary>
-public sealed class ScpSl15LandlinePhoneEntry
+public sealed class LandlinePhoneEntry
 {
     public string name { get; set; } = "";
     public string state { get; set; } = "";
@@ -179,13 +179,13 @@ public sealed class ScpSl15LandlinePhoneEntry
 }
 
 /// <summary>SCP:SL 15.0 设施座机电话汇总快照。</summary>
-public sealed class ScpSl15LandlineSummary
+public sealed class LandlineSummary
 {
     public int total { get; set; }
     public int in_call { get; set; }
     public int ringing { get; set; }
     public int active_users { get; set; }
-    public List<ScpSl15LandlinePhoneEntry> list { get; set; } = new();
+    public List<LandlinePhoneEntry> list { get; set; } = new();
 }
 
 /// <summary>SCP:SL 15.0 CASSIE 播报字幕模式选择结果（纯逻辑）。</summary>
@@ -215,33 +215,33 @@ public sealed class CassieStatusSnapshot
 }
 
 /// <summary>SCP:SL 15.0 场景 <c>AdminToys</c> 只读分类计数汇总（用于 <c>facilities_15.admin_toys</c>）。</summary>
-public sealed class ScpSl15AdminToysSummary
+public sealed class AdminToysSummary
 {
     public int total { get; set; }
     public Dictionary<string, int> by_type { get; set; } = new();
 }
 
 /// <summary>SCP:SL 15.0 新增设施只读快照（用于 <c>/control/map/status</c> 与 <c>/control/map/export</c> 的 <c>facilities_15</c>）。</summary>
-public sealed class ScpSl15FacilitiesSnapshot
+public sealed class FacilitiesSnapshot
 {
-    public ScpSl15DoorSummary doors { get; set; } = new();
+    public DoorSummary doors { get; set; } = new();
     public int linked_door_group_count { get; set; }
-    public List<ScpSl15LinkedDoorGroup> linked_door_groups { get; set; } = new();
+    public List<LinkedDoorGroup> linked_door_groups { get; set; } = new();
     public int barbed_wire_count { get; set; }
-    public List<ScpSl15HazardEntry> barbed_wire_hazards { get; set; } = new();
+    public List<HazardEntry> barbed_wire_hazards { get; set; } = new();
     public int metal_gate_count { get; set; }
-    public List<ScpSl15HazardEntry> metal_gate_hazards { get; set; } = new();
+    public List<HazardEntry> metal_gate_hazards { get; set; } = new();
     public int emergency_door_release_count { get; set; }
     public int environmental_hazard_count { get; set; }
-    public ScpSl15LandlineSummary landline_phones { get; set; } = new();
-    public ScpSl15AdminToysSummary admin_toys { get; set; } = new();
+    public LandlineSummary landline_phones { get; set; } = new();
+    public AdminToysSummary admin_toys { get; set; } = new();
 }
 
 /// <summary>
 /// SCP:SL 15.0 地表房间、应急发电机与新设施（铁丝网/金属门禁/联动门/新门包装类）纯逻辑辅助。
 /// 无 Unity / LabAPI 依赖，可供单元测试直接链接。
 /// </summary>
-public static class ScpSl15FacilityLogic
+public static class FacilityLogic
 {
     private const BindingFlags AnyInstance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 
@@ -560,11 +560,11 @@ public static class ScpSl15FacilityLogic
     }
 
     /// <summary>汇总 15.0 设施座机电话状态（统计总数、通话中、振铃/拨出中与当前通话玩家数）。</summary>
-    public static ScpSl15LandlineSummary SummarizeLandlinePhones(
-        IEnumerable<ScpSl15LandlinePhoneEntry>? entries,
+    public static LandlineSummary SummarizeLandlinePhones(
+        IEnumerable<LandlinePhoneEntry>? entries,
         int? activeUsers)
     {
-        var list = new List<ScpSl15LandlinePhoneEntry>();
+        var list = new List<LandlinePhoneEntry>();
         int inCall = 0;
         int ringing = 0;
 
@@ -583,7 +583,7 @@ public static class ScpSl15FacilityLogic
             }
         }
 
-        return new ScpSl15LandlineSummary
+        return new LandlineSummary
         {
             total = list.Count,
             in_call = inCall,
@@ -806,7 +806,7 @@ public static class ScpSl15FacilityLogic
     }
 
     /// <summary>汇总场景中活动 <c>AdminToys</c> 的总数与分类计数。</summary>
-    public static ScpSl15AdminToysSummary SummarizeAdminToys(IEnumerable<string?>? wrapperTypeNames)
+    public static AdminToysSummary SummarizeAdminToys(IEnumerable<string?>? wrapperTypeNames)
     {
         var byType = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
@@ -821,7 +821,7 @@ public static class ScpSl15FacilityLogic
             }
         }
 
-        return new ScpSl15AdminToysSummary
+        return new AdminToysSummary
         {
             total = total,
             by_type = byType,
@@ -1061,7 +1061,7 @@ public static class ScpSl15FacilityLogic
         try
         {
             object? raw = f?.GetValue(target);
-            return ScpSl15Compat.TryConvertFiniteDouble(raw, out double v) ? v : fallback;
+            return GameEntityLogic.TryConvertFiniteDouble(raw, out double v) ? v : fallback;
         }
         catch { return fallback; }
     }

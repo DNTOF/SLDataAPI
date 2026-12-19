@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Original project: https://github.com/DNTOF/SLDataAPI
 
-#if SCPSL15
 using System;
 using UnityEngine;
 using LabApi.Features.Wrappers;
@@ -346,4 +345,3 @@ internal sealed class DisplayRequest
     public float? offset_y { get; set; }
     public int? sort_order { get; set; }
 }
-#endif

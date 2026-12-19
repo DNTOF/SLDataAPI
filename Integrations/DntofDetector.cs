@@ -160,7 +160,7 @@ public static class DntofDetector
 
                 result.coin_holders.Add(new CoinHolderInfo
                 {
-                    nickname = nickname ?? Localization.T("未知", "Unknown"),
+                    nickname = nickname ?? Localization.B(3),
                     count = valCount is int c ? c : 0,
                     position = FormatPosition(positionObj) ?? ""
                 });

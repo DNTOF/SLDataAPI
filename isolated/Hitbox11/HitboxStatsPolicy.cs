@@ -243,8 +243,8 @@ public static class HitboxStatsPolicy
     /// <c>IsHuman</c> 会返回 <c>true</c>）以及全部 <c>Scp*</c> 角色（含 15.0 新增 <c>Scp953</c>）。
     /// </summary>
     public static bool IsExcludedVictimRole(string? roleCode) =>
-        ScpSl15Compat.IsNonHumanVehicleRole(roleCode) ||
-        ScpSl15Compat.IsNonHumanScpRole(roleCode);
+        GameEntityLogic.IsNonHumanVehicleRole(roleCode) ||
+        GameEntityLogic.IsNonHumanScpRole(roleCode);
 
     /// <summary>
     /// 按非字母数字、字母/数字边界与驼峰规则将 Hitbox 名称拆分为小写词元。

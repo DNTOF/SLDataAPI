@@ -89,21 +89,15 @@ public readonly struct WsAdmissionDecision
             "",
             429,
             Localization.CodeTooManyRequests,
-            Localization.F(
-                "该 API Key 的控制 WebSocket 并发会话数已达上限（上限 {0}）",
-                "Control WebSocket per-key concurrent session limit reached (max {0})",
+            Localization.BF(236,
                 perKeyLimit));
 
     public static WsAdmissionDecision RejectCapacity(int globalLimit, bool incomingIsRoot, int rootReserved)
     {
         string msg = !incomingIsRoot && rootReserved > 0
-            ? Localization.F(
-                "控制 WebSocket 非 root 连接席位已满（全局上限 {0}，其中 {1} 个名额预留给 root）",
-                "Control WebSocket non-root capacity reached (global max {0}, with {1} slot(s) reserved for root)",
+            ? Localization.BF(237,
                 globalLimit, rootReserved)
-            : Localization.F(
-                "控制 WebSocket 连接数已满（上限 {0}）",
-                "Control WebSocket connection limit reached (max {0})",
+            : Localization.BF(238,
                 globalLimit);
 
         return new WsAdmissionDecision(
@@ -222,12 +216,8 @@ public static class WsSessionAdmissionPolicy
         if (victimIndex >= 0)
         {
             string reason = incomingIsRoot
-                ? Localization.T(
-                    "控制通道连接池已满，当前低权限会话已为 root 会话让出席位",
-                    "Control channel capacity reached; lower-privilege session evicted for incoming root session")
-                : Localization.T(
-                    "控制通道连接池已满，当前低权限会话已为更高权限会话让出席位",
-                    "Control channel capacity reached; lower-privilege session evicted for higher-privilege session");
+                ? Localization.B(239)
+                : Localization.B(240);
             return WsAdmissionDecision.AllowEvicting(victimIndex, EvictionCloseCode, reason);
         }
 

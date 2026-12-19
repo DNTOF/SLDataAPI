@@ -229,16 +229,6 @@ public class PluginsRequest
     public bool enabled { get; set; }
 }
 
-/// <summary>POST /control/files/list|read|write —— 文件管理。</summary>
-public class FilesRequest
-{
-    /// <summary>相对 FileRoot 的路径；空 = 根目录。list/read/write 通用。</summary>
-    public string path { get; set; } = "";
-
-    /// <summary>write 用：要写入的内容。</summary>
-    public string content { get; set; } = "";
-}
-
 /// <summary>POST /control/player/inventory —— 玩家物品栏。</summary>
 public class InventoryRequest
 {
@@ -268,16 +258,6 @@ public class CandyRequest
 
     /// <summary>数量，默认 1，上限 6（糖果袋容量）。</summary>
     public int amount { get; set; } = 1;
-}
-
-/// <summary>POST /control/reports —— 举报记录管理（需 report_enabled=true）</summary>
-public class ReportRequest
-{
-    /// <summary>action：list（读取全部未处理记录）| handle（标记已处理，需 id）。</summary>
-    public string action { get; set; } = "";
-
-    /// <summary>action=handle 时：举报记录 id（list 返回中的 id 字段）。</summary>
-    public string id { get; set; } = "";
 }
 
 /// <summary>POST /control/dummies —— 假人 spawn / list / remove。</summary>

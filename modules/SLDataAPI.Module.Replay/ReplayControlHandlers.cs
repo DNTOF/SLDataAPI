@@ -195,15 +195,10 @@ internal static class ReplayControlHandlers
                 return true;
             }
 
-            DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
+            DangerGateResult gate = SLDataApiModuleHost.EvaluateDangerGate(
                 ReplayStreamPath,
+                _config,
                 authenticated: true,
-                dangerZoneEnabled: _config.DangerZoneEnabled,
-                filesEnabled: _config.DangerFilesEnabled,
-                terminalEnabled: _config.DangerTerminalEnabled,
-                recordingsEnabled: _config.DangerRecordingsEnabled,
-                pluginsEnabled: _config.DangerPluginsEnabled,
-                replaysEnabled: _config.DangerReplaysEnabled,
                 isNativeTls: isTls,
                 isRoot: principal.IsRoot);
             if (!gate.Allowed)

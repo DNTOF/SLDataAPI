@@ -195,12 +195,10 @@ public static class HitboxFineHintPatch
             Config? cfg = Plugin.Instance?.Config;
             if (cfg == null || !cfg.HitboxStatsEnabled)
                 return true;
-#if SCPSL15
             // 仅在 LabAPI 1.2 原生事件路径实际处于激活态时跳过 Harmony 前置；
             // 若配置开启但原生事件订阅失败并回退至 Harmony，IsHitregEventActive 为 false，此处将继续正常采集。
             if (HitboxStatsBridge.IsHitregEventActive)
                 return true;
-#endif
 
             if (__instance == null || __1 is not FirearmDamageHandler)
                 return true;

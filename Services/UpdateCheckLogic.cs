@@ -8,7 +8,6 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -21,7 +20,6 @@ namespace SLDataAPI.Services;
 public enum PluginDllInstallStatus
 {
     Installed,
-    SkippedIdentical,
     Failed,
 }
 
@@ -67,9 +65,6 @@ public static class UpdateCheckLogic
 
     /// <summary>下载 DLL 字节上限（5 MiB），防止异常/恶意超大文件引发内存膨胀。</summary>
     public const int MaxDllBytes = 5 * 1024 * 1024;
-
-    /// <summary>SCP:SL 15.0 专用发布资产文件名。</summary>
-    public const string Sl15AssetFileName = "SLDataAPI-15.dll";
 
     /// <summary>正式发布构建的公钥令牌（与 SECURITY.md / key.snk 一致）。</summary>
     public const string ExpectedPublicKeyTokenHex = "3ec73bb20070fa9c";
@@ -354,60 +349,16 @@ public static class UpdateCheckLogic
     }
 
     /// <summary>容错解析版本号：支持 v2.1.0 / 2.1.0 等。预发布 tag 不解析。</summary>
-    public static bool TryParseVersion(string tag, out Version version) =>
-        TryParseVersion(tag, allowPreRelease: false, out version);
-
-    /// <summary>
-    /// 容错解析三位版本号：支持 v2.6.3_Saluton / v2.6.4-preview_Profundis / v2.6.4 等。
-    /// allowPreRelease=false 时拒绝预发布 tag（常规稳定版更新通道）；true 仅用于 15.0 兼容恢复路径。
-    /// </summary>
-    public static bool TryParseVersion(string tag, bool allowPreRelease, out Version version)
+    public static bool TryParseVersion(string tag, out Version version)
     {
         version = null!;
         if (string.IsNullOrEmpty(tag)) return false;
-        if (!allowPreRelease && IsPreReleaseTag(tag)) return false;
+        if (IsPreReleaseTag(tag)) return false;
         var m = Regex.Match(tag, @"(\d+)\.(\d+)\.(\d+)");
         if (!m.Success || !Version.TryParse(m.Value, out var parsed))
             return false;
         version = parsed;
         return true;
-    }
-
-    /// <summary>
-    /// 从单个 GitHub Release JSON 中按名称选择 DLL 资产下载链接：
-    /// preferSl15Asset=true 时优先匹配 SLDataAPI-15.dll，未命中再回退到 defaultDllFile（SLDataAPI.dll）。
-    /// </summary>
-    public static string? TrySelectReleaseAssetUrl(
-        JObject? release,
-        string defaultDllFile,
-        bool preferSl15Asset,
-        out string pickedAssetName)
-    {
-        pickedAssetName = "";
-        if (release == null)
-            return null;
-
-        if (preferSl15Asset)
-        {
-            string? sl15Url = FindAssetDownloadUrl(release, Sl15AssetFileName);
-            if (!string.IsNullOrEmpty(sl15Url))
-            {
-                pickedAssetName = Sl15AssetFileName;
-                return sl15Url;
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(defaultDllFile))
-        {
-            string? fallbackUrl = FindAssetDownloadUrl(release, defaultDllFile);
-            if (!string.IsNullOrEmpty(fallbackUrl))
-            {
-                pickedAssetName = defaultDllFile;
-                return fallbackUrl;
-            }
-        }
-
-        return null;
     }
 
     internal static string? FindAssetDownloadUrl(JObject release, string assetFileName)
@@ -425,42 +376,6 @@ public static class UpdateCheckLogic
                 return url;
         }
         return null;
-    }
-
-    /// <summary>计算内存字节数组的 SHA-256 摘要。</summary>
-    public static byte[] ComputeSha256(byte[] data)
-    {
-        using var sha = SHA256.Create();
-        return sha.ComputeHash(data);
-    }
-
-    /// <summary>计算磁盘文件的 SHA-256 摘要；文件不存在或读取失败返回 null。</summary>
-    public static byte[]? TryComputeFileSha256(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            return null;
-        try
-        {
-            using var sha = SHA256.Create();
-            using var fs = new FileStream(path!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            return sha.ComputeHash(fs);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    /// <summary>比较待写入字节与现有磁盘文件的 SHA-256 是否完全一致。</summary>
-    public static bool IsSameFileSha256(byte[]? incomingData, string? existingFilePath)
-    {
-        if (incomingData == null || incomingData.Length == 0)
-            return false;
-        byte[]? existingHash = TryComputeFileSha256(existingFilePath);
-        if (existingHash == null)
-            return false;
-        byte[] incomingHash = ComputeSha256(incomingData);
-        return existingHash.SequenceEqual(incomingHash);
     }
 
     /// <summary>流式下载资产并强制限制字节上限（防恶意超大文件引发内存膨胀）。</summary>
@@ -506,7 +421,7 @@ public static class UpdateCheckLogic
 
     /// <summary>
     /// 安全校验下载的 DLL 并通过 <c>.tmp</c> 原子替换目标文件（旧版备份为 <c>.bak</c>）。
-    /// 校验项：可选 SHA-256 一致跳过 + 合法 .NET 程序集 + 程序集名一致 + 正式公钥令牌 + StrongName 真验签。
+    /// 校验项：合法 .NET 程序集 + 程序集名一致 + 正式公钥令牌 + StrongName 真验签。
     /// </summary>
     internal static PluginDllInstallStatus VerifyAndInstallPluginDll(
         byte[] data,
@@ -514,7 +429,6 @@ public static class UpdateCheckLogic
         string targetPath,
         string expectedAsmName,
         byte[]? currentPublicKeyToken,
-        bool skipIfSameSha256,
         Action<string> logWarn)
     {
         if (data == null || data.Length == 0)
@@ -522,9 +436,6 @@ public static class UpdateCheckLogic
             logWarn("[SLDataAPI] 下载文件为空，放弃自动更新。");
             return PluginDllInstallStatus.Failed;
         }
-
-        if (skipIfSameSha256 && IsSameFileSha256(data, selfPath))
-            return PluginDllInstallStatus.SkippedIdentical;
 
         string tmp = targetPath + ".tmp";
         try

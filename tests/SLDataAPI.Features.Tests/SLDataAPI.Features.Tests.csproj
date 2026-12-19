@@ -77,6 +77,9 @@
     <Compile Include="..\..\Services\LogNoise.cs" Link="LogNoise.cs" />
     <Compile Include="..\..\Services\StartupBanner.cs" Link="StartupBanner.cs" />
     <Compile Include="..\..\Services\SettingToolExtractor.cs" Link="SettingToolExtractor.cs" />
+    <Compile Include="..\..\Hosting\SLDataApiModuleContracts.cs" Link="SLDataApiModuleContracts.cs" />
+    <Compile Include="..\..\Hosting\SLDataApiModuleHost.cs" Link="SLDataApiModuleHost.cs" />
+    <Compile Include="..\..\Data\ControlModels.cs" Link="ControlModels.cs" />
     <Compile Include="..\..\isolated\Hitbox11\HitboxStatsPolicy.cs" Link="HitboxStatsPolicy.cs" />
     <Compile Include="..\..\isolated\Hitbox11\HitboxStatsService.cs" Link="HitboxStatsService.cs" />
   </ItemGroup>

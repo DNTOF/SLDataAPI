@@ -179,9 +179,7 @@ public static class UpdateChecker
     private static async Task InstallAsync(Version remote, JObject release)
     {
         string dllFile = AsmName + ".dll";
-        // 临时过渡：在 15.0 运行时优先下载 SLDataAPI-15.dll，否则回退 SLDataAPI.dll（仍写回原插件文件名）
-        string? url = UpdateCheckLogic.TrySelectReleaseAssetUrl(
-            release, dllFile, preferSl15Asset: Sl15CompatRecovery.Is15Runtime(), out string pickedAsset);
+        string? url = UpdateCheckLogic.FindAssetDownloadUrl(release, dllFile);
         if (string.IsNullOrEmpty(url))
         {
             Log.Warn($"[SLDataAPI] Release 中未找到 {dllFile} 资产，放弃自动更新。");
@@ -220,16 +218,12 @@ public static class UpdateChecker
             target,
             AsmName,
             curToken,
-            skipIfSameSha256: false,
             Log.Warn);
 
         if (status == PluginDllInstallStatus.Installed)
         {
-            string assetNote = string.Equals(pickedAsset, dllFile, StringComparison.OrdinalIgnoreCase)
-                ? ""
-                : $"（资产 {pickedAsset}）";
             Log.Warn(
-                $"[SLDataAPI] 已自动更新到 v{remote}{assetNote}：{dllFile} 已替换，重启游戏服务器后生效。" +
+                $"[SLDataAPI] 已自动更新到 v{remote}：{dllFile} 已替换，重启游戏服务器后生效。" +
                 $"旧版备份为 {dllFile}.bak。");
         }
     }

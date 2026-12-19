@@ -87,10 +87,10 @@ public static class ControlAuth
     {
         if (string.IsNullOrWhiteSpace(token))
             return false;
-        token = token.Trim();
-        if (string.Equals(token, FactoryDefaultVerifyToken, StringComparison.Ordinal))
+        string trimmed = token!.Trim();
+        if (string.Equals(trimmed, FactoryDefaultVerifyToken, StringComparison.Ordinal))
             return false;
-        return IsValidTokenFormat(token);
+        return IsValidTokenFormat(trimmed);
     }
 
     /// <summary>拒绝原因（不含 token 原文），供启动 Error 日志。</summary>
@@ -98,9 +98,10 @@ public static class ControlAuth
     {
         if (string.IsNullOrWhiteSpace(token))
             return "为空或仅空白";
-        if (string.Equals(token.Trim(), FactoryDefaultVerifyToken, StringComparison.Ordinal))
+        string trimmed = token!.Trim();
+        if (string.Equals(trimmed, FactoryDefaultVerifyToken, StringComparison.Ordinal))
             return "仍为出厂默认值 your_secret_token";
-        if (!IsValidTokenFormat(token.Trim()))
+        if (!IsValidTokenFormat(trimmed))
             return "强度不足（长度须≥8，且同时含大写、小写、数字、特殊符号）";
         return "";
     }

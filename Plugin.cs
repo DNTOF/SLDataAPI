@@ -4,7 +4,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
 using Newtonsoft.Json.Linq;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
@@ -16,7 +15,6 @@ using MEC;
 using SLDataAPI.Auth;
 using SLDataAPI.Capture;
 using SLDataAPI.Control;
-using SLDataAPI.Map;
 using SLDataAPI.Modules;
 using SLDataAPI.Services;
 
@@ -39,135 +37,15 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     public override Version RequiredApiVersion => new Version(1, 1, 7);
 #endif
 
-    /// <summary>
-    /// 【临时】SCP:SL 15.0 兼容壳首选入口：LabAPI 1.2 在调用 Enable() 之前就会扫描插件程序集类型
-    /// （如 CommandLoader.RegisterCommands 调用 Assembly.GetTypes()），本插件其它类型持有的已迁移
-    /// Assembly-CSharp / MEC 值类型字段会提前触发 ReflectionTypeLoadException，导致 Enable() 永不进入。
-    /// 本构造函数仅引用 BCL / LabApi / 兼容辅助，绝不抛出异常：
-    /// 14.2.x 下经缓存的程序集快检直接返回（&lt;1ms、零网络、零 IO、零日志）；
-    /// 15.0 下立即输出告警并单次触发后台强制更新检查（完成后需重启生效）。
-    /// 正式发布 15.0 原生构建后随兼容壳一并删除。
-    /// </summary>
-    public Plugin()
-    {
-        try
-        {
-            TryStart15CompatRecoveryEarly();
-        }
-        catch
-        {
-            /* 构造函数绝不可抛出异常 */
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void TryStart15CompatRecoveryEarly()
-    {
-        try
-        {
-            if (!Sl15CompatRecovery.IsIncompatible15Runtime())
-                return;
-
-            Sl15CompatRecovery.TryTriggerEarlyRecovery(
-                Version,
-                GetSelfFilePathSafe,
-                CompatLogWarn,
-                CompatLogInfo,
-                GetConfigSafe,
-                GetConfigPathSafe);
-        }
-        catch
-        {
-            /* 早期 15.0 兼容检测/触发失败绝不影响插件加载流程 */
-        }
-    }
-
     private string? GetSelfFilePathSafe()
     {
         try { return FilePath; }
         catch { return null; }
     }
 
-    private Config? GetConfigSafe()
-    {
-        try { return Config; }
-        catch { return null; }
-    }
-
-    private string? GetConfigPathSafe()
-    {
-        try { return ConfigurationLoader.GetConfigPath(this, ConfigFileName); }
-        catch { return null; }
-    }
-
-    private static void CompatLogWarn(string message)
-    {
-        string safe = LogSanitizer.SanitizeLine(message);
-        try
-        {
-            LabApi.Features.Console.Logger.Warn(safe);
-        }
-        catch
-        {
-            // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
-        }
-    }
-
-    private static void CompatLogInfo(string message)
-    {
-        string safe = LogSanitizer.SanitizeLine(message);
-        try
-        {
-            LabApi.Features.Console.Logger.Info(safe);
-        }
-        catch
-        {
-            // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
-        }
-    }
-
     public override void Enable()
     {
-        // 【临时】SCP:SL 15.0 兼容壳第二道兜底（首选检测已前移至构造函数，LoadConfigs 为辅助入口，
-        // 三处共享 Sl15CompatRecovery 单次门控防重入）：本方法仅引用 LabApi / BCL / 兼容辅助，
-        // 不触碰 Assembly-CSharp / MEC / Mirror，通过 NoInlining 将实际启动逻辑隔离到 EnableCore()，
-        // 若执行到 Enable 才暴露加载异常仍可捕获并触发后台恢复。正式发布 15.0 原生构建后一并删除。
-        try
-        {
-            EnableCore();
-        }
-        catch (Exception ex)
-        {
-            if (Sl15CompatRecovery.ShouldTriggerRecovery(ex))
-            {
-                Instance = null;
-                if (!Sl15CompatRecovery.TryTriggerFromException(
-                        ex,
-                        Version,
-                        FilePath,
-                        GetSelfFilePathSafe,
-                        CompatLogWarn,
-                        CompatLogInfo,
-                        GetConfigSafe,
-                        GetConfigPathSafe))
-                {
-                    CompatLogWarn(
-                        $"启用阶段捕获运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
-                        "后台 15.0 兼容恢复已由早期入口触发，跳过本次插件启用。");
-                }
-                return;
-            }
-            throw;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void EnableCore()
-    {
         Instance = this;
-        Commands.SldataapiParentCommand.Register(Name);
 
         // 接口输出语言：必须在任何 HTTP / WS 服务启动前生效。
         // zh-CN（默认）保持所有既有中文字段逐字不变；非法值回退 zh-CN 并告警。
@@ -423,10 +301,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     /// </summary>
     public override void LoadConfigs()
     {
-        // 【临时】SCP:SL 15.0 兼容壳辅助兜底入口（早于 CommandLoader.RegisterCommands 与 Enable）；
-        // 14.2.x 下缓存快检为近空操作；15.0 下若构造函数已触发则经单次门控静默跳过，不改变热重载行为。
-        TryStart15CompatRecoveryEarly();
-
         Config? before = _enabledOnce ? Config : null;
         base.LoadConfigs();
 
@@ -443,7 +317,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private void RegisterAuditFileGuardPaths(Config? cfg)
     {
         string? selfAssemblyLocation = null;
@@ -484,7 +357,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         AuditFileGuard.ReplaceRegistrations(protectedPaths, protectedDirs);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private void HardenOwnedFileSystemPaths()
     {
         string? defaultDataDir = null;
@@ -560,7 +432,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         return null;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private void ApplyConfigReload(Config before, Config after)
     {
         // 热重载同步重读 apikey.config（若存在手工吊销/降权/改过期时间，立即触发 KeysChanged 并断开失效 WS 会话）
@@ -619,22 +490,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             return;
         }
 
-        try
-        {
-            DisableCore();
-        }
-        catch (Exception ex) when (Sl15CompatRecovery.IsCompatFailure(ex))
-        {
-            CompatLogWarn($"停用阶段遇到运行时兼容性异常（已忽略）: {ex.GetType().Name}: {ex.Message}");
-            _enabledOnce = false;
-            Instance = null;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void DisableCore()
-    {
-        Commands.SldataapiParentCommand.Unregister();
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers);
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundStarted    -= OnRoundStarted);
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundEnded      -= OnRoundEnded);
@@ -872,12 +727,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     private void OnWaitingForPlayers()
     {
-#if SCPSL15
-#endif
         SLDataApiModuleHost.OnWaitingForPlayers();
         DataCollector.UpdateDataNow();
-        MapLayoutService.Clear(); // 上一回合的地图布局失效
-        MapLayoutService.CaptureLayout(); // 等待玩家时地图已生成，立即采集（失败自动重试）
         Log.Info("SLDataAPI: Waiting for players.");
     }
 
@@ -886,7 +737,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         try
         {
             DataCollector.UpdateDataNow();
-            MapLayoutService.CaptureLayout(); // 采集本回合随机布局（LCZ/HCZ 每回合不同）
             SLDataApiModuleHost.OnRoundStarted();
             WsControlService.BroadcastEvent("round_started", new JObject
             {

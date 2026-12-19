@@ -229,7 +229,6 @@
 | 配置键 (`config.yml`) | 默认值 | 热重载 / Hot Reload | 可用范围 / Availability | 说明 / Description |
 |---|---|---|---|---|
 | `hitbox_fine_use_hitreg_event` | `false` | 支持 / Yes | **仅 15.0 构建可用** | 关闭时保持既有 Harmony 前置采集路径；开启时在 15.0 构建下优先订阅 LabAPI 1.2 原生事件 `PlayerEvents.HitregApplyingDamage` 并经有界短 TTL 队列对接 `PlayerEvents.Hurt`（订阅失败自动告警并回退 Harmony）。在 14.x 下保持忽略 |
-| `auto_update_compat_allow_prerelease` | `false` | 需重启 / Restart | **15.0 兼容恢复通用** | 15.0 兼容自愈逻辑同样严格遵守 `auto_update_install`（关闭时只记录告警，绝不自动下载或替换 DLL）；当 `auto_update_install: true` 时默认仅拉取正式版，需显式将本开关设为 `true` 才允许自动安装预发布版兼容包 |
 
 - **载具排除规则**：`DrivableChaosCar`（归属 `Team.OtherAlive`）与全部 `Scp*` 角色（含 `Scp953`）均自动排除于 `/get_hitbox_stats` 人体枪械命中统计之外。
 

@@ -16,15 +16,11 @@ using SLDataAPI.Modules;
 using SLDataAPI.Services;
 using UnityEngine;
 using Player = LabApi.Features.Wrappers.Player;
-using Round = LabApi.Features.Wrappers.Round;
-using Warhead = LabApi.Features.Wrappers.Warhead;
-using Generator = LabApi.Features.Wrappers.Generator;
-using Decontamination = LabApi.Features.Wrappers.Decontamination;
 
 namespace SLDataAPI.Control;
 
 /// <summary>
-/// 新增控制端点：物品栏、糖果（节日门控）、设施状态快照、玩家数据扩展字段。
+/// 新增控制端点：物品栏、糖果（节日门控）、玩家数据扩展字段与假人管理。
 /// 节日相关逻辑统一走 HolidayRuntime + HolidayGate：不可用时返回结构化 409 / 501，不抛 500。
 /// </summary>
 public static partial class ControlController
@@ -137,13 +133,14 @@ public static partial class ControlController
     }
 
     /// <summary>/control/player/data 用：不按 IP 匹配（PlayerId → UserId → 昵称精确 → LabAPI 模糊昵称）。</summary>
-    private static Player? FindPlayerWithoutIp(string target)
+    private static Player? FindPlayerWithoutIp(string? target)
     {
         if (string.IsNullOrWhiteSpace(target)) return null;
-        return PlayerLookup.Find(target, Player.List,
+        string t = target!;
+        return PlayerLookup.Find(t, Player.List,
                    p => p.PlayerId, p => p.UserId, _ => null, p => p.Nickname, allowIp: false)
-               ?? Player.GetByNickname(target, requireFullMatch: true)
-               ?? Player.GetByNickname(target);
+               ?? Player.GetByNickname(t, requireFullMatch: true)
+               ?? Player.GetByNickname(t);
     }
 
     private static bool TryParseItemType(string? name, out ItemType type)
@@ -278,193 +275,10 @@ public static partial class ControlController
         catch { return 0; }
     }
 
-    // ------------------------------------------------------------------
-    // /control/map/status —— 设施状态快照（只读）
-    // ------------------------------------------------------------------
-    private static (int, string) MapStatusAction()
-    {
-        var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
-        {
-            var data = new Dictionary<string, object?>
-            {
-                ["round"] = SafeValue<object>(() => new
-                {
-                    started = Round.IsRoundStarted,
-                    ended = Round.IsRoundEnded,
-                    duration_seconds = (int)Round.Duration.TotalSeconds,
-                    locked = Round.IsLocked,
-                    lobby_locked = Round.IsLobbyLocked,
-                    players = Player.ReadyList.Count(),
 #if SCPSL15
-                    authenticated_players = Player.AuthenticatedList.Count(),
-                    dummies = Player.DummyList.Count(),
-#endif
-                    total_deaths = Round.TotalDeaths,
-                    killed_by_scps = Round.KilledBySCPs,
-                    escaped_class_d = Round.EscapedClassD,
-                    escaped_scientists = Round.EscapedScientists,
-                    surviving_scps = Round.SurvivingSCPs,
-                    changed_into_zombies = Round.ChangedIntoZombies,
-                }),
-                ["decontamination"] = SafeValue<object>(() => new
-                {
-                    status = Decontamination.Status.ToString(),
-                    is_decontaminating = Decontamination.IsDecontaminating,
-                    server_time = Math.Round(ReadDecontaminationTime(), 1),
-                }),
-                ["generators"] = SafeValue<object>(() =>
-                {
-#if SCPSL15
-                    var rawItems = new List<(bool IsEmergency, bool Engaged)>();
-                    var list = new List<object>();
-                    foreach (var g in Generator.List)
-                    {
-                        if (g == null) continue;
-                        var room = ScpSl15FacilityProbe.ResolveGeneratorRoom(g);
-                        var (typeName, isEmergency) = ScpSl15FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name);
-                        bool engaged = g.Engaged;
-                        rawItems.Add((isEmergency, engaged));
-                        Vector3 pos = g.Position;
-                        EmergencyGeneratorExtra? emergency = isEmergency
-                            ? ScpSl15FacilityLogic.TryReadEmergencyGeneratorExtra(g.Base)
-                            : null;
-
-                        var item = new Dictionary<string, object?>
-                        {
-                            ["room"] = room?.Name.ToString() ?? "",
-                            ["zone"] = room?.Zone.ToString() ?? "",
-                            ["type"] = typeName,
-                            ["is_emergency"] = isEmergency,
-                            ["position"] = new { x = Math.Round(pos.x, 1), y = Math.Round(pos.y, 1), z = Math.Round(pos.z, 1) },
-                            ["engaged"] = engaged,
-                            ["activating"] = g.Activating,
-                            ["remaining_time"] = (int)g.RemainingTime,
-                            ["is_open"] = g.IsOpen,
-                            ["is_unlocked"] = g.IsUnlocked,
-                        };
-                        if (emergency != null)
-                            item["emergency"] = emergency;
-                        list.Add(item);
-                    }
-                    var summary = ScpSl15FacilityLogic.SummarizeGenerators(rawItems);
-                    return new
-                    {
-                        total = summary.Total,
-                        engaged = summary.Engaged,
-                        scp079_total = summary.Scp079Total,
-                        scp079_engaged = summary.Scp079Engaged,
-                        emergency_total = summary.EmergencyTotal,
-                        emergency_engaged = summary.EmergencyEngaged,
-                        list,
-                    };
-#else
-                    var list = Generator.List.Where(g => g != null).Select(g => new
-                    {
-                        room = g.Room?.Name.ToString() ?? "",
-                        engaged = g.Engaged,
-                        activating = g.Activating,
-                        remaining_time = (int)g.RemainingTime,
-                        is_open = g.IsOpen,
-                        is_unlocked = g.IsUnlocked,
-                    }).ToList();
-                    return new { total = list.Count, engaged = list.Count(x => x.engaged), list };
-#endif
-                }),
-                ["warhead"] = SafeValue<object>(() => new
-                {
-                    exists = Warhead.Exists,
-                    lever = Warhead.LeverStatus,
-                    locked = Warhead.IsLocked,
-                    authorized = Warhead.IsAuthorized,
-                    in_progress = Warhead.IsDetonationInProgress,
-                    detonated = Warhead.IsDetonated,
-                    time_until_detonation = Warhead.IsDetonationInProgress ? Math.Round(Warhead.DetonationTime, 1) : (double?)null,
-                }),
-                ["scp914"] = SafeValue<object>(ReadScp914Status),
-                ["holiday"] = SafeValue(HolidayRuntime.Snapshot),
-            };
-#if SCPSL15
-            data["intercom"] = SafeValue<object>(ReadIntercomStatus);
-            data["cassie"] = SafeValue<object>(ReadCassieStatus);
-            data["display_kit"] = SafeValue<object>(() => SLDataApiModuleHost.DisplayKit?.GetCompactStatus() ?? new { loaded = false });
-            data["facilities_15"] = SafeValue<object>(ScpSl15FacilityProbe.CollectSnapshot);
-#endif
-            return (200, Json(true, "ok", data));
-        }, out var err);
-        return err != null ? (400, Json(false, err.Message)) : (status, json);
-    }
-
-    // 进程级缓存跨版本设施反射成员，避免每次 /control/map/status 重复拼接键与查表
-    private static readonly Lazy<System.Reflection.MemberInfo?> DecontaminationTimeMember =
-        new Lazy<System.Reflection.MemberInfo?>(() =>
-            ReflectionLookup.FindFirstMember(typeof(Decontamination), "ElapsedTime", "ServerTime"));
-
-    private static readonly Lazy<(System.Reflection.MemberInfo? Knob, System.Reflection.MemberInfo? IsUpgrading)> Scp914Members =
-        new Lazy<(System.Reflection.MemberInfo?, System.Reflection.MemberInfo?)>(() =>
-        {
-            Type? scp914Type = ReflectionLookup.FindFirstType(
-                "LabApi.Features.Wrappers.Scp914Room",
-                "LabApi.Features.Wrappers.Scp914");
-            if (scp914Type == null)
-                return (null, null);
-            return (
-                ReflectionLookup.FindMember(scp914Type, "KnobSetting"),
-                ReflectionLookup.FindMember(scp914Type, "IsUpgrading"));
-        });
-
-#if SCPSL15
-    private static readonly Lazy<System.Reflection.MemberInfo?> IntercomCurSpeakerMember =
-        new Lazy<System.Reflection.MemberInfo?>(() =>
-            ReflectionLookup.FindMember(typeof(PlayerRoles.Voice.Intercom), "_curSpeaker"));
-
-    /// <summary>
-    /// 读取 SCP:SL 15.0 广播台（<c>LabApi.Features.Wrappers.IntercomRoom</c>）只读状态快照；
-    /// 仅在 <c>Starting</c> / <c>InUse</c> 时附加当前发言者标识（不含 IP），规避冷却/就绪阶段 <c>_curSpeaker</c> 残留。
-    /// </summary>
-    private static IntercomStatusSnapshot ReadIntercomStatus()
-    {
-        var icomRoom = LabApi.Features.Wrappers.IntercomRoom.Instance;
-        var icomBase = icomRoom?.IntercomBase;
-        if (icomRoom == null || icomBase == null)
-            return ScpSl15FacilityLogic.BuildIntercomStatus(false, null, 0.0, false, "");
-
-        string state = icomRoom.State.ToString();
-        double remaining = icomBase.RemainingTime;
-        bool bypass = icomBase.BypassMode;
-        string overrideText = "";
-        try
-        {
-            if (icomRoom.DisplayBase != null)
-                overrideText = icomRoom.OverrideDisplayText ?? "";
-        }
-        catch { /* 显示屏未就绪时忽略 */ }
-
-        IntercomSpeakerInfo? speaker = null;
-        if (ScpSl15FacilityLogic.IsIntercomSpeakingState(state) &&
-            ReflectionLookup.TryGetValue(IntercomCurSpeakerMember.Value, icomBase, out object? rawHub) &&
-            rawHub is ReferenceHub hub &&
-            hub != null)
-        {
-            try
-            {
-                var sp = Player.Get(hub);
-                if (sp != null)
-                {
-                    speaker = new IntercomSpeakerInfo
-                    {
-                        nickname = sp.Nickname ?? "",
-                        userid = sp.UserId ?? "",
-                        player_id = sp.PlayerId,
-                    };
-                }
-            }
-            catch { /* 发言者已离线或销毁时省略 */ }
-        }
-
-        return ScpSl15FacilityLogic.BuildIntercomStatus(true, state, remaining, bypass, overrideText, speaker);
-    }
-
     /// <summary>读取 SCP:SL 15.0 CASSIE 播报队列只读快照（主线程调用）。</summary>
+    public static CassieStatusSnapshot ReadCassieStatusPublic() => ReadCassieStatus();
+
     private static CassieStatusSnapshot ReadCassieStatus()
     {
         bool speaking = LabApi.Features.Wrappers.Announcer.IsSpeaking;
@@ -538,28 +352,8 @@ public static partial class ControlController
 
                 if (req.excluded_roles != null && req.excluded_roles.Count > 0)
                 {
-                    if (req.excluded_roles.Count > ScpSl15FacilityLogic.MaxOutlineRoleList)
-                        return (400, Json(false, Localization.F("excluded_roles 数量超出上限（{0}）",
-                            "excluded_roles exceeds the limit ({0})", ScpSl15FacilityLogic.MaxOutlineRoleList),
-                            new { code = "too_many_roles", max = ScpSl15FacilityLogic.MaxOutlineRoleList },
-                            code: "too_many_roles"));
-
-                    var parsedExcluded = new List<RoleTypeId>();
-                    var seenExcluded = new HashSet<RoleTypeId>();
-                    foreach (string rawRole in req.excluded_roles)
-                    {
-                        if (string.IsNullOrWhiteSpace(rawRole) ||
-                            !Enum.TryParse(rawRole.Trim(), true, out RoleTypeId roleId) ||
-                            !Enum.IsDefined(typeof(RoleTypeId), roleId))
-                        {
-                            return (400, Json(false, Localization.F("无效 excluded_roles 角色名: {0}",
-                                "Invalid role name in excluded_roles: {0}", rawRole ?? ""),
-                                new { code = "invalid_role" }, code: "invalid_role"));
-                        }
-                        if (seenExcluded.Add(roleId))
-                            parsedExcluded.Add(roleId);
-                    }
-                    excludedRoles = parsedExcluded.ToArray();
+                    if (!TryParseOutlineRoleList(req.excluded_roles, "excluded_roles", out excludedRoles, out var exErr))
+                        return exErr;
                 }
             }
             else if (visibility == "roles")
@@ -569,28 +363,8 @@ public static partial class ControlController
                         "visibility=roles requires a non-empty visible_roles list"),
                         new { code = "invalid_role" }, code: "invalid_role"));
 
-                if (req.visible_roles.Count > ScpSl15FacilityLogic.MaxOutlineRoleList)
-                    return (400, Json(false, Localization.F("visible_roles 数量超出上限（{0}）",
-                        "visible_roles exceeds the limit ({0})", ScpSl15FacilityLogic.MaxOutlineRoleList),
-                        new { code = "too_many_roles", max = ScpSl15FacilityLogic.MaxOutlineRoleList },
-                        code: "too_many_roles"));
-
-                var parsedRoles = new List<RoleTypeId>();
-                var seenRoles = new HashSet<RoleTypeId>();
-                foreach (string rawRole in req.visible_roles)
-                {
-                    if (string.IsNullOrWhiteSpace(rawRole) ||
-                        !Enum.TryParse(rawRole.Trim(), true, out RoleTypeId roleId) ||
-                        !Enum.IsDefined(typeof(RoleTypeId), roleId))
-                    {
-                        return (400, Json(false, Localization.F("无效 visible_roles 角色名: {0}",
-                            "Invalid role name in visible_roles: {0}", rawRole ?? ""),
-                            new { code = "invalid_role" }, code: "invalid_role"));
-                    }
-                    if (seenRoles.Add(roleId))
-                        parsedRoles.Add(roleId);
-                }
-                visibleRoles = parsedRoles.ToArray();
+                if (!TryParseOutlineRoleList(req.visible_roles, "visible_roles", out visibleRoles, out var vrErr))
+                    return vrErr;
             }
             else if (visibility == "viewers")
             {
@@ -785,6 +559,45 @@ public static partial class ControlController
         return err != null ? (400, Json(false, err.Message)) : (status, json);
     }
 
+    private static bool TryParseOutlineRoleList(
+        List<string> rawRoles,
+        string fieldName,
+        out RoleTypeId[] parsed,
+        out (int, string) error)
+    {
+        parsed = Array.Empty<RoleTypeId>();
+        error = default;
+
+        if (rawRoles.Count > ScpSl15FacilityLogic.MaxOutlineRoleList)
+        {
+            error = (400, Json(false, Localization.F("{0} 数量超出上限（{1}）",
+                "{0} exceeds the limit ({1})", fieldName, ScpSl15FacilityLogic.MaxOutlineRoleList),
+                new { code = "too_many_roles", max = ScpSl15FacilityLogic.MaxOutlineRoleList },
+                code: "too_many_roles"));
+            return false;
+        }
+
+        var result = new List<RoleTypeId>();
+        var seen = new HashSet<RoleTypeId>();
+        foreach (string rawRole in rawRoles)
+        {
+            if (string.IsNullOrWhiteSpace(rawRole) ||
+                !Enum.TryParse(rawRole.Trim(), true, out RoleTypeId roleId) ||
+                !Enum.IsDefined(typeof(RoleTypeId), roleId))
+            {
+                error = (400, Json(false, Localization.F("无效 {0} 角色名: {1}",
+                    "Invalid role name in {0}: {1}", fieldName, rawRole ?? ""),
+                    new { code = "invalid_role" }, code: "invalid_role"));
+                return false;
+            }
+            if (seen.Add(roleId))
+                result.Add(roleId);
+        }
+
+        parsed = result.ToArray();
+        return true;
+    }
+
     private static Dictionary<string, object?> DescribeOutlineEffect(Effects.Outlines.OutlineEffect oe)
     {
         var c = oe.OutlineColor;
@@ -843,40 +656,6 @@ public static partial class ControlController
             : SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DisplayKit", "/control/admin/display");
     }
 #endif
-
-    /// <summary>
-    /// 跨版本读取 LCZ 净化计时：15.0（LabAPI 1.2）改名为 <c>ElapsedTime (float)</c>，
-    /// 14.x（LabAPI 1.1）为 <c>ServerTime (double)</c>；对外 JSON 保持 <c>server_time</c> 字段兼容。
-    /// </summary>
-    private static double ReadDecontaminationTime()
-    {
-        if (ReflectionLookup.TryGetValue(DecontaminationTimeMember.Value, null, out object? raw) &&
-            ScpSl15Compat.TryConvertFiniteDouble(raw, out double value))
-            return value;
-        return 0.0;
-    }
-
-    /// <summary>
-    /// 跨版本读取 SCP-914 状态：15.0（LabAPI 1.2）包装类改名为 <c>Scp914Room</c>，
-    /// 14.x（LabAPI 1.1）为 <c>Scp914</c>；均经静态 <c>KnobSetting</c> 与 <c>IsUpgrading</c> 读取。
-    /// </summary>
-    private static object? ReadScp914Status()
-    {
-        var (knobMember, upgradingMember) = Scp914Members.Value;
-        if (knobMember == null || upgradingMember == null)
-            return null;
-
-        if (!ReflectionLookup.TryGetValue(knobMember, null, out object? knobRaw) ||
-            !ReflectionLookup.TryGetValue(upgradingMember, null, out object? upgradingRaw))
-            return null;
-
-        return new
-        {
-            knob = knobRaw?.ToString() ?? "",
-            is_upgrading = upgradingRaw is bool b && b,
-        };
-    }
-
 
     // ------------------------------------------------------------------
     // /control/dummies —— spawn | list | remove（硬上限 MaxDummies；缺 DummyUtils → 501）
@@ -945,23 +724,9 @@ public static partial class ControlController
 
                     ReferenceHub? hub;
                     try { hub = SpawnDummySafe(nickname); }
-                    catch (TypeLoadException ex)
+                    catch (Exception ex) when (ex is TypeLoadException or MissingMethodException)
                     {
-                        return (501, Json(false, Localization.F("当前游戏版本不提供假人 API: {0}",
-                            "This game version does not provide the dummy API: {0}", ex.Message), new
-                        {
-                            code = "feature_unavailable",
-                            feature = "dummies",
-                        }));
-                    }
-                    catch (MissingMethodException ex)
-                    {
-                        return (501, Json(false, Localization.F("当前游戏版本不提供假人 API: {0}",
-                            "This game version does not provide the dummy API: {0}", ex.Message), new
-                        {
-                            code = "feature_unavailable",
-                            feature = "dummies",
-                        }));
+                        return DummyApiUnavailable(ex);
                     }
 
                     if (hub == null)
@@ -992,23 +757,9 @@ public static partial class ControlController
                     {
                         int before = Player.DummyList.Count();
                         try { DestroyAllDummiesSafe(); }
-                        catch (TypeLoadException ex)
+                        catch (Exception ex) when (ex is TypeLoadException or MissingMethodException)
                         {
-                            return (501, Json(false, Localization.F("当前游戏版本不提供假人 API: {0}",
-                            "This game version does not provide the dummy API: {0}", ex.Message), new
-                            {
-                                code = "feature_unavailable",
-                                feature = "dummies",
-                            }));
-                        }
-                        catch (MissingMethodException ex)
-                        {
-                            return (501, Json(false, Localization.F("当前游戏版本不提供假人 API: {0}",
-                            "This game version does not provide the dummy API: {0}", ex.Message), new
-                            {
-                                code = "feature_unavailable",
-                                feature = "dummies",
-                            }));
+                            return DummyApiUnavailable(ex);
                         }
                         return (200, Json(true, Localization.F("已清除全部假人（{0}）",
                             "Removed all dummies ({0})", before), new
@@ -1052,6 +803,14 @@ public static partial class ControlController
         }, out var err);
         return err != null ? (400, Json(false, err.Message)) : (status, json);
     }
+
+    private static (int, string) DummyApiUnavailable(Exception ex) =>
+        (501, Json(false, Localization.F("当前游戏版本不提供假人 API: {0}",
+            "This game version does not provide the dummy API: {0}", ex.Message), new
+        {
+            code = "feature_unavailable",
+            feature = "dummies",
+        }));
 
     /// <summary>隔离对 DummyUtils 的引用：禁止内联，仅在确认类型存在后调用，避免整段方法 JIT 时 TypeLoadException。</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

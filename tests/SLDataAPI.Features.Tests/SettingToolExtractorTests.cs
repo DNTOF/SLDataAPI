@@ -13,11 +13,11 @@ namespace SLDataAPI.Features.Tests;
 
 public sealed class SettingToolExtractorTests : IDisposable
 {
-    private const long ExpectedWindowsSize = 117248;
-    private const string ExpectedWindowsSha256 = "9eb43e0b2c09bcfde0942d2223895e81c9bca63a60ed66c556ce71bf2ecc90e8";
+    private const long ExpectedWindowsSize = 117760;
+    private const string ExpectedWindowsSha256 = "8b3401461402e8fec89bf0aef5e5e53ebe33b7df677e5e22ac3ebfbe2d05138f";
 
     private const long ExpectedLinuxSize = 109200;
-    private const string ExpectedLinuxSha256 = "542ae6ecf7fbd637cae0ab150c58f1cba8440d58f52d551b06ac16316ef8bfc3";
+    private const string ExpectedLinuxSha256 = "990ac05b42aa43724825cb1f703a178bbca00a4a0df76f2d76f56260f345c789";
 
     private readonly string _tempRoot;
 

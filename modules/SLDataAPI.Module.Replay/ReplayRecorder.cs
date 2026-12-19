@@ -17,7 +17,7 @@ using MapGeneration;
 using MEC;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using SLDataAPI.Map;
+using SLDataAPI.Modules;
 using SLDataAPI.Services;
 using Player = LabApi.Features.Wrappers.Player;
 using Room = LabApi.Features.Wrappers.Room;
@@ -27,7 +27,7 @@ namespace SLDataAPI.Replay;
 
 /// <summary>
 /// 回合移动回放录制器（独立于语音录音）：
-///   - 回合开始捕获 <c>MapLayoutService.GetLayout()</c>、<c>ExportRooms()</c> 与 <c>ReadSeed()</c>，并建立房间网格查找表；
+///   - 回合开始经 <c>SLDataApiModuleHost.Map</c> 捕获 <c>GetLayout()</c>、<c>ExportRooms()</c> 与 <c>ReadSeed()</c>，并建立房间网格查找表；
 ///   - 回合进行中经 MEC 协程每 200 ms 在主线程采集最小玩家结构体并入队有界队列（主线程零序列化与零磁盘 IO）；
 ///   - 独立后台写盘线程执行帧构建（5000 ms 关键帧 + 增量帧）、UTF-8 无 BOM 编码与 <c>replay_max_frame_bytes</c> 上限检查，
 ///     写入 <c>&lt;base&gt;.frames.jsonl.sldtmp</c>；
@@ -61,7 +61,7 @@ public static class ReplayRecorder
     private sealed class MapMetadataMessage
     {
         public object? LayoutObj;
-        public List<object>? RoomsObj;
+        public List<Dictionary<string, object?>>? RoomsObj;
         public List<object>? GeneratorsObj;
         public int Seed;
     }
@@ -232,14 +232,17 @@ public static class ReplayRecorder
     {
         try
         {
-            object? layout = MapLayoutService.GetLayout();
-            List<object>? rooms = null;
-            try { rooms = MapLayoutService.ExportRooms(); } catch { }
+            var map = SLDataApiModuleHost.Map;
+            object? layout = null;
+            try { layout = map?.GetLayout(); } catch { }
+            List<Dictionary<string, object?>>? rooms = null;
+            try { rooms = map?.ExportRooms(); } catch { }
             List<object>? generators = null;
 #if SCPSL15
             try { generators = ScpSl15FacilityProbe.CollectGeneratorsForExport(); } catch { }
 #endif
-            int seed = MapLayoutService.ReadSeed();
+            int seed = 0;
+            try { seed = map?.ReadSeed() ?? 0; } catch { }
 
             if (layout != null || (rooms != null && rooms.Count > 0))
             {

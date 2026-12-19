@@ -243,9 +243,9 @@ public static class MapLayoutService
     /// 供 seed 重建算法验证用（seed → 生成布局 vs 实际布局逐房间比对）。
     /// 必须在主线程调用。
     /// </summary>
-    public static List<object> ExportRooms()
+    public static List<Dictionary<string, object?>> ExportRooms()
     {
-        var rooms = new List<object>();
+        var rooms = new List<Dictionary<string, object?>>();
         foreach (var id in global::MapGeneration.RoomIdentifier.AllRoomIdentifiers)
         {
             string name = NameField?.GetValue(id)?.ToString() ?? "";
@@ -287,17 +287,17 @@ public static class MapLayoutService
 #else
             // 14.x 保持与基线完全一致的 9 字段结构（不追加 15.0 新增字段；回放房间查找表缺省自动推导地表无网格）
             _ = hasGrid;
-            rooms.Add(new
+            rooms.Add(new Dictionary<string, object?>
             {
-                name,
-                zone,
-                shape = ShapeField?.GetValue(id)?.ToString() ?? "",
-                gx,
-                gz,
-                rot_y = Math.Round(id.transform.eulerAngles.y, 0),
-                x = Math.Round(id.transform.position.x, 1),
-                z = Math.Round(id.transform.position.z, 1),
-                y = Math.Round(id.transform.position.y, 1)
+                ["name"] = name,
+                ["zone"] = zone,
+                ["shape"] = ShapeField?.GetValue(id)?.ToString() ?? "",
+                ["gx"] = gx,
+                ["gz"] = gz,
+                ["rot_y"] = Math.Round(id.transform.eulerAngles.y, 0),
+                ["x"] = Math.Round(id.transform.position.x, 1),
+                ["z"] = Math.Round(id.transform.position.z, 1),
+                ["y"] = Math.Round(id.transform.position.y, 1),
             });
 #endif
         }

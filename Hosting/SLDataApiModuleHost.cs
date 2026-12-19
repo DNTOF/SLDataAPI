@@ -16,7 +16,7 @@ using SLDataAPI.Services;
 namespace SLDataAPI.Modules;
 
 /// <summary>
-/// SLDataAPI 仓内模块宿主：负责发现、加载、管理仓内独立子模块（DangerZone / Replay / DisplayKit / WebDav）
+/// SLDataAPI 仓内模块宿主：负责发现、加载、管理仓内独立子模块（DangerZone / Replay / DisplayKit / Map / WebDav）
 /// 的生命周期与能力钩子；模块未加载时为 Core 提供统一的 503 module_not_loaded 响应与安全降级。
 /// </summary>
 public static class SLDataApiModuleHost
@@ -30,12 +30,14 @@ public static class SLDataApiModuleHost
     private static volatile IDangerZoneModule? _dangerZone;
     private static volatile IReplayModule? _replay;
     private static volatile IDisplayKitModule? _displayKit;
+    private static volatile IMapModule? _map;
     private static volatile IWebDavModule? _webDav;
     private static SLDataApiModuleContext? _lastContext;
 
     public static IDangerZoneModule? DangerZone => _dangerZone;
     public static IReplayModule? Replay => _replay;
     public static IDisplayKitModule? DisplayKit => _displayKit;
+    public static IMapModule? Map => _map;
     public static IWebDavModule? WebDav => _webDav;
 
     /// <summary>注册一个仓内模块实例；若宿主已初始化则立即调用其 Initialize。</summary>
@@ -54,6 +56,7 @@ public static class SLDataApiModuleHost
             if (module is IDangerZoneModule dz) _dangerZone = dz;
             if (module is IReplayModule rp) _replay = rp;
             if (module is IDisplayKitModule dk) _displayKit = dk;
+            if (module is IMapModule map) _map = map;
             if (module is IWebDavModule wd) _webDav = wd;
             ctx = _lastContext;
         }
@@ -90,6 +93,7 @@ public static class SLDataApiModuleHost
             if (ReferenceEquals(_dangerZone, removed)) _dangerZone = null;
             if (ReferenceEquals(_replay, removed)) _replay = null;
             if (ReferenceEquals(_displayKit, removed)) _displayKit = null;
+            if (ReferenceEquals(_map, removed)) _map = null;
             if (ReferenceEquals(_webDav, removed)) _webDav = null;
         }
 
@@ -191,15 +195,6 @@ public static class SLDataApiModuleHost
                 }
             }
         }
-
-        // 3. 初始化所有在 Discover 之前手动注册的模块
-        List<ISLDataApiModule> snapshot;
-        lock (Gate) { snapshot = ModulesById.Values.ToList(); }
-        foreach (var mod in snapshot)
-        {
-            // Register 已在 _lastContext != null 时初始化过新模块；此处仅兜底
-            _ = mod;
-        }
     }
 
     public static void NotifyConfigReloaded(Config before, Config after, IReadOnlyCollection<string> appliedKeys, string configDir)
@@ -217,11 +212,14 @@ public static class SLDataApiModuleHost
     public static void OnWaitingForPlayers()
     {
         try { _displayKit?.OnWaitingForPlayers(); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] DisplayKit OnWaitingForPlayers 异常: {ex.Message}"); }
+        try { _map?.OnWaitingForPlayers(); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] Map OnWaitingForPlayers 异常: {ex.Message}"); }
         try { _replay?.OnWaitingForPlayers(); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] Replay OnWaitingForPlayers 异常: {ex.Message}"); }
     }
 
     public static void OnRoundStarted()
     {
+        // Map 布局采集必须在 ReplayRecorder.BeginRound() 之前执行，保证回放能拿到本回合布局
+        try { _map?.OnRoundStarted(); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] Map OnRoundStarted 异常: {ex.Message}"); }
         try { _replay?.OnRoundStarted(); } catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] Replay OnRoundStarted 异常: {ex.Message}"); }
     }
 
@@ -253,6 +251,7 @@ public static class SLDataApiModuleHost
             _dangerZone = null;
             _replay = null;
             _displayKit = null;
+            _map = null;
             _webDav = null;
             _lastContext = null;
         }
@@ -281,6 +280,7 @@ public static class SLDataApiModuleHost
             danger_zone = _dangerZone != null,
             replay = _replay != null,
             display_kit = _displayKit != null,
+            map = _map != null,
             webdav = _webDav != null,
             webdav_enabled = _webDav?.IsEnabled == true,
         };

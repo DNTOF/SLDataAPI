@@ -67,7 +67,7 @@ class ModuleScopedTests(unittest.TestCase):
         self.assertEqual(["WebDav"], run(["Services/WebDavUploader.cs"])["suites"])
 
     def test_update_only(self):
-        r = run(["Services/Sl15CompatRecovery.cs", "tests/SLDataAPI.Update.Tests/Sl15CompatRecoveryTests.cs"])
+        r = run(["tests/SLDataAPI.Update.Tests/UpdateCheckLogicTests.cs"])
         self.assertEqual(["Update"], r["suites"])
 
     def test_auth_only(self):

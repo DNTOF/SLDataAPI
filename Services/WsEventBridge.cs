@@ -375,44 +375,45 @@ public static class WsEventBridge
     private static void OnCassieQueueCleared() =>
         Emit("cassie_queue_cleared", () => new JObject());
 
+    private static void EmitScp079Scan(
+        string eventType,
+        Player? player,
+        System.Collections.Generic.IEnumerable<string>? teams,
+        System.Collections.Generic.IEnumerable<string>? zones,
+        Player? target = null) =>
+        Emit(eventType, () =>
+        {
+            var o = WsEvent15Payloads.BuildScp079Scan(teams, zones);
+            PutPlayer(o, player);
+            if (target != null)
+                PutPlayer(o, target, "target_");
+            return o;
+        });
+
+    private static string FormatDoorName(LabApi.Features.Wrappers.Door? door) =>
+        !string.IsNullOrEmpty(door?.NameTag)
+            ? door!.NameTag
+            : door?.DoorName.ToString() ?? "";
+
     private static void OnScp079ScanStarted(Scp079ScanStartedEventArgs ev)
     {
         if (ev == null) return;
-        Emit("scp079_scan_started", () =>
-        {
-            var o = WsEvent15Payloads.BuildScp079Scan(
-                ev.Teams?.Select(t => t.ToString()),
-                ev.Zones?.Select(z => z.ToString()));
-            PutPlayer(o, ev.Player);
-            return o;
-        });
+        EmitScp079Scan("scp079_scan_started", ev.Player,
+            ev.Teams?.Select(t => t.ToString()), ev.Zones?.Select(z => z.ToString()));
     }
 
     private static void OnScp079ScanSuccessful(Scp079ScanSuccessfulEventArgs ev)
     {
         if (ev == null) return;
-        Emit("scp079_scan_successful", () =>
-        {
-            var o = WsEvent15Payloads.BuildScp079Scan(
-                ev.Teams?.Select(t => t.ToString()),
-                ev.Zones?.Select(z => z.ToString()));
-            PutPlayer(o, ev.Player);
-            PutPlayer(o, ev.Target, "target_");
-            return o;
-        });
+        EmitScp079Scan("scp079_scan_successful", ev.Player,
+            ev.Teams?.Select(t => t.ToString()), ev.Zones?.Select(z => z.ToString()), ev.Target);
     }
 
     private static void OnScp079ScanFailed(Scp079ScanFailedEventArgs ev)
     {
         if (ev == null) return;
-        Emit("scp079_scan_failed", () =>
-        {
-            var o = WsEvent15Payloads.BuildScp079Scan(
-                ev.Teams?.Select(t => t.ToString()),
-                ev.Zones?.Select(z => z.ToString()));
-            PutPlayer(o, ev.Player);
-            return o;
-        });
+        EmitScp079Scan("scp079_scan_failed", ev.Player,
+            ev.Teams?.Select(t => t.ToString()), ev.Zones?.Select(z => z.ToString()));
     }
 
     private static void OnScp079LostSignalChanged(Scp079LostSignalChangedEventArgs ev)
@@ -443,10 +444,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("scp096_attacked_door", () =>
         {
-            string doorName = !string.IsNullOrEmpty(ev.Door?.NameTag)
-                ? ev.Door!.NameTag
-                : ev.Door?.DoorName.ToString() ?? "";
-            var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString(), doorName: doorName);
+            var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString(), doorName: FormatDoorName(ev.Door));
             PutPlayer(o, ev.Player);
             return o;
         });
@@ -481,9 +479,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("thrown_keycard_interacted_door", () =>
         {
-            string doorName = !string.IsNullOrEmpty(ev.Door?.NameTag)
-                ? ev.Door!.NameTag
-                : ev.Door?.DoorName.ToString() ?? "";
+            string doorName = FormatDoorName(ev.Door);
             string? roomName = null;
             try
             {

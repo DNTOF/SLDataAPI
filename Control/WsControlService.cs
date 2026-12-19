@@ -5,14 +5,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using SLDataAPI.Data;
 using SLDataAPI.Auth;
 using SLDataAPI.Modules;
 using SLDataAPI.Services;
@@ -238,15 +236,18 @@ public static class WsControlService
         return true;
     }
 
+    private static Session[] SnapshotSessions()
+    {
+        lock (RegistryLock) return Sessions.ToArray();
+    }
+
     /// <summary>
     /// 向所有已连接且订阅了事件的会话广播事件（线程安全，任意线程可调用）。
     /// 供 Plugin 的事件处理器转发 LabAPI 事件到平台端。
     /// </summary>
     public static void BroadcastEvent(string eventType, JObject data)
     {
-        Session[] snapshot;
-        lock (RegistryLock) snapshot = Sessions.ToArray();
-        foreach (var s in snapshot)
+        foreach (var s in SnapshotSessions())
             s.PushEvent(eventType, data);
     }
 
@@ -255,9 +256,7 @@ public static class WsControlService
     /// </summary>
     public static void BroadcastLogUsageWarning(JObject data)
     {
-        Session[] snapshot;
-        lock (RegistryLock) snapshot = Sessions.ToArray();
-        foreach (var s in snapshot)
+        foreach (var s in SnapshotSessions())
             s.PushLogUsageWarning(data);
     }
 
@@ -266,9 +265,7 @@ public static class WsControlService
     /// </summary>
     public static void BroadcastRecordingsSizeWarning(JObject data)
     {
-        Session[] snapshot;
-        lock (RegistryLock) snapshot = Sessions.ToArray();
-        foreach (var s in snapshot)
+        foreach (var s in SnapshotSessions())
             s.PushRecordingsSizeWarning(data);
     }
 
@@ -277,9 +274,7 @@ public static class WsControlService
     /// </summary>
     public static void BroadcastServerRestartScheduled(JObject data)
     {
-        Session[] snapshot;
-        lock (RegistryLock) snapshot = Sessions.ToArray();
-        foreach (var s in snapshot)
+        foreach (var s in SnapshotSessions())
             s.PushSystemEvent("server.restart_scheduled", data);
     }
 
@@ -289,9 +284,7 @@ public static class WsControlService
     /// </summary>
     public static void BroadcastIpBanned(JObject data)
     {
-        Session[] snapshot;
-        lock (RegistryLock) snapshot = Sessions.ToArray();
-        foreach (var s in snapshot)
+        foreach (var s in SnapshotSessions())
             s.PushRootSecurityEvent(IpBanPolicy.WsEventIpBanned, data);
     }
 
@@ -335,9 +328,7 @@ public static class WsControlService
 
     private static void OnApiKeysChanged(ApiKeyChangeEventArgs ev)
     {
-        Session[] snapshot;
-        lock (RegistryLock) snapshot = Sessions.ToArray();
-        foreach (var s in snapshot)
+        foreach (var s in SnapshotSessions())
             s.RevalidateOnKeysChanged();
     }
 
@@ -347,9 +338,7 @@ public static class WsControlService
         _idleSweeper = new Timer(_ =>
         {
             try { ApiKeyService.SweepExpiredKeys(); } catch { /* 忽略 */ }
-            Session[] snapshot;
-            lock (RegistryLock) snapshot = Sessions.ToArray();
-            foreach (var s in snapshot)
+            foreach (var s in SnapshotSessions())
             {
                 if ((DateTime.UtcNow - s.LastActivity).TotalMilliseconds > IdleTimeoutMs)
                 {
@@ -375,33 +364,8 @@ public static class WsControlService
     {
         try
         {
-            string safeMessage = ErrorMessageSanitizer.SanitizeForClient(message);
-            string json = JsonConvert.SerializeObject(new ControlResponse
-            {
-                success = false,
-                message = safeMessage,
-                data = data,
-                code = errorCode ?? Localization.ErrorCodeFor(code, safeMessage),
-            });
-            byte[] body = Encoding.UTF8.GetBytes(json);
-            string reason = code switch
-            {
-                400 => "Bad Request",
-                401 => "Unauthorized",
-                403 => "Forbidden",
-                404 => "Not Found",
-                429 => "Too Many Requests",
-                503 => "Service Unavailable",
-                _ => "Error",
-            };
-            byte[] head = Encoding.ASCII.GetBytes(
-                $"HTTP/1.1 {code} {reason}\r\n" +
-                "Content-Type: application/json; charset=utf-8\r\n" +
-                $"Content-Length: {body.Length}\r\n" +
-                "Connection: close\r\n\r\n");
-            stream.Write(head, 0, head.Length);
-            stream.Write(body, 0, body.Length);
-            stream.Flush();
+            string resolvedCode = errorCode ?? Localization.ErrorCodeFor(code, ErrorMessageSanitizer.SanitizeForClient(message));
+            HttpServer.SendJsonPublic(stream, code, HttpServer.ErrPublic(message, resolvedCode, data));
         }
         catch { /* 对端已断开则忽略 */ }
     }
@@ -518,13 +482,6 @@ public static class WsControlService
             livePrincipal = check.CurrentPrincipal;
             invalidReason = "";
             return true;
-        }
-
-        public void Close()
-        {
-            _closed = true;
-            _sendQueue.TryComplete(dropPending: true);
-            CloseStreamSafe();
         }
 
         /// <summary>异步关闭会话，绝不阻塞调用方（供主线程、广播、清扫器与停用使用）。</summary>
@@ -898,17 +855,8 @@ public static class WsControlService
             }
             else if (DangerZoneGate.IsDangerZonePath(path))
             {
-                DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
-                    path,
-                    authenticated: true,
-                    dangerZoneEnabled: _config.DangerZoneEnabled,
-                    filesEnabled: _config.DangerFilesEnabled,
-                    terminalEnabled: _config.DangerTerminalEnabled,
-                    recordingsEnabled: _config.DangerRecordingsEnabled,
-                    pluginsEnabled: _config.DangerPluginsEnabled,
-                    replaysEnabled: _config.DangerReplaysEnabled,
-                    isNativeTls: _isTls,
-                    isRoot: livePrincipal.IsRoot);
+                DangerZoneDecision gate = ControlController.EvaluateDangerZone(
+                    path, _config, authenticated: true, isNativeTls: _isTls, isRoot: livePrincipal.IsRoot);
                 if (!gate.Allowed)
                 {
                     SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, livePrincipal.Id, _remoteIp, path, bodyJson);

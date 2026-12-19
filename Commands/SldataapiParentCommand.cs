@@ -4,41 +4,16 @@
 
 using System;
 using CommandSystem;
-using LabApi.Loader;
 using RemoteAdmin;
 
 namespace SLDataAPI.Commands;
 
 /// <summary>根命令：sldataapi …（游戏控制台 / RemoteAdmin）。</summary>
-// 【临时】为配合 15.0 兼容壳，此处暂移除 [CommandHandler(typeof(GameConsoleCommandHandler/RemoteAdminCommandHandler))]，
-// 改由 Plugin.EnableCore 手动注册、DisableCore 注销；避免 LabAPI CommandLoader 在 Enable() 之前通过反射解析
-// Assembly-CSharp 中的 Handler 类型导致尚未进入兼容壳即失败。下个 15.0 原生版本删除兼容壳时可恢复特性标注。
+[CommandHandler(typeof(GameConsoleCommandHandler))]
+[CommandHandler(typeof(RemoteAdminCommandHandler))]
 public sealed class SldataapiParentCommand : ParentCommand
 {
-    private static SldataapiParentCommand? _registered;
-
     public SldataapiParentCommand() => LoadGeneratedCommands();
-
-    internal static void Register(string pluginName)
-    {
-        if (_registered != null)
-            return;
-
-        var cmd = new SldataapiParentCommand();
-        if (GameCore.Console.ConsoleCommandHandler != null)
-            CommandLoader.TryRegisterCommand(cmd, GameCore.Console.ConsoleCommandHandler, pluginName);
-        if (CommandProcessor.RemoteAdminCommandHandler != null)
-            CommandLoader.TryRegisterCommand(cmd, CommandProcessor.RemoteAdminCommandHandler, pluginName);
-        _registered = cmd;
-    }
-
-    internal static void Unregister()
-    {
-        var cmd = _registered;
-        _registered = null;
-        if (cmd != null)
-            CommandLoader.UnregisterCommand(cmd);
-    }
 
     public override string Command => "sldataapi";
     public override string[] Aliases => new[] { "slda" };

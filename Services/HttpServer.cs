@@ -5,7 +5,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -306,13 +305,7 @@ public class HttpServer
                             }
                             if (RuntimeSettings.IsWsTransport)
                             {
-                                SendJsonPublic(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
-                                {
-                                    success = false,
-                                    message = Localization.T("控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled"),
-                                    data = new { code = "transport_mismatch", use = "ws" },
-                                    code = "transport_mismatch",
-                                }));
+                                SendTransportMismatch(stream);
                                 return;
                             }
                             string? preKey = SLDataAPI.Auth.ApiKeyService.ExtractKeyFromHeaders(headers);
@@ -327,17 +320,8 @@ public class HttpServer
                                 SendJsonPublic(stream, 405, ErrPublic(Localization.T("控制接口仅支持 POST", "Control API only supports POST"), Localization.CodeMethodNotAllowed));
                                 return;
                             }
-                            DangerZoneDecision preGate = DangerZoneGate.EvaluateForPath(
-                                path,
-                                authenticated: true,
-                                dangerZoneEnabled: _config.DangerZoneEnabled,
-                                filesEnabled: _config.DangerFilesEnabled,
-                                terminalEnabled: _config.DangerTerminalEnabled,
-                                recordingsEnabled: _config.DangerRecordingsEnabled,
-                                pluginsEnabled: _config.DangerPluginsEnabled,
-                                replaysEnabled: _config.DangerReplaysEnabled,
-                                isNativeTls: isTls,
-                                isRoot: prePrincipal.IsRoot);
+                            DangerZoneDecision preGate = ControlController.EvaluateDangerZone(
+                                path, _config, authenticated: true, isNativeTls: isTls, isRoot: prePrincipal.IsRoot);
                             if (!preGate.Allowed)
                             {
                                 SLDataApiModuleHost.DangerZone?.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
@@ -470,13 +454,7 @@ public class HttpServer
             // ---- 只读数据接口（原有行为不变） ----
             if (path == "/get_sl_data")
             {
-                if (method != "GET")
-                {
-                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
-                    return;
-                }
-
-                if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "数据接口"))
+                if (!TryAuthorizeDataPlaneGet(stream, remoteIp, method, query, headers, "数据接口"))
                     return;
 
                 // 快照模式：BuildJson 只读 volatile 快照 + 局部 Clone + 主线程派发，无共享可变状态，无需加锁
@@ -488,13 +466,7 @@ public class HttpServer
             // ---- 命中部位统计只读数据接口（HitINF 已独立拆分：通过 PluginEndpointRegistry 桥接，未加载返回 503） ----
             if (path == "/get_hitbox_stats")
             {
-                if (method != "GET")
-                {
-                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
-                    return;
-                }
-
-                if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "命中统计接口"))
+                if (!TryAuthorizeDataPlaneGet(stream, remoteIp, method, query, headers, "命中统计接口"))
                     return;
 
                 if (SLDataApiModuleHost.TryBridgeExternalRoute(new[] { "hitinf", "dntof.hitinf", "dntof.hitbox11" }, "stats", out int hbStatus, out string hbJson))
@@ -512,13 +484,7 @@ public class HttpServer
             // ---- Adapted plugin discovery (verify_token, same as get_sl_data) ----
             if (path == "/plugins/adapted")
             {
-                if (method != "GET")
-                {
-                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
-                    return;
-                }
-
-                if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "/plugins/adapted"))
+                if (!TryAuthorizeDataPlaneGet(stream, remoteIp, method, query, headers, "/plugins/adapted"))
                     return;
 
                 // Authoritative full list: use latest main-thread snapshot from DataCollector.
@@ -535,13 +501,7 @@ public class HttpServer
             // ---- Adapted plugin read-only subpath: GET /plugins/<id>/<route> ----
             if (path.StartsWith("/plugins/", StringComparison.Ordinal) && path != "/plugins/adapted")
             {
-                if (method != "GET")
-                {
-                    SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
-                    return;
-                }
-
-                if (!TryAuthorizeDataPlane(stream, remoteIp, query, headers, "adapted route"))
+                if (!TryAuthorizeDataPlaneGet(stream, remoteIp, method, query, headers, "adapted route"))
                     return;
 
                 // Expected: /plugins/{plugin_id}/{route_path}  (exactly two segments after /plugins/)
@@ -602,13 +562,7 @@ public class HttpServer
                 // 收到后应改走 /ws/control 的 call 通道重试。
                 if (RuntimeSettings.IsWsTransport)
                 {
-                    SendJsonPublic(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
-                    {
-                        success = false,
-                        message = Localization.T("控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled"),
-                        data = new { code = "transport_mismatch", use = "ws" },
-                        code = "transport_mismatch",
-                    }));
+                    SendTransportMismatch(stream);
                     return;
                 }
 
@@ -640,17 +594,8 @@ public class HttpServer
                 }
                 else if (DangerZoneGate.IsDangerZonePath(path))
                 {
-                    DangerZoneDecision gate = DangerZoneGate.EvaluateForPath(
-                        path,
-                        authenticated: principal != null,
-                        dangerZoneEnabled: _config.DangerZoneEnabled,
-                        filesEnabled: _config.DangerFilesEnabled,
-                        terminalEnabled: _config.DangerTerminalEnabled,
-                        recordingsEnabled: _config.DangerRecordingsEnabled,
-                        pluginsEnabled: _config.DangerPluginsEnabled,
-                        replaysEnabled: _config.DangerReplaysEnabled,
-                        isNativeTls: isTls,
-                        isRoot: principal?.IsRoot == true);
+                    DangerZoneDecision gate = ControlController.EvaluateDangerZone(
+                        path, _config, authenticated: principal != null, isNativeTls: isTls, isRoot: principal?.IsRoot == true);
                     if (!gate.Allowed)
                     {
                         SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, principal?.Id, remoteIp, path, body);
@@ -699,6 +644,26 @@ public class HttpServer
             Log.Error($"[SLDataAPI] 路由处理异常: {ex}");
             try { SendJsonPublic(stream, 500, ErrPublic(Localization.InternalError, Localization.CodeInternalError)); } catch { }
         }
+    }
+
+    private static void SendTransportMismatch(Stream stream) =>
+        SendJsonPublic(stream, 404, Newtonsoft.Json.JsonConvert.SerializeObject(new ControlResponse
+        {
+            success = false,
+            message = Localization.T("控制接口已切换为 WebSocket 模式（control_transport: ws），HTTP /control/* 已禁用", "Control API switched to WebSocket mode (control_transport: ws); HTTP /control/* is disabled"),
+            data = new { code = "transport_mismatch", use = "ws" },
+            code = "transport_mismatch",
+        }));
+
+    private bool TryAuthorizeDataPlaneGet(Stream stream, string remoteIp, string method, string query,
+        Dictionary<string, string> headers, string logTag)
+    {
+        if (method != "GET")
+        {
+            SendJsonPublic(stream, 405, ErrPublic(Localization.T("Method Not Allowed", "Method Not Allowed"), Localization.CodeMethodNotAllowed));
+            return false;
+        }
+        return TryAuthorizeDataPlane(stream, remoteIp, query, headers, logTag);
     }
 
     /// <summary>
@@ -891,7 +856,7 @@ public class HttpServer
         return json;
     }
 
-    /// <summary>从 URL 查询串提取首个指定键的值（WsControlService 复用）。</summary>
+    /// <summary>从 URL 查询串提取首个指定键的值（供流式端点查询参数解析复用）。</summary>
     public static string ExtractQueryValue(string query, string key)
     {
         if (string.IsNullOrEmpty(query)) return "";

@@ -30,7 +30,7 @@ public sealed class SLDataApiModuleContext
 }
 
 /// <summary>
-/// SLDataAPI 仓内模块统一契约。所有仓内子项目（DangerZone / Replay / DisplayKit / WebDav）实现此接口，
+/// SLDataAPI 仓内模块统一契约。所有仓内子项目（DangerZone / Replay / DisplayKit / Map / WebDav）实现此接口，
 /// 通过 <see cref="SLDataApiModuleHost"/> 接受 Core 的生命周期管理与能力挂载。
 /// </summary>
 public interface ISLDataApiModule
@@ -167,4 +167,25 @@ public interface IWebDavModule : ISLDataApiModule
 {
     bool IsEnabled { get; }
     void Enqueue(string filePath);
+}
+
+/// <summary>
+/// 地图布局、导出与设施控制模块能力契约。
+/// </summary>
+public interface IMapModule : ISLDataApiModule
+{
+    bool TryHandleControl(
+        string path,
+        string body,
+        string? actor,
+        string? remoteAddress,
+        bool isTls,
+        out (int status, string json) result);
+
+    object? GetLayout();
+    int ReadSeed();
+    List<Dictionary<string, object?>> ExportRooms();
+    void OnWaitingForPlayers();
+    void OnRoundStarted();
+    void Clear();
 }

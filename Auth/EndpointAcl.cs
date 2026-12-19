@@ -337,45 +337,111 @@ public static class EndpointAcl
     }
 
     /// <summary>
-    /// 最长前缀匹配。键以 / 结尾：前缀匹配；否则精确或 键+/ 前缀。
-    /// 未命中 → 拒绝。
+    /// 校验 ACL 路径是否规范：拒绝空值、空白/控制字符、反斜杠、百分号编码、查询/片段符、空段（<c>//</c>）以及 <c>.</c>/<c>..</c> 路径穿越段。
+    /// 允许末尾单斜杠（用于前缀规则探针如 <c>/control/map/</c>）及非路径资源标识（如 <c>voice:/ws</c>、<c>ws:subscribe_events</c>）。
+    /// </summary>
+    public static bool IsCanonicalAclPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return false;
+
+        string p = path!;
+        for (int i = 0; i < p.Length; i++)
+        {
+            char c = p[i];
+            if (c <= 0x20 || c == 0x7F || c == '\\' || c == '%' || c == '?' || c == '#')
+                return false;
+        }
+
+        if (p.IndexOf("//", StringComparison.Ordinal) >= 0)
+            return false;
+
+        if (p[0] == '/')
+        {
+            string body = p.Length > 1 && p[p.Length - 1] == '/' ? p.Substring(1, p.Length - 2) : p.Substring(1);
+            if (body.Length == 0)
+                return false;
+            string[] segs = body.Split('/');
+            for (int i = 0; i < segs.Length; i++)
+            {
+                string seg = segs[i];
+                if (seg.Length == 0 || seg == "." || seg == "..")
+                    return false;
+            }
+            return true;
+        }
+
+        // 非 '/' 开头仅允许形如 "voice:/ws" / "ws:subscribe_events" 的命名空间伪资源，拒绝普通相对路径
+        int colon = p.IndexOf(':');
+        if (colon <= 0 || colon == p.Length - 1)
+            return false;
+        for (int i = 0; i < colon; i++)
+        {
+            char c = p[i];
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok)
+                return false;
+        }
+        string tail = p.Substring(colon + 1);
+        string[] tailSegs = tail.TrimStart('/').Split('/');
+        for (int i = 0; i < tailSegs.Length; i++)
+        {
+            if (tailSegs[i] == "." || tailSegs[i] == "..")
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 最长前缀匹配（忽略大小写，拒绝非规范/穿越/编码路径）。键以 / 结尾：前缀匹配；否则精确匹配。
+    /// 同长度规则冲突时按 fail-closed 拒绝优先；未命中 → 拒绝。
     /// </summary>
     public static bool IsAllowed(IReadOnlyDictionary<string, EndpointGrant> grants, string path, bool wantWrite)
     {
-        if (grants == null || string.IsNullOrEmpty(path))
+        if (grants == null || !IsCanonicalAclPath(path))
             return false;
 
         if (grants.TryGetValue(RootWildcardGrantKey, out var rootGrant))
             return rootGrant.Permits(wantWrite);
 
-        string? bestKey = null;
         int bestLen = -1;
+        bool bestMatched = false;
+        bool bestPermitted = false;
 
-        foreach (var key in grants.Keys)
+        foreach (var kv in grants)
         {
-            if (string.IsNullOrEmpty(key)) continue;
+            string key = kv.Key;
+            if (string.IsNullOrEmpty(key) || key == RootWildcardGrantKey) continue;
             if (!PathMatches(key, path)) continue;
+            bool permitted = kv.Value != null && kv.Value.Permits(wantWrite);
             if (key.Length > bestLen)
             {
                 bestLen = key.Length;
-                bestKey = key;
+                bestMatched = true;
+                bestPermitted = permitted;
+            }
+            else if (key.Length == bestLen && !permitted)
+            {
+                // 同长度规则冲突（如大小写不同重复键）：fail-closed 拒绝优先
+                bestPermitted = false;
             }
         }
 
-        if (bestKey == null)
-            return false;
-
-        return grants[bestKey].Permits(wantWrite);
+        return bestMatched && bestPermitted;
     }
 
     public static bool PathMatches(string key, string path)
     {
-        // 以 / 结尾 = 前缀规则；否则仅精确匹配（显式 path）
-        if (key.EndsWith("/", StringComparison.Ordinal))
-            return path.StartsWith(key, StringComparison.Ordinal) ||
-                   (path + "/").Equals(key, StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(path))
+            return false;
 
-        return path.Equals(key, StringComparison.Ordinal);
+        // 以 / 结尾 = 前缀规则；否则仅精确匹配（显式 path）；统一忽略大小写防止通过大写绕过 deny 覆盖
+        if (key.EndsWith("/", StringComparison.Ordinal))
+            return path.StartsWith(key, StringComparison.OrdinalIgnoreCase) ||
+                   (path + "/").Equals(key, StringComparison.OrdinalIgnoreCase);
+
+        return path.Equals(key, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -397,6 +463,9 @@ public static class EndpointAcl
     {
         try
         {
+            if (!IsCanonicalAclPath(path))
+                return true;
+
             body ??= "";
             Dictionary<string, JsonTopLevelValue>? props = null;
             if (!string.IsNullOrWhiteSpace(body))
@@ -472,7 +541,8 @@ public static class EndpointAcl
                 {
                     TryExtractActionString(props, out string? act, out bool nonStringAction);
                     if (nonStringAction) return true;
-                    return !string.IsNullOrWhiteSpace(act);
+                    return !(string.IsNullOrWhiteSpace(act) ||
+                             string.Equals(act!.Trim(), "list", StringComparison.OrdinalIgnoreCase));
                 }
 
                 case "/control/plugins/slplayer":
@@ -565,6 +635,7 @@ public static class EndpointAcl
     private static bool TryScanTopLevelObject(string json, out Dictionary<string, JsonTopLevelValue> props)
     {
         props = new Dictionary<string, JsonTopLevelValue>(StringComparer.OrdinalIgnoreCase);
+        var exactKeyByFold = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int i = 0;
         int len = json.Length;
         SkipWs(json, ref i);
@@ -588,6 +659,17 @@ public static class EndpointAcl
 
             if (!TryReadJsonString(json, ref i, out string key))
                 return false;
+
+            // 拒绝仅大小写不同的顶层重复键（如 "action" 与 "ACTION"），消除大小写敏感与不敏感解析器差异
+            if (exactKeyByFold.TryGetValue(key, out string? prevExact))
+            {
+                if (!string.Equals(prevExact, key, StringComparison.Ordinal))
+                    return false;
+            }
+            else
+            {
+                exactKeyByFold[key] = key;
+            }
 
             SkipWs(json, ref i);
             if (i >= len || json[i] != ':')
@@ -660,11 +742,58 @@ public static class EndpointAcl
             string.Equals(token, "false", StringComparison.Ordinal))
             return true;
 
-        return double.TryParse(
-            token,
-            System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture,
-            out double d) && !double.IsNaN(d) && !double.IsInfinity(d);
+        return IsStrictRfc8259Number(token);
+    }
+
+    private static bool IsStrictRfc8259Number(string token)
+    {
+        if (string.IsNullOrEmpty(token))
+            return false;
+
+        int i = 0;
+        int len = token.Length;
+        if (token[i] == '-')
+        {
+            i++;
+            if (i >= len) return false;
+        }
+
+        if (token[i] == '0')
+        {
+            i++;
+        }
+        else if (token[i] >= '1' && token[i] <= '9')
+        {
+            i++;
+            while (i < len && token[i] >= '0' && token[i] <= '9')
+                i++;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (i < len && token[i] == '.')
+        {
+            i++;
+            if (i >= len || token[i] < '0' || token[i] > '9')
+                return false;
+            while (i < len && token[i] >= '0' && token[i] <= '9')
+                i++;
+        }
+
+        if (i < len && (token[i] == 'e' || token[i] == 'E'))
+        {
+            i++;
+            if (i < len && (token[i] == '+' || token[i] == '-'))
+                i++;
+            if (i >= len || token[i] < '0' || token[i] > '9')
+                return false;
+            while (i < len && token[i] >= '0' && token[i] <= '9')
+                i++;
+        }
+
+        return i == len;
     }
 
     private static void SkipWs(string s, ref int i)

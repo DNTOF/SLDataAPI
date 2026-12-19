@@ -80,6 +80,12 @@ public static class ControlRequestBodyNormalizer
                 return false;
             }
 
+            if (HasCaseCollidingTopLevelProperties(obj))
+            {
+                error = Localization.B(215);
+                return false;
+            }
+
             normalizedBody = obj.ToString(Formatting.None);
             return true;
         }
@@ -109,7 +115,24 @@ public static class ControlRequestBodyNormalizer
             return false;
         }
 
+        if (HasCaseCollidingTopLevelProperties(obj))
+        {
+            error = Localization.B(215);
+            return false;
+        }
+
         normalizedBody = obj.ToString(Formatting.None);
         return true;
+    }
+
+    private static bool HasCaseCollidingTopLevelProperties(JObject obj)
+    {
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (JProperty prop in obj.Properties())
+        {
+            if (!seen.Add(prop.Name))
+                return true;
+        }
+        return false;
     }
 }

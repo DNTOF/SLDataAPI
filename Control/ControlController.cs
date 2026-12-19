@@ -205,6 +205,8 @@ public static partial class ControlController
                     wave.InstantRespawn();
                     break;
                 case "set":
+                    if (!FeatureInputRules.TryValidateWaveSeconds(req.seconds))
+                        throw new InvalidOperationException(Localization.T("无效的 seconds 数值", "Invalid seconds value"));
                     if (req.seconds >= 0) wave.TimeLeft = req.seconds;
                     break;
                 case "status":
@@ -240,7 +242,7 @@ public static partial class ControlController
     {
         var req = Parse<CommandRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.command))
-            return (400, Json(false, Localization.B(162), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(178), code: Localization.CodeInvalidArgument));
 
         // SLDataAPI 自身的管理 CLI 一律不经远程控制通道执行（所有子命令，不只 apikey）。
         // 远程通道只能证明"持有某把 Key"，无法证明操作者身份；放行等于任何拿到 console 授权的 Key
@@ -377,8 +379,8 @@ public static partial class ControlController
         if (string.IsNullOrWhiteSpace(target))
             return null;
 
-        string t = target!;
-        if (int.TryParse(t.Trim(), out int playerId))
+        string t = target!.Trim();
+        if (int.TryParse(t, out int playerId))
         {
             var byId = Player.Get(playerId);
             if (byId != null) return byId;
@@ -396,7 +398,7 @@ public static partial class ControlController
     {
         var req = Parse<PlayerActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.target))
-            return (400, Json(false, Localization.B(167), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(107), code: Localization.CodeInvalidArgument));
 
         MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -423,12 +425,16 @@ public static partial class ControlController
                     break;
 
                 case "role":
-                    if (!Enum.TryParse<RoleTypeId>(req.role, true, out var roleId))
+                    if (string.IsNullOrWhiteSpace(req.role) ||
+                        !Enum.TryParse<RoleTypeId>(req.role.Trim(), true, out var roleId) ||
+                        !Enum.IsDefined(typeof(RoleTypeId), roleId))
                         throw new InvalidOperationException(Localization.BF(146, req.role));
                     player.SetRole(roleId);
                     break;
 
                 case "teleport":
+                    if (!FeatureInputRules.TryValidateCoordinates(req.x, req.y, req.z))
+                        throw new InvalidOperationException(Localization.T("无效的坐标数值（x / y / z 必须为有限数）", "Invalid coordinates (x / y / z must be finite numbers)"));
                     player.Position = new Vector3(req.x, req.y, req.z);
                     break;
 
@@ -456,10 +462,12 @@ public static partial class ControlController
                 }
 
                 case "msg":
+                    if (!FeatureInputRules.TryNormalizeMsgType(req.msg_type, out string msgType))
+                        throw new InvalidOperationException(Localization.F("无效的 msg_type: {0}（支持 hint / broadcast）", "Invalid msg_type: {0} (supported: hint / broadcast)", req.msg_type));
                     if (!ControlMessageValidation.TryValidateAndSanitizeMessage(req.message, out string cleanPlayerMsg, out string playerMsgErr))
                         throw new InvalidOperationException(playerMsgErr);
                     float dur = ControlMessageValidation.ClampDurationSeconds(req.duration_seconds);
-                    if (req.msg_type == "broadcast")
+                    if (msgType == "broadcast")
                         player.SendBroadcast(cleanPlayerMsg, (ushort)Math.Ceiling(dur));
                     else
                         player.SendHint(cleanPlayerMsg, dur);
@@ -468,7 +476,9 @@ public static partial class ControlController
                 case "effect":
                     if (req.effect_intensity < 0 || req.effect_intensity > 255)
                         throw new InvalidOperationException(Localization.BF(171, req.effect_intensity));
-                    if (!TryEnableEffect(player, req.effect, Math.Max(0.1f, req.effect_duration), (byte)req.effect_intensity))
+                    if (!FeatureInputRules.TryNormalizeEffectDuration(req.effect_duration, out float effDuration))
+                        throw new InvalidOperationException(Localization.T("无效的 effect_duration 数值", "Invalid effect_duration value"));
+                    if (!TryEnableEffect(player, req.effect, effDuration, (byte)req.effect_intensity))
                         throw new InvalidOperationException(Localization.BF(172, req.effect));
                     break;
 
@@ -478,7 +488,11 @@ public static partial class ControlController
                     if (req.bypass.HasValue)
                         player.IsBypassEnabled = req.bypass.Value;
                     if (req.health.HasValue)
-                        player.Health = Math.Max(0f, req.health.Value);
+                    {
+                        if (!FeatureInputRules.TryNormalizeNonNegativeFinite(req.health.Value, out float safeHealth))
+                            throw new InvalidOperationException(Localization.T("无效的 health 数值", "Invalid health value"));
+                        player.Health = safeHealth;
+                    }
                     if (req.intercom.HasValue)
                         SetVoiceChannel(player, req.intercom.Value);
                     break;
@@ -626,11 +640,11 @@ public static partial class ControlController
     {
         var req = Parse<RoundActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
-            return (400, Json(false, Localization.B(178), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(158), code: Localization.CodeInvalidArgument));
 
         MainThreadExecutor.RunOnMainThread(() =>
         {
-            switch (req.action.ToLowerInvariant())
+            switch (req.action.Trim().ToLowerInvariant())
             {
                 case "restart":
                     // 保持无参调用以兼容 14.x（3 参含 fastRestart）与 15.0 / LabAPI 1.2（2 参已移除 fastRestart）双目标编译
@@ -708,13 +722,13 @@ public static partial class ControlController
         }
 
         if (req == null || string.IsNullOrWhiteSpace(req.message))
-            return (400, Json(false, Localization.B(107), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(185), code: Localization.CodeInvalidArgument));
         if (req.message.Length > CassiePolicy.MaxMessageLength)
             return (400, Json(false, Localization.BF(183, req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
         if (!CassiePolicy.TrySanitizeTranslation(req.translation, out string translation, out string transErr))
             return ErrCode(400, transErr, CassiePolicy.CodeInvalidTranslation, "max_length", CassiePolicy.MaxTranslationLength);
         if (!FacilityLogic.TryNormalizeCassieParams(req.priority, req.glitch_scale, out float priority, out float glitchScale))
-            return (400, Json(false, Localization.B(158), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(214), code: Localization.CodeInvalidArgument));
 
         var (cassieStatus, cassieJson) = MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -763,11 +777,11 @@ public static partial class ControlController
     {
         var req = Parse<WarheadActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.action))
-            return (400, Json(false, Localization.B(185), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(158), code: Localization.CodeInvalidArgument));
 
         MainThreadExecutor.RunOnMainThread(() =>
         {
-            switch (req.action.ToLowerInvariant())
+            switch (req.action.Trim().ToLowerInvariant())
             {
                 case "start":
                     Warhead.Start();
@@ -823,10 +837,14 @@ public static partial class ControlController
         //   { action: "clear" }         → 清空暂存
         //   { action: "apply" }         → 一次性写入全部暂存配置（LabAPI 插件重启生效；EXILED 插件立即重载）
         var req = Parse<PluginsRequest>(body);
+        if (!FeatureInputRules.TryNormalizePluginAction(req?.action, out string pluginAction))
+            return (400, Json(false, Localization.BF(118, req?.action), code: Localization.CodeInvalidArgument));
+        if (pluginAction == "stage" && string.IsNullOrWhiteSpace(req?.name))
+            return (400, Json(false, Localization.B(189), code: Localization.CodeInvalidArgument));
 
         string json = MainThreadExecutor.RunOnMainThread(() =>
         {
-            if (req?.action == "reload")
+            if (pluginAction == "reload")
             {
                 int count = 0;
                 foreach (var p in PluginLoader.Plugins.Keys.ToList())
@@ -838,32 +856,31 @@ public static partial class ControlController
                 return Json(true, Localization.BF(188, count));
             }
 
-            if (req?.action == "stage")
+            if (pluginAction == "stage")
             {
-                if (string.IsNullOrWhiteSpace(req.name))
-                    throw new InvalidOperationException(Localization.B(189));
-                bool found = FindLabPlugin(req.name) != null || ExiledInterop.FindPlugin(req.name) != null;
+                string pluginName = req!.name.Trim();
+                bool found = FindLabPlugin(pluginName) != null || ExiledInterop.FindPlugin(pluginName) != null;
                 if (!found)
-                    throw new InvalidOperationException(Localization.BF(190, req.name));
-                var labSelf = FindLabPlugin(req.name);
+                    throw new InvalidOperationException(Localization.BF(190, pluginName));
+                var labSelf = FindLabPlugin(pluginName);
                 if (labSelf != null && IsSelfPlugin(labSelf))
                     throw new InvalidOperationException(Localization.B(191));
-                PluginStaged[req.name.Trim()] = req.enabled;
+                PluginStaged[pluginName] = req.enabled;
                 string stagedAction = req.enabled
                     ? Localization.B(192)
                     : Localization.B(193);
                 return Json(true,
-                    Localization.BF(194, stagedAction, req.name.Trim()),
+                    Localization.BF(194, stagedAction, pluginName),
                     new Dictionary<string, object?> { ["staged"] = StagedSnapshot() });
             }
 
-            if (req?.action == "clear")
+            if (pluginAction == "clear")
             {
                 PluginStaged.Clear();
                 return Json(true, Localization.B(195), new Dictionary<string, object?> { ["staged"] = StagedSnapshot() });
             }
 
-            if (req?.action == "apply")
+            if (pluginAction == "apply")
             {
                 var applied = new List<object>();
                 var failed = new List<object>();
@@ -926,9 +943,6 @@ public static partial class ControlController
                     new Dictionary<string, object?> { ["applied"] = applied, ["failed"] = failed });
             }
 
-            if (req != null && !string.IsNullOrEmpty(req.action) && req.action != "list")
-                throw new InvalidOperationException(Localization.BF(118, req.action));
-
             // 列表：enabled 读【配置文件】（LabAPI properties.yml / EXILED is_enabled），
             // 而非运行时状态 —— 运行时可能被全局禁用/重载中，不代表配置文件里的启停设置
             var plugins = new List<object>();
@@ -965,6 +979,8 @@ public static partial class ControlController
             return Json(true, "ok", new Dictionary<string, object?> { ["count"] = plugins.Count, ["plugins"] = plugins });
         }, out var err);
 
+        if (err is InvalidOperationException)
+            return (400, Json(false, err.Message));
         if (err != null)
             return (500, Json(false, Localization.BF(202, err.Message),
                 code: Localization.CodeOperationFailed));
@@ -1032,12 +1048,16 @@ public static partial class ControlController
         if (req == null || string.IsNullOrWhiteSpace(req.user_id))
             return (400, Json(false, Localization.B(204),
                 code: Localization.CodeInvalidArgument));
+        if (!FeatureInputRules.TryNormalizeBanType(req.ban_type, out string banType))
+            return (400, Json(false, Localization.F("无效的 ban_type: {0}（支持 steam / ip）", "Invalid ban_type: {0} (supported: steam / ip)", req.ban_type),
+                code: Localization.CodeInvalidArgument));
 
+        string userId = req.user_id.Trim();
         bool ok = MainThreadExecutor.RunOnMainThread(() =>
         {
-            GameBanType bt = req.ban_type == "ip" ? GameBanType.IP : GameBanType.UserId;
+            GameBanType bt = banType == "ip" ? GameBanType.IP : GameBanType.UserId;
             GameBanDetails? ban = GameBanHandler.GetBans(bt)
-                .FirstOrDefault(b => b.Id == req.user_id);
+                .FirstOrDefault(b => string.Equals(b.Id, userId, StringComparison.OrdinalIgnoreCase));
             if (ban == null)
                 return false;
             GameBanHandler.RemoveBan(ban.Id, bt, false);
@@ -1049,10 +1069,10 @@ public static partial class ControlController
                 code: Localization.CodeOperationFailed));
 
         if (!ok)
-            return (404, Json(false, Localization.BF(206, req.user_id),
+            return (404, Json(false, Localization.BF(206, userId),
                 code: Localization.CodeNotFound));
 
-        Log.Info($"[SLDataAPI][Control] 解除封禁 user_id={req.user_id}");
+        Log.Info($"[SLDataAPI][Control] 解除封禁 user_id={userId}");
         return (200, Json(true, Localization.B(207)));
     }
 
@@ -1065,9 +1085,12 @@ public static partial class ControlController
         if (req == null || string.IsNullOrWhiteSpace(req.user_id))
             return (400, Json(false, Localization.B(204),
                 code: Localization.CodeInvalidArgument));
+        if (!FeatureInputRules.TryNormalizeBanType(req.ban_type, out string banType))
+            return (400, Json(false, Localization.F("无效的 ban_type: {0}（支持 steam / ip）", "Invalid ban_type: {0} (supported: steam / ip)", req.ban_type),
+                code: Localization.CodeInvalidArgument));
 
         string userId = req.user_id.Trim();
-        GameBanType bt = req.ban_type == "ip" ? GameBanType.IP : GameBanType.UserId;
+        GameBanType bt = banType == "ip" ? GameBanType.IP : GameBanType.UserId;
 
         bool ok = MainThreadExecutor.RunOnMainThread(() =>
         {
@@ -1107,7 +1130,7 @@ public static partial class ControlController
         try
         {
             // action=list → 列出所有可用日志文件（前端选择器用）
-            if (req?.action == "list")
+            if (string.Equals(req?.action?.Trim(), "list", StringComparison.OrdinalIgnoreCase))
             {
                 object list = ServerLogService.ListLogFiles();
                 return (200, Json(true, "ok", list));
@@ -1243,22 +1266,20 @@ public static partial class ControlController
     public static (string Output, string ConsoleOutput) ExecuteConsoleCommandWithCapturePublic(string command) =>
         ExecuteConsoleCommandWithCapture(command);
 
-    private const string AdaptedActionPrefix = "/control/plugins/adapted/";
+    internal const string AdaptedActionPrefix = "/control/adapted/";
 
     private static (int, string) AdaptedPluginAction(string path, string body, string? actor)
     {
         if (Plugin.Instance?.Config.AdaptedPluginActions != true)
-            return (404, Json(false, Localization.B(212), code: Localization.CodeNotFound));
-
-        string rest = path.Substring(AdaptedActionPrefix.Length);
-        string[] segs = rest.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-        if (segs.Length != 2)
             return (404, Json(false, Localization.B(213), code: Localization.CodeNotFound));
 
-        string pluginId = segs[0];
-        string actionPath = segs[1];
-        if (pluginId.Contains("..") || actionPath.Contains(".."))
-            return (400, Json(false, Localization.B(214), code: Localization.CodeInvalidArgument));
+        if (!FeatureInputRules.TrySplitAdaptedActionPath(path, AdaptedActionPrefix, out string pluginId, out string actionPath, out bool invalidSegmentChars))
+        {
+            if (invalidSegmentChars)
+                return (400, Json(false, Localization.B(39), code: Localization.CodeInvalidArgument));
+            return (404, Json(false, Localization.T("路径不存在（需要 /control/adapted/<plugin_id>/<action>）",
+                "Path not found (expected /control/adapted/<plugin_id>/<action>)"), code: Localization.CodeNotFound));
+        }
 
         if (!string.IsNullOrWhiteSpace(body))
         {
@@ -1303,7 +1324,7 @@ public static partial class ControlController
     {
         var req = Parse<PlayerActionRequest>(body);
         if (req == null || string.IsNullOrWhiteSpace(req.target))
-            return (400, Json(false, Localization.B(158), code: Localization.CodeInvalidArgument));
+            return (400, Json(false, Localization.B(107), code: Localization.CodeInvalidArgument));
 
         var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
         {

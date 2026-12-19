@@ -38,12 +38,14 @@ public static class ControlAuth
 
     private static void EnsureSweeper()
     {
-        if (_sweeper != null) return;
-        _sweeper = new Timer(_ =>
+        if (Volatile.Read(ref _sweeper) != null) return;
+        var timer = new Timer(_ =>
         {
             Sweep(ReadFailures);
             Sweep(ControlFailures);
         }, null, 60000, 60000);
+        if (Interlocked.CompareExchange(ref _sweeper, timer, null) != null)
+            timer.Dispose();
     }
 
     /// <summary>删除窗口+锁定期均已过期的条目（IPv6 海量源地址不会无界增长）。</summary>
@@ -136,7 +138,8 @@ public static class ControlAuth
     {
         if (string.IsNullOrEmpty(query))
             return false;
-        foreach (var pair in query!.Split('&'))
+        string q = query![0] == '?' ? query.Substring(1) : query;
+        foreach (var pair in q.Split('&'))
         {
             if (string.IsNullOrEmpty(pair)) continue;
             int eq = pair.IndexOf('=');
@@ -173,7 +176,8 @@ public static class ControlAuth
     {
         if (string.IsNullOrEmpty(query))
             return "";
-        foreach (var pair in query!.Split('&'))
+        string q = query![0] == '?' ? query.Substring(1) : query;
+        foreach (var pair in q.Split('&'))
         {
             if (string.IsNullOrEmpty(pair)) continue;
             int eq = pair.IndexOf('=');

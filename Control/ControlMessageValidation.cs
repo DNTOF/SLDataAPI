@@ -72,8 +72,14 @@ public static class ControlMessageValidation
     }
 
     /// <summary>
-    /// 与 /control/moderation/msg 相同的显示时长钳制。
+    /// 与 /control/moderation/msg 相同的显示时长钳制：NaN 或 ≤0 回落到 5 秒，+∞ 或超限钳制到 60 秒。
     /// </summary>
-    public static float ClampDurationSeconds(float durationSeconds) =>
-        durationSeconds <= 0 ? DefaultDurationSeconds : Math.Min(durationSeconds, MaxDurationSeconds);
+    public static float ClampDurationSeconds(float durationSeconds)
+    {
+        if (float.IsNaN(durationSeconds) || durationSeconds <= 0f)
+            return DefaultDurationSeconds;
+        if (float.IsPositiveInfinity(durationSeconds) || durationSeconds > MaxDurationSeconds)
+            return MaxDurationSeconds;
+        return durationSeconds;
+    }
 }

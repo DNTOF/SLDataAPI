@@ -139,9 +139,9 @@ public static class WsControlService
                 return true;
             }
         }
-        if (!headers.TryGetValue("Sec-WebSocket-Key", out string? wsKey) || string.IsNullOrEmpty(wsKey))
+        if (!WsFrameCodec.TryValidateHandshakeHeaders(headers, out string wsKey, out string hsErr))
         {
-            WriteHttpJson(stream, 400, Localization.B(224),
+            WriteHttpJson(stream, 400, hsErr,
                 errorCode: Localization.CodeBadRequest);
             return true;
         }
@@ -184,6 +184,7 @@ public static class WsControlService
                     $"[SLDataAPI][WsControl] 并发握手准入被拒（key={principal.Id}, global={globalMax}, perKey={perKeyLimit}）from {remoteIp}");
                 session.StartWriter();
                 session.CloseWithAsync(WsSessionAdmissionPolicy.EvictionCloseCode, decision.RejectMessage);
+                session.FinishSessionOnReaderExit();
                 return true;
             }
 
@@ -539,88 +540,56 @@ public static class WsControlService
                 Log.Debug($"[SLDataAPI][WsControl] 建连日志告警推送异常（忽略）: {ex.Message}");
             }
 
-            var fragments = new List<byte>(1024);
-            int messageOpcode = -1;
-            DateTime messageStarted = DateTime.UtcNow;
-            var head = new byte[2];
+            var assembler = new WsTextMessageAssembler(MaxMessageBytes, MaxMessageAssemblySeconds);
 
             while (!_closed)
             {
-                if (ReadExact(head, 2) < 2) break;
-                // ★ 不再在读帧头后刷新 LastActivity（L-04）：否则每 89 秒发 2 字节不完整帧头
-                //   即可无限续命。LastActivity 只在完整帧处理完后统一刷新（见下方）。
-
-                int b0 = head[0];
-                int b1 = head[1];
-                int opcode = b0 & 0x0F;
-                bool fin = (b0 & 0x80) != 0;
-                bool rsv = (b0 & 0x70) != 0;
-                bool masked = (b1 & 0x80) != 0;
-                long len = b1 & 0x7F;
-
-                if (len == 126)
+                WsInboundFrame frame = WsInboundFrameReader.ReadFrame(_stream, MaxMessageBytes, requireMasked: true);
+                if (frame.Status == WsInboundReadStatus.Eof)
+                    break;
+                if (frame.Status == WsInboundReadStatus.ProtocolError)
                 {
-                    var ext = new byte[2];
-                    if (ReadExact(ext, 2) < 2) break;
-                    len = (ext[0] << 8) | ext[1];
-                }
-                else if (len == 127)
-                {
-                    var ext = new byte[8];
-                    if (ReadExact(ext, 8) < 8) break;
-                    len = 0;
-                    for (int i = 0; i < 8; i++) len = (len << 8) | ext[i];
+                    CloseWithAsync(frame.ErrorCloseCode, frame.ErrorReason);
+                    break;
                 }
 
-                if (rsv) { CloseWithAsync(1002, Localization.B(225)); break; }
-                if (len > MaxMessageBytes) { CloseWithAsync(1009, Localization.B(226)); break; }
-
-                var mask = new byte[4];
-                if (masked && ReadExact(mask, 4) < 4) break;
-                var payload = new byte[len];
-                if (len > 0 && ReadExact(payload, payload.Length) < payload.Length) break;
-                if (masked)
-                    for (int i = 0; i < payload.Length; i++) payload[i] ^= mask[i & 3];
-
-                // 控制帧（close/ping/pong）：不参与分片，允许随时插队；完整帧处理完即刷新活动
-                if (opcode == 0x8)
+                // ★ 不再在读帧头后刷新 LastActivity（L-04）：只在完整合法帧处理完后统一刷新。
+                // 控制帧（close/ping/pong）：不参与分片，允许随时插队
+                if (frame.Opcode == 0x8)
                 {
                     _closed = true;
-                    _sendQueue.TryCompleteWithTerminal(WsFrameCodec.EncodeFrame(0x8, payload), dropPending: true);
+                    _sendQueue.TryCompleteWithTerminal(WsFrameCodec.EncodeCloseAckFrame(frame.Payload), dropPending: true);
                     LastActivity = DateTime.UtcNow;
                     break;
                 }
-                if (opcode == 0x9) { TrySendFrame(0xA, payload); LastActivity = DateTime.UtcNow; continue; }
-                if (opcode == 0xA) { LastActivity = DateTime.UtcNow; continue; }
-
-                // 数据帧：仅支持文本
-                if (opcode == 0x2) { CloseWithAsync(1003, Localization.B(227)); break; }
-                if (opcode == 0x1)
+                if (frame.Opcode == 0x9)
                 {
-                    fragments.Clear();
-                    messageOpcode = 0x1;
-                    messageStarted = DateTime.UtcNow;
+                    TrySendFrame(0xA, frame.Payload);
+                    LastActivity = DateTime.UtcNow;
+                    continue;
                 }
-                else if (opcode == 0x0)
+                if (frame.Opcode == 0xA)
                 {
-                    if (messageOpcode < 0) { CloseWithAsync(1002, Localization.B(228)); break; }
+                    LastActivity = DateTime.UtcNow;
+                    continue;
                 }
-                else { CloseWithAsync(1002, Localization.B(229)); break; }
 
-                fragments.AddRange(payload);
-                if (fragments.Count > MaxMessageBytes) { CloseWithAsync(1009, Localization.B(226)); break; }
-                // 分片滴流防护：组装中的消息超时（攻击者可夹 ping 帧保活绕过空闲超时）
-                if (messageOpcode >= 0 && (DateTime.UtcNow - messageStarted).TotalSeconds > MaxMessageAssemblySeconds)
+                WsAssembleOutcome outcome = assembler.AppendDataFrame(
+                    frame.Opcode,
+                    frame.Fin,
+                    frame.Payload,
+                    out string textMessage,
+                    out int closeCode,
+                    out string closeReason);
+                if (outcome == WsAssembleOutcome.Error)
                 {
-                    CloseWithAsync(1008, Localization.B(230));
+                    CloseWithAsync(closeCode, closeReason);
                     break;
                 }
-                if (!fin) continue;
+                if (outcome == WsAssembleOutcome.NeedMoreFragments)
+                    continue;
 
-                messageOpcode = -1;
-                byte[] message = fragments.ToArray();
-                fragments.Clear();
-                HandleTextMessage(Encoding.UTF8.GetString(message));
+                HandleTextMessage(textMessage);
                 LastActivity = DateTime.UtcNow; // 完整数据帧处理完（L-04）
             }
 
@@ -655,7 +624,7 @@ public static class WsControlService
             }
         }
 
-        private void FinishSessionOnReaderExit()
+        internal void FinishSessionOnReaderExit()
         {
             _closed = true;
             if (!_sendQueue.IsClosed)
@@ -731,7 +700,21 @@ public static class WsControlService
         private void HandleTextMessage(string text)
         {
             JObject msg;
-            try { msg = JObject.Parse(text); }
+            try
+            {
+                using var sr = new StringReader(text);
+                using var jr = new JsonTextReader(sr)
+                {
+                    DateParseHandling = DateParseHandling.None,
+                    MaxDepth = ControlRequestBodyNormalizer.MaxJsonDepth,
+                };
+                if (JToken.Load(jr) is not JObject obj)
+                {
+                    SendError(Localization.B(231), Localization.CodeBadRequest);
+                    return;
+                }
+                msg = obj;
+            }
             catch
             {
                 SendError(Localization.B(231), Localization.CodeBadRequest);
@@ -790,7 +773,7 @@ public static class WsControlService
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(path) || !path.StartsWith("/control/", StringComparison.Ordinal))
+            if (!HttpProtocolParser.IsValidControlPath(path))
             {
                 SendResult(reqId, ok: false, status: 400,
                     message: Localization.B(234),
@@ -928,8 +911,5 @@ public static class WsControlService
             _sendQueue.TryCompleteWithTerminal(closeFrame, dropPending: true);
             ScheduleForceCloseAfterGraceAsync();
         }
-
-        /// <summary>阻塞读满 count 字节；返回 -1 表示连接断开（含被空闲清扫器关闭）。</summary>
-        private int ReadExact(byte[] buf, int count) => WsFrameCodec.ReadExact(_stream, buf, count);
     }
 }

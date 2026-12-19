@@ -31,7 +31,7 @@ public sealed class ApiKeyPrincipal
     }
 
     public bool Allows(string path, bool wantWrite) =>
-        IsRoot ? !string.IsNullOrEmpty(path) : EndpointAcl.IsAllowed(Grants, path, wantWrite);
+        IsRoot ? EndpointAcl.IsCanonicalAclPath(path) : EndpointAcl.IsAllowed(Grants, path, wantWrite);
 }
 
 /// <summary>API Key 集合发生变更的原因。</summary>

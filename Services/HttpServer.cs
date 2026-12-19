@@ -170,7 +170,7 @@ public class HttpServer
                                 int n = stream.Read(headBuf, headLen, headBuf.Length - headLen);
                                 if (n <= 0) break;
                                 headLen += n;
-                                headEnd = FindHeaderEnd(headBuf, headLen);
+                                headEnd = HttpProtocolParser.FindHeaderEnd(headBuf, headLen);
                                 if (headEnd >= 0) break;
                                 if (unchecked(Environment.TickCount - startTick) > RequestDeadlineMs)
                                 {
@@ -180,60 +180,28 @@ public class HttpServer
                             }
                         if (headEnd < 0)
                         {
-                            SendJsonPublic(stream, 431, ErrPublic(Localization.B(32), Localization.CodeRequestHeaderTooLarge));
-                            return;
-                        }
-
-                        string headText = Encoding.ASCII.GetString(headBuf, 0, headEnd);
-                        string[] headLines = headText.Split('\n');
-                        if (headLines.Length == 0)
-                        {
-                            SendJsonPublic(stream, 400, ErrPublic(Localization.B(33), Localization.CodeBadRequest));
-                            return;
-                        }
-
-                        string requestLine = headLines[0].TrimEnd('\r');
-                        var parts = requestLine.Split(' ');
-                        if (parts.Length < 2)
-                        {
-                            SendJsonPublic(stream, 400, ErrPublic(Localization.B(33), Localization.CodeBadRequest));
-                            return;
-                        }
-
-                        string method = parts[0];
-                        string rawTarget = parts[1];
-
-                        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                        bool hasDuplicateContentLength = false;
-                        bool hasTransferEncoding = false;
-                        for (int i = 1; i < headLines.Length; i++)
-                        {
-                            string line = headLines[i].TrimEnd('\r');
-                            if (line.Length == 0) continue;
-                            int idx = line.IndexOf(':');
-                            if (idx <= 0) continue;
-                            string hName = line.Substring(0, idx).Trim();
-                            string hVal = line.Substring(idx + 1).Trim();
-                            if (string.Equals(hName, "Content-Length", StringComparison.OrdinalIgnoreCase) &&
-                                headers.ContainsKey("Content-Length"))
-                            {
-                                hasDuplicateContentLength = true;
-                            }
-                            if (string.Equals(hName, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
-                            {
-                                hasTransferEncoding = true;
-                            }
-                            if (string.Equals(hName, "X-Forwarded-For", StringComparison.OrdinalIgnoreCase) &&
-                                headers.TryGetValue("X-Forwarded-For", out string? prevXff) &&
-                                !string.IsNullOrEmpty(prevXff))
-                            {
-                                headers[hName] = prevXff + ", " + hVal;
-                            }
+                            if (headLen == 0)
+                                return;
+                            if (headLen >= headBuf.Length)
+                                SendJsonPublic(stream, 431, ErrPublic(Localization.B(32), Localization.CodeRequestHeaderTooLarge));
                             else
-                            {
-                                headers[hName] = hVal;
-                            }
+                                SendJsonPublic(stream, 400, ErrPublic(Localization.B(33), Localization.CodeBadRequest));
+                            return;
                         }
+
+                        if (!HttpProtocolParser.TryParseRequestHead(headBuf, headEnd, out HttpParsedRequestHead? parsedHead, out string headErr) ||
+                            parsedHead == null)
+                        {
+                            SendJsonPublic(stream, 400, ErrPublic(headErr, Localization.CodeBadRequest));
+                            return;
+                        }
+
+                        string method = parsedHead.Method;
+                        string path = parsedHead.Path;
+                        string query = parsedHead.Query;
+                        Dictionary<string, string> headers = parsedHead.Headers;
+                        bool hasDuplicateContentLength = parsedHead.HasDuplicateContentLength;
+                        bool hasTransferEncoding = parsedHead.HasTransferEncoding;
 
                         // ---- 可信代理与客户端 IP 解析：仅 TCP 来源命中 trusted_proxies 时从右向左解析 XFF，否则忽略 XFF ----
                         headers.TryGetValue("X-Forwarded-For", out string? xffHeader);
@@ -241,15 +209,6 @@ public class HttpServer
                             remoteIp,
                             xffHeader,
                             _config.TrustedProxies);
-
-                        string path = rawTarget;
-                        string query = "";
-                        int qIdx = rawTarget.IndexOf('?');
-                        if (qIdx >= 0)
-                        {
-                            path = rawTarget.Substring(0, qIdx);
-                            query = rawTarget.Substring(qIdx + 1);
-                        }
 
                         // ---- IP 暴力破解封禁拦截（入口处早于鉴权与请求体读取，直接 403 ip_banned，限频记日志）----
                         if (SLDataAPI.Auth.IpBanService.IsBanned(remoteIp))
@@ -275,7 +234,7 @@ public class HttpServer
 
                         // ---- 读请求体（Content-Length 严格校验；普通请求上限 64 KiB，危险区 write/write_chunk 经预检后受 danger_max_body_bytes 约束） ----
                         headers.TryGetValue("Content-Length", out string? rawContentLength);
-                        if (!TryParseHttpContentLength(
+                        if (!HttpProtocolParser.TryParseContentLength(
                                 rawContentLength,
                                 hasDuplicateContentLength,
                                 hasTransferEncoding,
@@ -353,29 +312,28 @@ public class HttpServer
                         string body = "";
                         if (contentLength > 0)
                         {
-                            // 头缓冲里可能已读入了部分 body 前缀，先接上再补读
                             int bodyLen = (int)contentLength;
-                            var bodyBuf = new byte[bodyLen];
-                            int total = 0;
-                            int prefixLen = headLen - headEnd;
-                            if (prefixLen > 0)
+                            HttpBodyReadStatus bodyStatus = HttpProtocolParser.ReadExactBody(
+                                stream,
+                                headBuf,
+                                headEnd,
+                                headLen,
+                                bodyLen,
+                                enforceDeadline: !allowLargeDangerUpload,
+                                isDeadlineExceeded: () => unchecked(Environment.TickCount - startTick) > RequestDeadlineMs,
+                                out byte[] bodyBuf);
+                            if (bodyStatus == HttpBodyReadStatus.TimedOut)
                             {
-                                int copy = Math.Min(prefixLen, bodyLen);
-                                Array.Copy(headBuf, headEnd, bodyBuf, 0, copy);
-                                total = copy;
+                                SendJsonPublic(stream, 408, ErrPublic(Localization.TimeoutRequestBody, Localization.CodeTimeout));
+                                return;
                             }
-                            while (total < bodyLen)
+                            if (bodyStatus != HttpBodyReadStatus.Ok)
                             {
-                                int n = stream.Read(bodyBuf, total, bodyLen - total);
-                                if (n <= 0) break;
-                                total += n;
-                                if (!allowLargeDangerUpload && unchecked(Environment.TickCount - startTick) > RequestDeadlineMs)
-                                {
-                                    SendJsonPublic(stream, 408, ErrPublic(Localization.TimeoutRequestBody, Localization.CodeTimeout));
-                                    return;
-                                }
+                                // 对端在送完声明的 Content-Length 前断开：绝不把截断请求体送入业务路由
+                                SendJsonPublic(stream, 400, ErrPublic(Localization.B(33), Localization.CodeBadRequest));
+                                return;
                             }
-                            body = Encoding.UTF8.GetString(bodyBuf, 0, total);
+                            body = Encoding.UTF8.GetString(bodyBuf, 0, bodyBuf.Length);
                         }
 
                         // ---- 控制接口 WebSocket 升级（v2.5）----
@@ -433,78 +391,6 @@ public class HttpServer
         }
     }
 
-    private static bool TryParseHttpContentLength(
-        string? rawContentLength,
-        bool hasDuplicateContentLength,
-        bool hasTransferEncoding,
-        int trailingBytesInHeadBuffer,
-        out long contentLength,
-        out string errorMessage)
-    {
-        contentLength = 0;
-        errorMessage = "";
-
-        if (hasTransferEncoding)
-        {
-            errorMessage = Localization.B(34);
-            return false;
-        }
-
-        if (hasDuplicateContentLength)
-        {
-            errorMessage = Localization.B(35);
-            return false;
-        }
-
-        if (rawContentLength == null)
-        {
-            if (trailingBytesInHeadBuffer > 0)
-            {
-                errorMessage = Localization.B(36);
-                return false;
-            }
-            return true;
-        }
-
-        string trimmed = rawContentLength.Trim();
-        if (trimmed.Length == 0 || !IsAllAsciiDigits(trimmed))
-        {
-            errorMessage = Localization.B(37);
-            return false;
-        }
-
-        if (long.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out long parsed))
-        {
-            contentLength = parsed;
-            return true;
-        }
-
-        contentLength = long.MaxValue;
-        return true;
-    }
-
-    private static bool IsAllAsciiDigits(string s)
-    {
-        for (int i = 0; i < s.Length; i++)
-        {
-            char c = s[i];
-            if (c < '0' || c > '9')
-                return false;
-        }
-        return true;
-    }
-
-    /// <summary>在缓冲区内找 \r\n\r\n（请求头结束标记），找不到返回 -1。</summary>
-    private static int FindHeaderEnd(byte[] buf, int len)
-    {
-        for (int i = 0; i + 3 < len; i++)
-        {
-            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n')
-                return i + 4;
-        }
-        return -1;
-    }
-
     private void Route(Stream stream, string remoteIp, string method, string path, string query,
         Dictionary<string, string> headers, string body, bool isTls)
     {
@@ -560,22 +446,13 @@ public class HttpServer
                 if (!TryAuthorizeDataPlaneGet(stream, remoteIp, method, query, headers, "adapted route"))
                     return;
 
-                // Expected: /plugins/{plugin_id}/{route_path}  (exactly two segments after /plugins/)
-                string rest = path.Substring("/plugins/".Length);
-                string[] segs = rest.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-                if (segs.Length != 2)
+                // Expected: /plugins/{plugin_id}/{route_path}  (strictly two segments, no //, trailing /, ., .., \, %)
+                if (!FeatureInputRules.TrySplitAdaptedActionPath(path, "/plugins/", out string pluginId, out string routePath, out bool badChars))
                 {
-                    SendJsonPublic(stream, 404, ErrPublic(Localization.B(38), Localization.CodeNotFound));
-                    return;
-                }
-
-                string pluginId = Uri.UnescapeDataString(segs[0]);
-                string routePath = Uri.UnescapeDataString(segs[1]);
-
-                // Path traversal / charset guards also inside HandleRouteOnMainThread
-                if (pluginId.Contains("..") || routePath.Contains(".."))
-                {
-                    SendJsonPublic(stream, 400, ErrPublic(Localization.B(39), Localization.CodeInvalidArgument));
+                    if (badChars)
+                        SendJsonPublic(stream, 400, ErrPublic(Localization.B(39), Localization.CodeInvalidArgument));
+                    else
+                        SendJsonPublic(stream, 404, ErrPublic(Localization.B(38), Localization.CodeNotFound));
                     return;
                 }
 
@@ -604,10 +481,16 @@ public class HttpServer
             }
 
             // ---- 控制接口 ----
-            if (path.StartsWith("/control/"))
+            if (path.StartsWith("/control/", StringComparison.OrdinalIgnoreCase))
             {
                 if (!TryPrecheckControlGate(stream, remoteIp, method, headers, out var principal))
                     return;
+
+                if (!HttpProtocolParser.IsValidControlPath(path))
+                {
+                    SendJsonPublic(stream, 400, ErrPublic(Localization.B(39), Localization.CodeInvalidArgument));
+                    return;
+                }
 
                 if (SLDataApiModuleHost.IsAuthOnlyPath(path))
                 {

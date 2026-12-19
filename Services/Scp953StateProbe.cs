@@ -414,7 +414,9 @@ public static class Scp953StateProbe
                 if (ReadBool(dcAcc.HasStolenUnitId, disguiseCtrl))
                 {
                     object? unitRaw = ReadObj(dcAcc.StolenUnitId, disguiseCtrl);
-                    if (unitRaw != null && GameEntityLogic.TryConvertFiniteDouble(unitRaw, out double unitVal))
+                    if (unitRaw != null &&
+                        GameEntityLogic.TryConvertFiniteDouble(unitRaw, out double unitVal) &&
+                        unitVal >= int.MinValue && unitVal <= int.MaxValue)
                         snap.stolen_unit_id = (int)Math.Round(unitVal);
                 }
             }
@@ -527,7 +529,9 @@ public static class Scp953StateProbe
                             snap.grappled_target_role = role;
 
                         object? pidRaw = ReadObj(fpAcc.PlayerId, fp);
-                        if (pidRaw != null && GameEntityLogic.TryConvertFiniteDouble(pidRaw, out double pidVal) && pidVal > 0)
+                        if (pidRaw != null &&
+                            GameEntityLogic.TryConvertFiniteDouble(pidRaw, out double pidVal) &&
+                            pidVal > 0 && pidVal <= int.MaxValue)
                             snap.grappled_target_player_id = (int)Math.Round(pidVal);
                     }
                 }

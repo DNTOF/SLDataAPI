@@ -38,6 +38,7 @@
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\FileSandbox.cs" Link="FileSandbox.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.DangerZone\FileUploadSessions.cs" Link="FileUploadSessions.cs" />
     <Compile Include="..\..\Services\TlsPolicy.cs" Link="TlsPolicy.cs" />
+    <Compile Include="..\..\Services\HttpProtocolParser.cs" Link="HttpProtocolParser.cs" />
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
     <Compile Include="..\..\Services\ErrorMessageSanitizer.cs" Link="ErrorMessageSanitizer.cs" />
     <Compile Include="..\..\Services\LogSanitizer.cs" Link="LogSanitizer.cs" />

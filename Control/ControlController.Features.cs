@@ -119,7 +119,7 @@ public static partial class ControlController
     private static Player? FindPlayerWithoutIp(string? target)
     {
         if (string.IsNullOrWhiteSpace(target)) return null;
-        string t = target!;
+        string t = target!.Trim();
         return PlayerLookup.Find(t, Player.List,
                    p => p.PlayerId, p => p.UserId, _ => null, p => p.Nickname, allowIp: false)
                ?? Player.GetByNickname(t, requireFullMatch: true)

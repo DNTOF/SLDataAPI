@@ -25,7 +25,7 @@ public static class Localization
     public const string English = "en";
     public const string DefaultLanguage = ChineseSimplified;
 
-    private static string _language = DefaultLanguage;
+    private static volatile string _language = DefaultLanguage;
 
     /// <summary>当前输出语言：<c>zh-CN</c> 或 <c>en</c>。</summary>
     public static string Language => _language;
@@ -90,14 +90,23 @@ public static class Localization
     }
 
     /// <summary>按当前语言返回格式化文本；en 下记录“英文结果 -> 中文结果”映射。</summary>
-    public static string F(string zh, string en, params object?[] args)
+    public static string F(string zh, string en, params object?[]? args)
     {
-        if (!IsEnglish) return string.Format(zh, args);
+        object?[] safeArgs = args ?? Array.Empty<object?>();
+        if (!IsEnglish) return FormatSafe(zh, safeArgs);
 
-        string enText = string.Format(en, args);
+        string enText = FormatSafe(en, safeArgs);
         if (!string.Equals(zh, en, StringComparison.Ordinal))
-            RememberTranslation(enText, string.Format(zh, args));
+            RememberTranslation(enText, FormatSafe(zh, safeArgs));
         return enText;
+    }
+
+    private static string FormatSafe(string template, object?[] args)
+    {
+        if (string.IsNullOrEmpty(template)) return "";
+        if (args.Length == 0) return template;
+        try { return string.Format(template, args); }
+        catch (FormatException) { return template; }
     }
 
     private static void RememberTranslation(string english, string chinese)
@@ -369,7 +378,7 @@ public static class Localization
         if (Contains(m, "超时", "timed out", "timeout")) return CodeTimeout;
         if (Contains(m, "符号链接", "symbolic link", "junction")) return CodeSymlinkForbidden;
         // 必须早于 forbidden 的 "not allowed"：Method Not Allowed 不能被误判为权限错误。
-        if (Contains(m, "method not allowed", "仅支持 POST")) return CodeMethodNotAllowed;
+        if (Contains(m, "method not allowed", "仅支持 POST", "only supports POST")) return CodeMethodNotAllowed;
         if (Contains(m, "未授权", "not authorized", "unauthorized", "not allowed")) return CodeForbidden;
         if (Contains(m, "找不到", "未找到", "不存在", "not found", "not registered")) return CodeNotFound;
         if (Contains(m, "未配置访问令牌", "token 错误或缺失", "缺少 API Key", "API Key 无效",
@@ -553,12 +562,16 @@ public static class Localization
     public static string B(int id)
     {
         var p = Unpack();
+        if ((uint)id >= (uint)p.Zh.Length)
+            return "";
         return T(p.Zh[id], p.En[id]);
     }
 
-    public static string BF(int id, params object?[] args)
+    public static string BF(int id, params object?[]? args)
     {
         var p = Unpack();
+        if ((uint)id >= (uint)p.Zh.Length)
+            return "";
         return F(p.Zh[id], p.En[id], args);
     }
 

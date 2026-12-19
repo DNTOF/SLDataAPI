@@ -4,6 +4,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,8 +28,58 @@ public enum WsEnqueueResult
 /// </summary>
 public static class WsFrameCodec
 {
+    private const string Rfc6455Guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
     /// <summary>RFC 6455 控制帧最大载荷长度（125 字节 = 2 字节关闭码 + 最多 123 字节 UTF-8 原因）。</summary>
     public const int MaxCloseReasonBytes = 123;
+
+    /// <summary>判断请求头是否为 WebSocket 升级请求。</summary>
+    public static bool IsWebSocketUpgrade(IDictionary<string, string> headers)
+    {
+        bool upgrade = headers.TryGetValue("Upgrade", out string? up) &&
+                       up != null &&
+                       up.IndexOf("websocket", StringComparison.OrdinalIgnoreCase) >= 0;
+        bool connection = headers.TryGetValue("Connection", out string? conn) &&
+                          conn != null &&
+                          conn.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0;
+        return upgrade && connection;
+    }
+
+    /// <summary>按 RFC 6455 计算 Sec-WebSocket-Accept 握手响应值。</summary>
+    public static string ComputeAcceptKey(string wsKey)
+    {
+        using SHA1 sha1 = SHA1.Create();
+        return Convert.ToBase64String(sha1.ComputeHash(Encoding.ASCII.GetBytes(wsKey + Rfc6455Guid)));
+    }
+
+    /// <summary>写出 RFC 6455 HTTP/1.1 101 升级响应头并 flush。</summary>
+    public static void WriteHandshakeResponse(Stream stream, string wsKey)
+    {
+        string accept = ComputeAcceptKey(wsKey);
+        byte[] handshake = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            $"Sec-WebSocket-Accept: {accept}\r\n" +
+            "\r\n");
+        stream.Write(handshake, 0, handshake.Length);
+        stream.Flush();
+    }
+
+    /// <summary>阻塞读满 count 字节；返回 -1 表示连接断开或读取异常。</summary>
+    public static int ReadExact(Stream stream, byte[] buf, int count)
+    {
+        int off = 0;
+        while (off < count)
+        {
+            int n;
+            try { n = stream.Read(buf, off, count - off); }
+            catch { return -1; }
+            if (n <= 0) return -1;
+            off += n;
+        }
+        return count;
+    }
 
     /// <summary>编码无掩码服务器→客户端 WebSocket 帧。</summary>
     public static byte[] EncodeFrame(int opcode, byte[] payload)

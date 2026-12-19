@@ -824,3 +824,24 @@ internal static class MapControlHandlers
         catch { return null; }
     }
 }
+
+/// <summary>POST /control/map/facility —— 地图设施控制请求。</summary>
+internal sealed class MapControlRequest
+{
+    public string action { get; set; } = "";
+    public string door_type { get; set; } = "";
+    public bool? lock_door { get; set; }
+    public bool? open_door { get; set; }
+    public string scope { get; set; } = "";
+    public string elevator_type { get; set; } = "";
+    public string command { get; set; } = "";
+    public int level { get; set; } = -1;
+    public string room_type { get; set; } = "";
+    public bool? lights_off { get; set; }
+    public float duration { get; set; } = 30f;
+    public string? color { get; set; }
+    public string? display_text { get; set; }
+    public bool reset { get; set; }
+    public float? cooldown_seconds { get; set; }
+    public float? flicker_seconds { get; set; }
+}

@@ -42,16 +42,15 @@ public static partial class ControlController
         if (action is "add" or "remove")
         {
             if (!TryParseItemType(req.item, out itemType))
-                return (400, Json(false, Localization.F("无效物品名: {0}", "Invalid item name: {0}", req.item),
-                    new { code = "invalid_item" }, code: "invalid_item"));
+                return ErrCode(400, Localization.F("无效物品名: {0}", "Invalid item name: {0}", req.item), "invalid_item");
             if (IsAmmoType(itemType))
-                return (400, Json(false, Localization.T("弹药不是物品栏物品，暂不支持通过本端点增减",
+                return ErrCode(400, Localization.T("弹药不是物品栏物品，暂不支持通过本端点增减",
                         "Ammunition is not an inventory item and cannot be added or removed through this endpoint"),
-                    new { code = "ammo_not_supported" }, code: "ammo_not_supported"));
+                    "ammo_not_supported");
             int max = action == "add" ? FeatureInputRules.MaxItemAdd : FeatureInputRules.MaxItemRemove;
             if (!FeatureInputRules.TryValidateAmount(req.amount, max, out amount))
-                return (400, Json(false, Localization.F("amount 超出上限 {0}", "amount exceeds the limit of {0}", max),
-                    new { code = "amount_exceeds_limit", max }, code: "amount_exceeds_limit"));
+                return ErrCode(400, Localization.F("amount 超出上限 {0}", "amount exceeds the limit of {0}", max),
+                    "amount_exceeds_limit", "max", max);
         }
 
         var (status, json) = MainThreadExecutor.RunOnMainThread(() =>
@@ -197,10 +196,9 @@ public static partial class ControlController
         if (req == null || string.IsNullOrWhiteSpace(req.target))
             return (400, Json(false, Localization.T("缺少 target 字段", "Missing target field"), code: Localization.CodeInvalidArgument));
         if (!FeatureInputRules.TryValidateAmount(req.amount, FeatureInputRules.MaxCandyGive, out int amount))
-            return (400, Json(false, Localization.F("amount 超出上限 {0}",
+            return ErrCode(400, Localization.F("amount 超出上限 {0}",
                     "amount exceeds the limit of {0}", FeatureInputRules.MaxCandyGive),
-                new { code = "amount_exceeds_limit", max = FeatureInputRules.MaxCandyGive },
-                code: "amount_exceeds_limit"));
+                "amount_exceeds_limit", "max", FeatureInputRules.MaxCandyGive);
 
         string candyName = (req.candy ?? "").Trim();
         bool random = candyName.Length == 0 || candyName.Equals("random", StringComparison.OrdinalIgnoreCase);
@@ -324,9 +322,8 @@ public static partial class ControlController
         {
             string colorStr = string.IsNullOrWhiteSpace(req.color) ? "#FFFF00" : req.color!.Trim();
             if (!FeatureInputRules.TryParseColor(colorStr, out r, out g, out b, out a, out bool isReset) || isReset)
-                return (400, Json(false, Localization.F("无效颜色: {0}（支持 #RGB / #RRGGBB / #RRGGBBAA）",
-                    "Invalid color: {0} (supported: #RGB / #RRGGBB / #RRGGBBAA)", req.color),
-                    new { code = "invalid_color" }, code: "invalid_color"));
+                return ErrCode(400, Localization.F("无效颜色: {0}（支持 #RGB / #RRGGBB / #RRGGBBAA）",
+                    "Invalid color: {0} (supported: #RGB / #RRGGBB / #RRGGBBAA)", req.color), "invalid_color");
 
             if (!ScpSl15FacilityLogic.TryNormalizeOutlineParams(
                     req.thickness, req.stencil_shrink, req.priority,
@@ -335,9 +332,8 @@ public static partial class ControlController
                     "Invalid outline parameters (thickness / stencil_shrink / priority)"), code: Localization.CodeInvalidArgument));
 
             if (!ScpSl15FacilityLogic.TryNormalizeOutlineVisibility(req.visibility, out visibility))
-                return (400, Json(false, Localization.F("无效 visibility: {0}（支持 all / team / roles / viewers）",
-                    "Invalid visibility: {0} (supported: all / team / roles / viewers)", req.visibility),
-                    new { code = "invalid_visibility" }, code: "invalid_visibility"));
+                return ErrCode(400, Localization.F("无效 visibility: {0}（支持 all / team / roles / viewers）",
+                    "Invalid visibility: {0} (supported: all / team / roles / viewers)", req.visibility), "invalid_visibility");
 
             if (visibility == "team")
             {
@@ -345,9 +341,8 @@ public static partial class ControlController
                     !Enum.TryParse(req.visible_team!.Trim(), true, out visibleTeam) ||
                     !Enum.IsDefined(typeof(Team), visibleTeam))
                 {
-                    return (400, Json(false, Localization.F("visibility=team 需要有效的 visible_team: {0}",
-                        "visibility=team requires a valid visible_team: {0}", req.visible_team ?? ""),
-                        new { code = "invalid_team" }, code: "invalid_team"));
+                    return ErrCode(400, Localization.F("visibility=team 需要有效的 visible_team: {0}",
+                        "visibility=team requires a valid visible_team: {0}", req.visible_team ?? ""), "invalid_team");
                 }
 
                 if (req.excluded_roles != null && req.excluded_roles.Count > 0)
@@ -359,9 +354,8 @@ public static partial class ControlController
             else if (visibility == "roles")
             {
                 if (req.visible_roles == null || req.visible_roles.Count == 0)
-                    return (400, Json(false, Localization.T("visibility=roles 需要非空 visible_roles 列表",
-                        "visibility=roles requires a non-empty visible_roles list"),
-                        new { code = "invalid_role" }, code: "invalid_role"));
+                    return ErrCode(400, Localization.T("visibility=roles 需要非空 visible_roles 列表",
+                        "visibility=roles requires a non-empty visible_roles list"), "invalid_role");
 
                 if (!TryParseOutlineRoleList(req.visible_roles, "visible_roles", out visibleRoles, out var vrErr))
                     return vrErr;
@@ -369,9 +363,8 @@ public static partial class ControlController
             else if (visibility == "viewers")
             {
                 if (req.viewers == null || req.viewers.Count == 0)
-                    return (400, Json(false, Localization.T("visibility=viewers 需要非空 viewers 玩家列表",
-                        "visibility=viewers requires a non-empty viewers list"),
-                        new { code = "invalid_viewers" }, code: "invalid_viewers"));
+                    return ErrCode(400, Localization.T("visibility=viewers 需要非空 viewers 玩家列表",
+                        "visibility=viewers requires a non-empty viewers list"), "invalid_viewers");
 
                 foreach (string rawViewer in req.viewers)
                 {
@@ -380,15 +373,13 @@ public static partial class ControlController
                 }
 
                 if (viewerQueries.Count == 0)
-                    return (400, Json(false, Localization.T("visibility=viewers 需要非空 viewers 玩家列表",
-                        "visibility=viewers requires a non-empty viewers list"),
-                        new { code = "invalid_viewers" }, code: "invalid_viewers"));
+                    return ErrCode(400, Localization.T("visibility=viewers 需要非空 viewers 玩家列表",
+                        "visibility=viewers requires a non-empty viewers list"), "invalid_viewers");
 
                 if (viewerQueries.Count > ScpSl15FacilityLogic.MaxOutlineViewers)
-                    return (400, Json(false, Localization.F("viewers 数量超出上限（{0}）",
+                    return ErrCode(400, Localization.F("viewers 数量超出上限（{0}）",
                         "viewers exceeds the limit ({0})", ScpSl15FacilityLogic.MaxOutlineViewers),
-                        new { code = "too_many_viewers", max = ScpSl15FacilityLogic.MaxOutlineViewers },
-                        code: "too_many_viewers"));
+                        "too_many_viewers", "max", ScpSl15FacilityLogic.MaxOutlineViewers);
             }
         }
         else if (action == "remove")
@@ -408,10 +399,9 @@ public static partial class ControlController
             var fpcRole = p.ReferenceHub?.roleManager?.CurrentRole as PlayerRoles.FirstPersonControl.IFpcRole;
             var ctrl = fpcRole?.FpcModule?.CharacterModelInstance?.OutlineController;
             if (ctrl == null)
-                return (409, Json(false, Localization.T("目标玩家当前角色不支持描边（需存活的第一人称角色）",
+                return ErrCode(409, Localization.T("目标玩家当前角色不支持描边（需存活的第一人称角色）",
                     "Target player's current role does not support outlines (requires an active first-person role)"),
-                    new { code = "outline_unsupported_role", role = p.Role.ToString() },
-                    code: "outline_unsupported_role"));
+                    "outline_unsupported_role", "role", p.Role.ToString());
 
             switch (action)
             {
@@ -444,16 +434,14 @@ public static partial class ControlController
                     }
 
                     if (activePriorities.Count >= ScpSl15FacilityLogic.MaxOutlinesPerPlayer)
-                        return (409, Json(false, Localization.F("目标玩家描边数已达上限（{0}）",
+                        return ErrCode(409, Localization.F("目标玩家描边数已达上限（{0}）",
                             "Target player has reached the outline limit ({0})", ScpSl15FacilityLogic.MaxOutlinesPerPlayer),
-                            new { code = "outline_limit_reached", max = ScpSl15FacilityLogic.MaxOutlinesPerPlayer },
-                            code: "outline_limit_reached"));
+                            "outline_limit_reached", "max", ScpSl15FacilityLogic.MaxOutlinesPerPlayer);
 
                     if (ScpSl15FacilityLogic.HasOutlinePriorityConflict(activePriorities, priority))
-                        return (409, Json(false, Localization.F("目标玩家已存在优先级为 {0} 的描边，请更换 priority 或先移除/清空",
+                        return ErrCode(409, Localization.F("目标玩家已存在优先级为 {0} 的描边，请更换 priority 或先移除/清空",
                             "Target player already has an active outline with priority {0}; choose a different priority or remove/clear first", priority),
-                            new { code = "outline_priority_conflict", priority },
-                            code: "outline_priority_conflict"));
+                            "outline_priority_conflict", "priority", priority);
 
                     Effects.Outlines.OutlineEffect effect;
                     var outlineColor = new Color(r, g, b, a);
@@ -490,9 +478,8 @@ public static partial class ControlController
                         {
                             var vp = Player.Get(vq) ?? FindPlayerWithoutIp(vq);
                             if (vp == null || vp.ReferenceHub == null)
-                                return (404, Json(false, Localization.F("未找到 viewers 中的玩家: {0}",
-                                    "Viewer player not found: {0}", vq),
-                                    new { code = "viewer_not_found", viewer = vq }, code: "viewer_not_found"));
+                                return ErrCode(404, Localization.F("未找到 viewers 中的玩家: {0}",
+                                    "Viewer player not found: {0}", vq), "viewer_not_found", "viewer", vq);
                             if (seen.Add(vp.ReferenceHub))
                                 hubs.Add(vp.ReferenceHub);
                         }
@@ -531,24 +518,23 @@ public static partial class ControlController
                 {
                     int oid = req.outline_id!.Value;
                     if (!p.TryRemoveOutline(oid))
-                        return (404, Json(false, Localization.F("未找到描边 ID: {0}", "Outline ID not found: {0}", oid),
-                            new { code = "outline_not_found", outline_id = oid },
-                            code: "outline_not_found"));
+                        return ErrCode(404, Localization.F("未找到描边 ID: {0}", "Outline ID not found: {0}", oid),
+                            "outline_not_found", "outline_id", oid);
 
-                    return (200, Json(true, Localization.T("已移除玩家描边", "Player outline removed"), new
+                    return Ok(new Dictionary<string, object?>
                     {
-                        outline_id = oid,
-                        removed = true,
-                    }));
+                        ["outline_id"] = oid,
+                        ["removed"] = true,
+                    }, Localization.T("已移除玩家描边", "Player outline removed"));
                 }
 
                 case "clear":
                 {
                     p.RemoveAllOutlines();
-                    return (200, Json(true, Localization.T("已清空玩家全部描边", "Cleared all outlines on player"), new
+                    return Ok(new Dictionary<string, object?>
                     {
-                        cleared = true,
-                    }));
+                        ["cleared"] = true,
+                    }, Localization.T("已清空玩家全部描边", "Cleared all outlines on player"));
                 }
 
                 default:
@@ -570,10 +556,9 @@ public static partial class ControlController
 
         if (rawRoles.Count > ScpSl15FacilityLogic.MaxOutlineRoleList)
         {
-            error = (400, Json(false, Localization.F("{0} 数量超出上限（{1}）",
+            error = ErrCode(400, Localization.F("{0} 数量超出上限（{1}）",
                 "{0} exceeds the limit ({1})", fieldName, ScpSl15FacilityLogic.MaxOutlineRoleList),
-                new { code = "too_many_roles", max = ScpSl15FacilityLogic.MaxOutlineRoleList },
-                code: "too_many_roles"));
+                "too_many_roles", "max", ScpSl15FacilityLogic.MaxOutlineRoleList);
             return false;
         }
 
@@ -585,9 +570,8 @@ public static partial class ControlController
                 !Enum.TryParse(rawRole.Trim(), true, out RoleTypeId roleId) ||
                 !Enum.IsDefined(typeof(RoleTypeId), roleId))
             {
-                error = (400, Json(false, Localization.F("无效 {0} 角色名: {1}",
-                    "Invalid role name in {0}: {1}", fieldName, rawRole ?? ""),
-                    new { code = "invalid_role" }, code: "invalid_role"));
+                error = ErrCode(400, Localization.F("无效 {0} 角色名: {1}",
+                    "Invalid role name in {0}: {1}", fieldName, rawRole ?? ""), "invalid_role");
                 return false;
             }
             if (seen.Add(roleId))
@@ -664,20 +648,16 @@ public static partial class ControlController
     {
         var req = Parse<DummiesRequest>(body);
         if (req == null || !FeatureInputRules.IsDummyAction(req.action, out string action))
-            return (400, Json(false, Localization.T("缺少或未知 action（支持 spawn/list/remove）",
+            return ErrCode(400, Localization.T("缺少或未知 action（支持 spawn/list/remove）",
                     "Missing or unknown action (supported: spawn/list/remove)"),
-                new { code = "invalid_action", valid = FeatureInputRules.DummyActions },
-                code: "invalid_action"));
+                "invalid_action", "valid", FeatureInputRules.DummyActions);
 
         // 旧游戏版本可能没有 DummyUtils：先按类型名探测，避免 JIT 到引用缺失类型的方法时抛 TypeLoadException
         if (ReflectionLookup.FindType("NetworkManagerUtils.Dummies.DummyUtils") == null)
         {
-            return (501, Json(false, Localization.T("当前游戏版本不提供假人 API（DummyUtils 不存在）",
-                    "This game version does not provide the dummy API (DummyUtils is missing)"), new
-            {
-                code = "feature_unavailable",
-                feature = "dummies",
-            }));
+            return ErrCode(501, Localization.T("当前游戏版本不提供假人 API（DummyUtils 不存在）",
+                    "This game version does not provide the dummy API (DummyUtils is missing)"),
+                "feature_unavailable", "feature", "dummies", setTopLevelCode: false);
         }
 
         RoleTypeId? spawnRole = null;
@@ -686,16 +666,14 @@ public static partial class ControlController
             if (!Enum.TryParse(req.role.Trim(), true, out RoleTypeId roleId) ||
                 !Enum.IsDefined(typeof(RoleTypeId), roleId))
             {
-                return (400, Json(false, Localization.F("无效角色名: {0}", "Invalid role name: {0}", req.role),
-                    new { code = "invalid_role" }, code: "invalid_role"));
+                return ErrCode(400, Localization.F("无效角色名: {0}", "Invalid role name: {0}", req.role), "invalid_role");
             }
             spawnRole = roleId;
         }
 
         if (action == "remove" && string.IsNullOrWhiteSpace(req.target))
-            return (400, Json(false, Localization.T("remove 需要 target（假人 PlayerId / 昵称，或 all）",
-                    "remove requires target (dummy PlayerId / nickname, or all)"),
-                    new { code = "missing_target" }, code: "missing_target"));
+            return ErrCode(400, Localization.T("remove 需要 target（假人 PlayerId / 昵称，或 all）",
+                    "remove requires target (dummy PlayerId / nickname, or all)"), "missing_target");
 
         string nickname = FeatureInputRules.NormalizeDummyNickname(req.nickname);
         string target = (req.target ?? "").Trim();
@@ -730,15 +708,13 @@ public static partial class ControlController
                     }
 
                     if (hub == null)
-                        return (500, Json(false, Localization.T("假人生成失败（SpawnDummy 返回 null）",
-                        "Dummy spawn failed (SpawnDummy returned null)"), new { code = "spawn_failed" },
-                        code: "spawn_failed"));
+                        return ErrCode(500, Localization.T("假人生成失败（SpawnDummy 返回 null）",
+                        "Dummy spawn failed (SpawnDummy returned null)"), "spawn_failed");
 
                     var player = Player.Get(hub);
                     if (player == null)
-                        return (500, Json(false, Localization.T("假人已生成但无法包装为 Player",
-                        "Dummy was spawned but could not be wrapped as a Player"),
-                        new { code = "spawn_failed" }, code: "spawn_failed"));
+                        return ErrCode(500, Localization.T("假人已生成但无法包装为 Player",
+                        "Dummy was spawned but could not be wrapped as a Player"), "spawn_failed");
 
                     if (spawnRole.HasValue)
                         player.SetRole(spawnRole.Value);
@@ -772,8 +748,7 @@ public static partial class ControlController
 
                     var dummy = FindDummy(target);
                     if (dummy == null)
-                        return (404, Json(false, Localization.F("找不到假人: {0}", "Dummy not found: {0}", target),
-                        new { code = "dummy_not_found" }, code: "dummy_not_found"));
+                        return ErrCode(404, Localization.F("找不到假人: {0}", "Dummy not found: {0}", target), "dummy_not_found");
 
                     var snapshot = DescribeDummy(dummy);
                     string goneName = dummy.Nickname;
@@ -784,8 +759,7 @@ public static partial class ControlController
                     }
                     catch (Exception ex)
                     {
-                        return (500, Json(false, Localization.F("销毁假人失败: {0}", "Failed to destroy dummy: {0}", ex.Message),
-                        new { code = "destroy_failed" }, code: "destroy_failed"));
+                        return ErrCode(500, Localization.F("销毁假人失败: {0}", "Failed to destroy dummy: {0}", ex.Message), "destroy_failed");
                     }
 
                     return (200, Json(true, Localization.F("已移除假人 {0}", "Removed dummy {0}", goneName), new
@@ -805,12 +779,9 @@ public static partial class ControlController
     }
 
     private static (int, string) DummyApiUnavailable(Exception ex) =>
-        (501, Json(false, Localization.F("当前游戏版本不提供假人 API: {0}",
-            "This game version does not provide the dummy API: {0}", ex.Message), new
-        {
-            code = "feature_unavailable",
-            feature = "dummies",
-        }));
+        ErrCode(501, Localization.F("当前游戏版本不提供假人 API: {0}",
+            "This game version does not provide the dummy API: {0}", ex.Message),
+            "feature_unavailable", "feature", "dummies", setTopLevelCode: false);
 
     /// <summary>隔离对 DummyUtils 的引用：禁止内联，仅在确认类型存在后调用，避免整段方法 JIT 时 TypeLoadException。</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

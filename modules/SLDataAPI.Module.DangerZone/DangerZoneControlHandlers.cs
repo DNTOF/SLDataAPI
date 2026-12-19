@@ -596,5 +596,12 @@ internal static class DangerZoneControlHandlers
     // 处理器在主线程执行（MainThreadExecutor，超时 3s）。
     // ------------------------------------------------------------------
     internal const string AdaptedActionPrefix = "/control/adapted/";
+}
 
+/// <summary>POST /control/danger/terminal/exec —— 危险区远程单次系统命令执行请求。</summary>
+internal sealed class TerminalExecRequest
+{
+    public string command { get; set; } = "";
+    public int? timeout_seconds { get; set; }
+    public int? timeout { get; set; }
 }

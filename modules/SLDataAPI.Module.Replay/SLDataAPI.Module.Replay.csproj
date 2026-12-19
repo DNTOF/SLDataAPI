@@ -17,6 +17,13 @@
     <DefineConstants Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll')">$(DefineConstants);SCPSL15</DefineConstants>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Optimize>true</Optimize>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\SLDataAPI.csproj">
       <Private>false</Private>

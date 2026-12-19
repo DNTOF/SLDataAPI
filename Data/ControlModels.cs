@@ -133,7 +133,6 @@ public class CassieRequest
     public string? action { get; set; }
 
     public string message { get; set; } = "";
-    public bool isHeld { get; set; } = false;
     public bool isNoisy { get; set; } = true;
     public bool isSubtitles { get; set; } = false;
 
@@ -156,14 +155,11 @@ public class WaveRequest
     /// <summary>阵营：mtf（九尾狐主波）| chaos（混沌分裂者主波）。</summary>
     public string faction { get; set; } = "mtf";
 
-    /// <summary>action：instant（立即生成）| set（设置倒计时/代币）| status（查询状态）。</summary>
+    /// <summary>action：instant（立即生成）| set（设置倒计时）| status（查询状态）。</summary>
     public string action { get; set; } = "";
 
     /// <summary>action=set 时：剩余秒数（≥0）。</summary>
     public float seconds { get; set; } = -1f;
-
-    /// <summary>action=set 时可选：重生代币数（≥0；不填则只改倒计时）。</summary>
-    public int tokens { get; set; } = -1;
 }
 
 /// <summary>POST /control/warhead，action: start | stop | detonate</summary>
@@ -265,63 +261,6 @@ public class FilesRequest
     public string content { get; set; } = "";
 }
 
-/// <summary>POST /control/map —— 地图布局与控制。</summary>
-public class MapControlRequest
-{
-    /// <summary>
-    /// 操作：layout（房间布局+玩家位置）| doors（门控制）| lights（灯控制）。
-    /// </summary>
-    public string action { get; set; } = "";
-
-    /// <summary>doors 用：DoorType 枚举名（如 GateA / CheckpointLczA）。</summary>
-    public string door_type { get; set; } = "";
-
-    /// <summary>doors 用：true=锁定，false=解锁，null=不改变锁定状态。</summary>
-    public bool? lock_door { get; set; }
-
-    /// <summary>doors 用：true=开门，false=关门，null=不改变开关状态。</summary>
-    public bool? open_door { get; set; }
-
-    /// <summary>
-    /// doors 用：操作范围。type（默认，按 door_type 单门）| all（全部已实例化的门）|
-    /// all_not_list（除 DoorType 枚举能匹配到的门之外的所有门）。scope=all|all_not_list 时忽略 door_type。
-    /// </summary>
-    public string scope { get; set; } = "";
-
-    /// <summary>elevators 用：电梯类型（别名 Nuke/Scp049/GateA/GateB/LiftA/LiftB/LczA/LczB/LczC/Scp914/ServerRoom/SzMiniwave，或当前 ElevatorGroup 名如 Nuke01/LczA01/LczC01）。scope=all 时忽略。</summary>
-    public string elevator_type { get; set; } = "";
-
-    /// <summary>elevators 用：up（升一层）| down（降一层）| send（直达 level 目标楼层）。</summary>
-    public string command { get; set; } = "";
-
-    /// <summary>elevators 用，command=send 时必填：目标楼层（非负整数，0=最低层；不能超过该组电梯楼层数）。</summary>
-    public int level { get; set; } = -1;
-
-    /// <summary>lights 用：RoomType 枚举名（如 Hcz106 / Lcz173）。</summary>
-    public string room_type { get; set; } = "";
-
-    /// <summary>lights 用：true=关灯，false=恢复照明。</summary>
-    public bool? lights_off { get; set; }
-
-    /// <summary>lights 用：关灯持续秒数（默认 30）。</summary>
-    public float duration { get; set; } = 30f;
-
-    /// <summary>lights 用：覆盖灯光颜色 #RGB / #RRGGBB / #RRGGBBAA；"reset" 清除覆盖色。null = 不改颜色。</summary>
-    public string? color { get; set; }
-
-    /// <summary>intercom 用（仅 15.0 构建）：广播台屏幕覆盖文案（上限 512 字符；空串 "" 恢复原生状态显示；null 不修改）。</summary>
-    public string? display_text { get; set; }
-
-    /// <summary>intercom 用（仅 15.0 构建）：true 时立即重置广播台至 Ready 状态并清零冷却。</summary>
-    public bool reset { get; set; }
-
-    /// <summary>intercom 用（仅 15.0 构建）：设置广播台冷却秒数（0..600；0 等效立即 Ready）。</summary>
-    public float? cooldown_seconds { get; set; }
-
-    /// <summary>lights 用：闪烁（短暂熄灯）秒数，0.1-300。null = 不闪烁。与 lights_off 同时给出时以 lights_off 为准。</summary>
-    public float? flicker_seconds { get; set; }
-}
-
 /// <summary>POST /control/player/inventory —— 玩家物品栏。</summary>
 public class InventoryRequest
 {
@@ -379,19 +318,6 @@ public class DummiesRequest
     public string target { get; set; } = "";
 }
 
-/// <summary>POST /control/danger/terminal/exec —— 危险区远程单次系统命令执行（需 danger_zone_enabled=true、原生 TLS 且仅限 root Key）。</summary>
-public class TerminalExecRequest
-{
-    /// <summary>交由配置 Shell 执行的命令文本（必填）。</summary>
-    public string command { get; set; } = "";
-
-    /// <summary>可选：单次超时秒数，上限受 config.yml 的 terminal_exec_timeout_seconds 钳制。</summary>
-    public int? timeout_seconds { get; set; }
-
-    /// <summary>可选：timeout_seconds 的兼容短名（当 timeout_seconds 未指定时采用）。</summary>
-    public int? timeout { get; set; }
-}
-
 /// <summary>POST /control/admin/outline —— SCP:SL 15.0 玩家描边高亮控制（仅 15.0 构建可用）。</summary>
 public class OutlineRequest
 {
@@ -436,74 +362,4 @@ public class OutlineRequest
 
     /// <summary>add 且 visibility=viewers 时必填：可见观众玩家列表（PlayerId / UserId / 昵称，不含 IP；上限 64）。</summary>
     public List<string>? viewers { get; set; }
-}
-
-/// <summary>POST /control/admin/display —— SCP:SL 15.0 DisplayKit 受控屏幕 UI 画布管理（仅 15.0 构建可用）。</summary>
-public class DisplayRequest
-{
-    /// <summary>操作：list | show | update | visibility | remove | clear。</summary>
-    public string action { get; set; } = "";
-
-    /// <summary>逻辑画布标识键（show / update / visibility / remove 必填，1..64 位 [A-Za-z0-9._:-]）。</summary>
-    public string key { get; set; } = "";
-
-    /// <summary>show 用：目标玩家标识（PlayerId / UserId / 昵称，不含 IP）；省略 / all / * 表示全局画布。</summary>
-    public string? target { get; set; }
-
-    /// <summary>show（必填）与 update（可选）：显示文本（上限 2048 字符）。</summary>
-    public string? text { get; set; }
-
-    /// <summary>visibility（必填）、show（可选默认 true）与 update（可选）：画布可见性。</summary>
-    public bool? visible { get; set; }
-
-    /// <summary>show / update 用：自动销毁时长（秒，0 或省略表示本回合内持久；上限 3600）。</summary>
-    public float? duration { get; set; }
-
-    /// <summary>show 用：是否跨回合保留（默认 false，在 WaitingForPlayers 自动清理）。</summary>
-    public bool persist_across_rounds { get; set; }
-
-    /// <summary>show 用：9 宫格屏幕锚点（top_left / top_center / top_right / middle_left / center / middle_right / bottom_left / bottom_center / bottom_right），默认 top_center。</summary>
-    public string? anchor { get; set; }
-
-    /// <summary>show 用：15.0 官方 DisplayKit 字体名（如 Default / LiberationSans / RobotoBold / RobotoMonoRegular），默认 Default。</summary>
-    public string? font { get; set; }
-
-    /// <summary>show 用：字形（Normal / Bold / Italic / BoldAndItalic），默认 Normal。</summary>
-    public string? font_style { get; set; }
-
-    /// <summary>show 用：字号（像素，默认 20，钳制 8..120）。</summary>
-    public float? font_size { get; set; }
-
-    /// <summary>show / update 用：文本颜色（#RGB / #RRGGBB / #RRGGBBAA），默认 #FFFFFF。</summary>
-    public string? color { get; set; }
-
-    /// <summary>show / update 用：卡片背景色（#RGB / #RRGGBB / #RRGGBBAA，或 none / transparent 透明），默认半透明深色。</summary>
-    public string? background_color { get; set; }
-
-    /// <summary>show 用：边框颜色（#RGB / #RRGGBB / #RRGGBBAA，或 none / transparent）。</summary>
-    public string? border_color { get; set; }
-
-    /// <summary>show 用：边框宽度（像素，默认 0，钳制 0..16）。</summary>
-    public float? border_width { get; set; }
-
-    /// <summary>show 用：圆角半径（像素，默认 6，钳制 0..64）。</summary>
-    public float? border_radius { get; set; }
-
-    /// <summary>show 用：卡片内边距（像素，默认 10，钳制 0..100）。</summary>
-    public float? padding { get; set; }
-
-    /// <summary>show 用：最大宽度百分比（默认 60，钳制 10..100）。</summary>
-    public float? max_width_percent { get; set; }
-
-    /// <summary>show / update 用：整体透明度（默认 1.0，钳制 0..1）。</summary>
-    public float? opacity { get; set; }
-
-    /// <summary>show 用：相对水平偏移百分比（默认 0，钳制 -50..50）。</summary>
-    public float? offset_x { get; set; }
-
-    /// <summary>show 用：相对垂直偏移百分比（默认 0，钳制 -50..50）。</summary>
-    public float? offset_y { get; set; }
-
-    /// <summary>show 用：UI 文档层级排序（默认 0，钳制 -1000..1000）。</summary>
-    public int? sort_order { get; set; }
 }

@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Security;
 #if NETFRAMEWORK
 using System.Security.Principal;
 #endif
@@ -103,24 +102,22 @@ public sealed class PathSafetyContext
         var systemSubtrees = new List<string?>();
 
         string? appData = TryGetSpecialFolder(Environment.SpecialFolder.ApplicationData);
-        string? localAppData = TryGetSpecialFolder(Environment.SpecialFolder.LocalApplicationData);
-        string? commonAppData = TryGetSpecialFolder(Environment.SpecialFolder.CommonApplicationData);
-        string? userProfile = TryGetSpecialFolder(Environment.SpecialFolder.UserProfile);
-        string? personal = TryGetSpecialFolder(Environment.SpecialFolder.Personal);
-        string? desktop = TryGetSpecialFolder(Environment.SpecialFolder.DesktopDirectory);
-        string? programFiles = TryGetSpecialFolder(Environment.SpecialFolder.ProgramFiles);
-        string? programFilesX86 = TryGetSpecialFolder(Environment.SpecialFolder.ProgramFilesX86);
         string? windowsDir = TryGetSpecialFolder(Environment.SpecialFolder.Windows);
         string? systemDir = TryGetSpecialFolder(Environment.SpecialFolder.System);
 
-        forbiddenDirs.Add(appData);
-        forbiddenDirs.Add(localAppData);
-        forbiddenDirs.Add(commonAppData);
-        forbiddenDirs.Add(userProfile);
-        forbiddenDirs.Add(personal);
-        forbiddenDirs.Add(desktop);
-        forbiddenDirs.Add(programFiles);
-        forbiddenDirs.Add(programFilesX86);
+        var folders = new[]
+        {
+            Environment.SpecialFolder.ApplicationData,
+            Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolder.CommonApplicationData,
+            Environment.SpecialFolder.UserProfile,
+            Environment.SpecialFolder.Personal,
+            Environment.SpecialFolder.DesktopDirectory,
+            Environment.SpecialFolder.ProgramFiles,
+            Environment.SpecialFolder.ProgramFilesX86,
+        };
+        foreach (var folder in folders)
+            forbiddenDirs.Add(TryGetSpecialFolder(folder));
         forbiddenDirs.Add(windowsDir);
         forbiddenDirs.Add(systemDir);
 
@@ -132,15 +129,16 @@ public sealed class PathSafetyContext
         {
             string scpRoot = CombineSafe(appData!, "SCP Secret Laboratory", isWindows);
             string labApiRoot = CombineSafe(scpRoot, "LabAPI", isWindows);
-            forbiddenDirs.Add(scpRoot);
-            forbiddenDirs.Add(labApiRoot);
-            forbiddenDirs.Add(CombineSafe(labApiRoot, "configs", isWindows));
-            forbiddenDirs.Add(CombineSafe(CombineSafe(labApiRoot, "configs", isWindows), "global", isWindows));
-            forbiddenDirs.Add(CombineSafe(labApiRoot, "plugins", isWindows));
-            forbiddenDirs.Add(CombineSafe(CombineSafe(labApiRoot, "plugins", isWindows), "global", isWindows));
-            forbiddenDirs.Add(CombineSafe(labApiRoot, "dependencies", isWindows));
-            forbiddenDirs.Add(CombineSafe(CombineSafe(labApiRoot, "dependencies", isWindows), "global", isWindows));
-            forbiddenDirs.Add(CombineSafe(scpRoot, "EXILED", isWindows));
+            string configs = CombineSafe(labApiRoot, "configs", isWindows);
+            string plugins = CombineSafe(labApiRoot, "plugins", isWindows);
+            string deps = CombineSafe(labApiRoot, "dependencies", isWindows);
+            forbiddenDirs.AddRange(new[]
+            {
+                scpRoot, labApiRoot, configs, CombineSafe(configs, "global", isWindows),
+                plugins, CombineSafe(plugins, "global", isWindows),
+                deps, CombineSafe(deps, "global", isWindows),
+                CombineSafe(scpRoot, "EXILED", isWindows),
+            });
         }
 
         if (isWindows)
@@ -150,28 +148,14 @@ public sealed class PathSafetyContext
         }
         else
         {
-            forbiddenDirs.Add("/");
-            forbiddenDirs.Add("/tmp");
-            forbiddenDirs.Add("/var");
-            forbiddenDirs.Add("/var/tmp");
-            forbiddenDirs.Add("/home");
-            forbiddenDirs.Add("/root");
-            forbiddenDirs.Add("/opt");
-            forbiddenDirs.Add("/srv");
-            forbiddenDirs.Add("/mnt");
-            forbiddenDirs.Add("/media");
-            forbiddenDirs.Add("/run");
-
-            systemSubtrees.Add("/etc");
-            systemSubtrees.Add("/usr");
-            systemSubtrees.Add("/bin");
-            systemSubtrees.Add("/sbin");
-            systemSubtrees.Add("/lib");
-            systemSubtrees.Add("/lib64");
-            systemSubtrees.Add("/proc");
-            systemSubtrees.Add("/sys");
-            systemSubtrees.Add("/dev");
-            systemSubtrees.Add("/boot");
+            forbiddenDirs.AddRange(new[]
+            {
+                "/", "/tmp", "/var", "/var/tmp", "/home", "/root", "/opt", "/srv", "/mnt", "/media", "/run",
+            });
+            systemSubtrees.AddRange(new[]
+            {
+                "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys", "/dev", "/boot",
+            });
         }
 
         return new PathSafetyContext(isWindows, forbiddenDirs, systemSubtrees);
@@ -559,39 +543,8 @@ public static class PathPermissionHardener
     public static PathHardenResult HardenDirectory(
         string? dirPath,
         PathSafetyContext? context = null,
-        Action<string>? warnLog = null)
-    {
-        if (string.IsNullOrWhiteSpace(dirPath))
-            return new PathHardenResult(PathHardenStatus.SkippedEmptyPath, "");
-
-        PathSafetyContext ctx = context ?? DefaultContextLazy.Value;
-        if (!TryValidateDedicatedDirectory(dirPath, ctx, out string normalized, out int dedicatedRootIdx, out string[] segments))
-            return new PathHardenResult(PathHardenStatus.SkippedUnsafeDirectory, normalized);
-
-        string fsPath;
-        try
-        {
-            fsPath = Path.GetFullPath(normalized);
-        }
-        catch (Exception ex)
-        {
-            EmitThrottledWarn("dir", normalized, ex.GetType().Name, isPlatformWide: false,
-                $"收紧目录权限失败（已跳过，不影响运行）：{normalized}（{ex.GetType().Name}）", warnLog);
-            return new PathHardenResult(PathHardenStatus.Failed, normalized, ex.GetType().Name);
-        }
-
-        if (HasSymlinkAtOrUnderDedicatedRoot(fsPath, ctx.IsWindowsSemantics, dedicatedRootIdx, segments))
-        {
-            EmitThrottledWarn("symlink-dir", normalized, "Symlink", isPlatformWide: false,
-                $"检测到符号链接或重解析点，已跳过目录权限收紧：{normalized}", warnLog);
-            return new PathHardenResult(PathHardenStatus.SkippedSymlink, normalized);
-        }
-
-        if (!Directory.Exists(fsPath))
-            return new PathHardenResult(PathHardenStatus.SkippedNotFound, normalized);
-
-        return ApplyPermissionsCore(fsPath, normalized, isDirectory: true, warnLog);
-    }
+        Action<string>? warnLog = null) =>
+        HardenPathCore(dirPath, isDirectory: true, context, warnLog);
 
     /// <summary>
     /// 尽力收紧单个 SLDataAPI 敏感文件权限，返回详细状态结果。
@@ -600,15 +553,30 @@ public static class PathPermissionHardener
     public static PathHardenResult HardenSensitiveFile(
         string? filePath,
         PathSafetyContext? context = null,
-        Action<string>? warnLog = null)
+        Action<string>? warnLog = null) =>
+        HardenPathCore(filePath, isDirectory: false, context, warnLog);
+
+    private static PathHardenResult HardenPathCore(
+        string? rawPath,
+        bool isDirectory,
+        PathSafetyContext? context,
+        Action<string>? warnLog)
     {
-        if (string.IsNullOrWhiteSpace(filePath))
+        if (string.IsNullOrWhiteSpace(rawPath))
             return new PathHardenResult(PathHardenStatus.SkippedEmptyPath, "");
 
         PathSafetyContext ctx = context ?? DefaultContextLazy.Value;
-        if (!TryValidateSensitiveFile(filePath, ctx, out string normalized, out int dedicatedRootIdx, out string[] segments))
-            return new PathHardenResult(PathHardenStatus.SkippedNotSensitiveFile, normalized);
+        string normalized;
+        int dedicatedRootIdx;
+        string[] segments;
+        bool valid = isDirectory
+            ? TryValidateDedicatedDirectory(rawPath, ctx, out normalized, out dedicatedRootIdx, out segments)
+            : TryValidateSensitiveFile(rawPath, ctx, out normalized, out dedicatedRootIdx, out segments);
+        if (!valid)
+            return new PathHardenResult(isDirectory ? PathHardenStatus.SkippedUnsafeDirectory : PathHardenStatus.SkippedNotSensitiveFile, normalized);
 
+        string kind = isDirectory ? "dir" : "file";
+        string label = isDirectory ? "目录" : "敏感文件";
         string fsPath;
         try
         {
@@ -616,22 +584,23 @@ public static class PathPermissionHardener
         }
         catch (Exception ex)
         {
-            EmitThrottledWarn("file", normalized, ex.GetType().Name, isPlatformWide: false,
-                $"收紧敏感文件权限失败（已跳过，不影响运行）：{normalized}（{ex.GetType().Name}）", warnLog);
+            EmitThrottledWarn(kind, normalized, ex.GetType().Name, isPlatformWide: false,
+                $"收紧{label}权限失败（已跳过，不影响运行）：{normalized}（{ex.GetType().Name}）", warnLog);
             return new PathHardenResult(PathHardenStatus.Failed, normalized, ex.GetType().Name);
         }
 
         if (HasSymlinkAtOrUnderDedicatedRoot(fsPath, ctx.IsWindowsSemantics, dedicatedRootIdx, segments))
         {
-            EmitThrottledWarn("symlink-file", normalized, "Symlink", isPlatformWide: false,
-                $"检测到符号链接或重解析点，已跳过敏感文件权限收紧：{normalized}", warnLog);
+            EmitThrottledWarn("symlink-" + kind, normalized, "Symlink", isPlatformWide: false,
+                $"检测到符号链接或重解析点，已跳过{label}权限收紧：{normalized}", warnLog);
             return new PathHardenResult(PathHardenStatus.SkippedSymlink, normalized);
         }
 
-        if (!File.Exists(fsPath))
+        bool exists = isDirectory ? Directory.Exists(fsPath) : File.Exists(fsPath);
+        if (!exists)
             return new PathHardenResult(PathHardenStatus.SkippedNotFound, normalized);
 
-        return ApplyPermissionsCore(fsPath, normalized, isDirectory: false, warnLog);
+        return ApplyPermissionsCore(fsPath, normalized, isDirectory, warnLog);
     }
 
     /// <summary>
@@ -655,6 +624,7 @@ public static class PathPermissionHardener
         if (File.Exists(target))
             File.Delete(target);
 
+        bool created = false;
 #if !NETFRAMEWORK
         if (!OperatingSystem.IsWindows())
         {
@@ -664,56 +634,31 @@ public static class PathPermissionHardener
                 Access = FileAccess.Write,
                 Share = FileShare.None,
                 UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-            }))
-            {
-                // 仅以 0600 创建 0 字节空文件
-            }
-        }
-        else
-        {
-            using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                // 创建 0 字节空文件，随后立即写入受保护 DACL
-            }
+            })) { }
+            created = true;
         }
 #else
         if (!IsWindowsPlatform())
         {
-            bool createdViaLibc = false;
             try
             {
                 int fd = NativeCreat(target, UnixSensitiveFileMode);
                 if (fd >= 0)
                 {
                     try { NativeClose(fd); } catch { /* 忽略关闭异常 */ }
-                    createdViaLibc = true;
+                    created = true;
                 }
             }
-            catch (DllNotFoundException)
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
                 // 非标准 libc 环境，回退至建空文件后 chmod
             }
-            catch (EntryPointNotFoundException)
-            {
-                // 回退至建空文件后 chmod
-            }
-
-            if (!createdViaLibc)
-            {
-                using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    // 创建 0 字节空文件，随后立即收紧权限
-                }
-            }
-        }
-        else
-        {
-            using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                // 创建 0 字节空文件，随后立即写入受保护 DACL
-            }
         }
 #endif
+        if (!created)
+        {
+            using (new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        }
 
         // 在写入任何敏感字节前强制收紧权限（Windows 写 DACL；Unix 双重兜底 0600）
         TryHardenSensitiveFile(target, warnLog);
@@ -966,35 +911,8 @@ public static class PathPermissionHardener
             return false;
 
         // 必须存在一个合法的 "SLDataAPI" 专用根段（且该段本身也不得等于或包含任何禁止共享/系统/用户目录）
-        for (int i = 0; i < segments.Length; i++)
-        {
-            if (!string.Equals(segments[i], DedicatedFolderName, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            string prefixPath = BuildPathFromSegments(root, segments, i + 1, ctx.IsWindowsSemantics);
-            if (IsInOrAncestorOfAny(prefixPath, ctx.ForbiddenSystemSubtreeRoots, ctx.IsWindowsSemantics))
-                continue;
-            if (IsSameOrAncestorOfAny(prefixPath, ctx.ForbiddenExactOrAncestorDirs, ctx.IsWindowsSemantics))
-                continue;
-
-            // 若位于 SLDataAPI 内部，后续路径段也不得包含共享游戏/框架目录名
-            bool hasForbiddenNested = false;
-            for (int j = i + 1; j < segments.Length; j++)
-            {
-                if (ForbiddenNestedSharedSegments.Contains(segments[j]))
-                {
-                    hasForbiddenNested = true;
-                    break;
-                }
-            }
-            if (hasForbiddenNested)
-                continue;
-
-            dedicatedRootSegmentIndex = i;
-            return true;
-        }
-
-        return false;
+        dedicatedRootSegmentIndex = TryFindDedicatedRootIndex(root, segments, segments.Length, ctx, checkNestedShared: true);
+        return dedicatedRootSegmentIndex >= 0;
     }
 
     private static bool TryValidateSensitiveFile(
@@ -1023,22 +941,45 @@ public static class PathPermissionHardener
             return false;
 
         // 顺带记录合法 SLDataAPI 专用根段位置，供符号链接检查覆盖 SLDataAPI 边界下的每一级目录
-        for (int i = 0; i < segments.Length - 1; i++)
+        dedicatedRootSegmentIndex = TryFindDedicatedRootIndex(root, segments, segments.Length - 1, ctx, checkNestedShared: false);
+        return true;
+    }
+
+    private static int TryFindDedicatedRootIndex(
+        string root,
+        string[] segments,
+        int searchLimit,
+        PathSafetyContext ctx,
+        bool checkNestedShared)
+    {
+        for (int i = 0; i < searchLimit; i++)
         {
             if (!string.Equals(segments[i], DedicatedFolderName, StringComparison.OrdinalIgnoreCase))
                 continue;
 
             string prefixPath = BuildPathFromSegments(root, segments, i + 1, ctx.IsWindowsSemantics);
-            if (IsInOrAncestorOfAny(prefixPath, ctx.ForbiddenSystemSubtreeRoots, ctx.IsWindowsSemantics))
-                continue;
-            if (IsSameOrAncestorOfAny(prefixPath, ctx.ForbiddenExactOrAncestorDirs, ctx.IsWindowsSemantics))
+            if (IsInOrAncestorOfAny(prefixPath, ctx.ForbiddenSystemSubtreeRoots, ctx.IsWindowsSemantics) ||
+                IsSameOrAncestorOfAny(prefixPath, ctx.ForbiddenExactOrAncestorDirs, ctx.IsWindowsSemantics))
                 continue;
 
-            dedicatedRootSegmentIndex = i;
-            break;
+            if (checkNestedShared)
+            {
+                bool hasForbiddenNested = false;
+                for (int j = i + 1; j < segments.Length; j++)
+                {
+                    if (ForbiddenNestedSharedSegments.Contains(segments[j]))
+                    {
+                        hasForbiddenNested = true;
+                        break;
+                    }
+                }
+                if (hasForbiddenNested)
+                    continue;
+            }
+
+            return i;
         }
-
-        return true;
+        return -1;
     }
 
     internal static bool TryNormalizePathForSafety(
@@ -1315,21 +1256,9 @@ public static class PathPermissionHardener
                 $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（Win32Error={win32Err}）", warnLog);
             return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, "WindowsAclFailed", win32Err);
         }
-        catch (Exception ex) when (IsRecoverablePermissionException(ex))
-        {
-            bool platformWide = ex is PlatformNotSupportedException
-                or DllNotFoundException
-                or EntryPointNotFoundException
-                or NotImplementedException;
-            EmitThrottledWarn(kind, normalizedPath, ex.GetType().Name, platformWide,
-                $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（{ex.GetType().Name}）", warnLog);
-            return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, ex.GetType().Name);
-        }
         catch (Exception ex)
         {
-            EmitThrottledWarn(kind, normalizedPath, ex.GetType().Name, isPlatformWide: false,
-                $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（{ex.GetType().Name}）", warnLog);
-            return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, ex.GetType().Name);
+            return FailWithException(kind, label, normalizedPath, ex, warnLog);
         }
     }
 
@@ -1521,31 +1450,26 @@ public static class PathPermissionHardener
                 $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（errno={errno}）", warnLog);
             return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, "UnixChmodFailed", errno);
         }
-        catch (Exception ex) when (IsRecoverablePermissionException(ex))
-        {
-            bool platformWide = ex is PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException;
-            EmitThrottledWarn(kind, normalizedPath, ex.GetType().Name, platformWide,
-                $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（{ex.GetType().Name}）", warnLog);
-            return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, ex.GetType().Name);
-        }
         catch (Exception ex)
         {
-            EmitThrottledWarn(kind, normalizedPath, ex.GetType().Name, isPlatformWide: false,
-                $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（{ex.GetType().Name}）", warnLog);
-            return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, ex.GetType().Name);
+            return FailWithException(kind, label, normalizedPath, ex, warnLog);
         }
     }
 
-    private static bool IsRecoverablePermissionException(Exception ex)
+    private static PathHardenResult FailWithException(
+        string kind,
+        string label,
+        string normalizedPath,
+        Exception ex,
+        Action<string>? warnLog)
     {
-        return ex is UnauthorizedAccessException
-            or PlatformNotSupportedException
-            or IOException
+        bool platformWide = ex is PlatformNotSupportedException
             or DllNotFoundException
             or EntryPointNotFoundException
-            or SecurityException
-            or NotSupportedException
             or NotImplementedException;
+        EmitThrottledWarn(kind, normalizedPath, ex.GetType().Name, platformWide,
+            $"收紧{label}权限失败（已跳过，不影响运行）：{normalizedPath}（{ex.GetType().Name}）", warnLog);
+        return new PathHardenResult(PathHardenStatus.Failed, normalizedPath, ex.GetType().Name);
     }
 
     private static bool IsPlatformWideWin32Error(int win32Error) =>

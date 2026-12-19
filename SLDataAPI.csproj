@@ -34,12 +34,16 @@
     <DefineConstants Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll')">$(DefineConstants);SCPSL15</DefineConstants>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Optimize>true</Optimize>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="System.Net.Http" Version="4.3.4" />
-    <!-- 语音录音打包（System.IO.Compression.FileSystem 提供 ZipFile） -->
-    <Reference Include="System.IO.Compression" />
-    <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
   <!-- 游戏 + LabAPI 程序集：编译期引用本机安装目录，运行时由游戏提供，不打包 -->
@@ -97,15 +101,6 @@
       <HintPath>$(SCPSL_DIR)\UnityEngine.PhysicsModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <!-- SCP:SL 15.0 DisplayKit 样式类型依赖（仅 15.0 拆包环境按条件引用，保持 14.x 零侵入） -->
-    <Reference Include="UnityEngine.UIElementsModule" Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll') And Exists('$(SCPSL_DIR)\UnityEngine.UIElementsModule.dll')">
-      <HintPath>$(SCPSL_DIR)\UnityEngine.UIElementsModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.TextRenderingModule" Condition="Exists('$(SCPSL_DIR)\Northwood.SCPSL.dll') And Exists('$(SCPSL_DIR)\UnityEngine.TextRenderingModule.dll')">
-      <HintPath>$(SCPSL_DIR)\UnityEngine.TextRenderingModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
     <!-- SSS 文本输入框（SSPlaintextSetting）的 ContentType 参数来自 TextMeshPro -->
     <Reference Include="Unity.TextMeshPro">
       <HintPath>$(SCPSL_DIR)\Unity.TextMeshPro.dll</HintPath>
@@ -159,11 +154,6 @@
     <EmbeddedResource Remove="isolated\**\*" />
   </ItemGroup>
 
-
-  <ItemGroup>
-    <EmbeddedResource Include="Resources\Setting.exe.gz" LogicalName="SLDataAPI.Resources.Setting.exe.gz" />
-    <EmbeddedResource Include="Resources\Setting.gz" LogicalName="SLDataAPI.Resources.Setting.gz" />
-  </ItemGroup>
 
   <!-- Sample plugin is a separate project; do not compile into SLDataAPI.dll -->
   <ItemGroup>

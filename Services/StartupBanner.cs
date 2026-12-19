@@ -305,7 +305,7 @@ public static class StartupBannerContent
     {
         var rows = new List<BannerRow>();
 
-        string tls = CompactTls(f);
+        string tls = FormatTlsStatus(f, includePrefix: true);
         string keys = Localization.F("API Key {0}把", "API Key {0}", f.ApiKeyCount);
         string head;
         if (!f.HttpBound)
@@ -349,11 +349,12 @@ public static class StartupBannerContent
         return rows;
     }
 
-    private static string CompactTls(BannerFacts f)
+    private static string FormatTlsStatus(BannerFacts f, bool includePrefix)
     {
+        string prefix = includePrefix ? "TLS " + f.TlsMode : f.TlsMode;
         if (f.TlsMode == "off")
-            return "TLS off";
-        return "TLS " + f.TlsMode + (f.TlsHasCertificate
+            return prefix;
+        return prefix + (f.TlsHasCertificate
             ? Localization.T(" (自签证书)", " (self-signed certificate)")
             : Localization.T(" (证书不可用)", " (certificate unavailable)"));
     }
@@ -422,12 +423,7 @@ public static class StartupBannerContent
         rows.Add(new BannerRow("HTTP/WS", http));
 
         // TLS：默认只给模式 + 证书类型；完整指纹仅开发者模式
-        string tls = f.TlsMode;
-        if (f.TlsMode != "off")
-            tls += f.TlsHasCertificate
-                ? Localization.T(" (自签证书)", " (self-signed certificate)")
-                : Localization.T(" (证书不可用)", " (certificate unavailable)");
-        rows.Add(new BannerRow("TLS", tls));
+        rows.Add(new BannerRow("TLS", FormatTlsStatus(f, includePrefix: false)));
         if (f.TlsHasCertificate && !string.IsNullOrEmpty(f.TlsFingerprint))
             rows.Add(new BannerRow("SHA-256", f.TlsFingerprint, developerOnly: true));
 

@@ -7,7 +7,6 @@ using System;
 using UnityEngine;
 using LabApi.Features.Wrappers;
 using SLDataAPI.Control;
-using SLDataAPI.Data;
 using SLDataAPI.Services;
 
 namespace SLDataAPI.Module.DisplayKit;
@@ -319,5 +318,32 @@ internal static class DisplayKitControlHandler
 
         return err != null ? (400, ControlController.FormatJson(false, err.Message)) : (status, json);
     }
+}
+
+/// <summary>POST /control/admin/display —— SCP:SL 15.0 DisplayKit 受控屏幕 UI 画布管理请求。</summary>
+internal sealed class DisplayRequest
+{
+    public string action { get; set; } = "";
+    public string key { get; set; } = "";
+    public string? target { get; set; }
+    public string? text { get; set; }
+    public bool? visible { get; set; }
+    public float? duration { get; set; }
+    public bool persist_across_rounds { get; set; }
+    public string? anchor { get; set; }
+    public string? font { get; set; }
+    public string? font_style { get; set; }
+    public float? font_size { get; set; }
+    public string? color { get; set; }
+    public string? background_color { get; set; }
+    public string? border_color { get; set; }
+    public float? border_width { get; set; }
+    public float? border_radius { get; set; }
+    public float? padding { get; set; }
+    public float? max_width_percent { get; set; }
+    public float? opacity { get; set; }
+    public float? offset_x { get; set; }
+    public float? offset_y { get; set; }
+    public int? sort_order { get; set; }
 }
 #endif

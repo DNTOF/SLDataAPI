@@ -5,7 +5,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -85,7 +84,7 @@ public static class WsControlService
             !path.Equals("/ws/control", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (method != "GET" || !IsWebSocketUpgrade(headers))
+        if (method != "GET" || !WsFrameCodec.IsWebSocketUpgrade(headers))
         {
             WriteHttpJson(stream, 400, Localization.T("该路径的 WebSocket 需要 GET 升级请求（Upgrade: websocket）；一次性调用请直接 POST /control/*",
                 "This WebSocket path requires a GET upgrade request (Upgrade: websocket); for one-shot calls, POST /control/* directly"),
@@ -152,16 +151,7 @@ public static class WsControlService
         // 握手（101），失败按普通 HTTP 400 结束
         try
         {
-            string accept = Convert.ToBase64String(
-                SHA1.Create().ComputeHash(Encoding.ASCII.GetBytes(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
-            byte[] handshake = Encoding.ASCII.GetBytes(
-                "HTTP/1.1 101 Switching Protocols\r\n" +
-                "Upgrade: websocket\r\n" +
-                "Connection: Upgrade\r\n" +
-                $"Sec-WebSocket-Accept: {accept}\r\n" +
-                "\r\n");
-            stream.Write(handshake, 0, handshake.Length);
-            stream.Flush();
+            WsFrameCodec.WriteHandshakeResponse(stream, wsKey);
         }
         catch (Exception ex)
         {
@@ -351,15 +341,6 @@ public static class WsControlService
         }, null, SweepIntervalMs, SweepIntervalMs);
     }
 
-    private static bool IsWebSocketUpgrade(Dictionary<string, string> headers)
-    {
-        bool upgrade = headers.TryGetValue("Upgrade", out var up) &&
-                       up.IndexOf("websocket", StringComparison.OrdinalIgnoreCase) >= 0;
-        bool connection = headers.TryGetValue("Connection", out var conn) &&
-                          conn.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0;
-        return upgrade && connection;
-    }
-
     private static void WriteHttpJson(Stream stream, int code, string message, object? data = null, string? errorCode = null)
     {
         try
@@ -500,19 +481,16 @@ public static class WsControlService
         }
 
         /// <summary>向有权限读取 /control/logs/status 的会话推送日志空间告警事件（不要求 subscribe_events，非阻塞入队）。</summary>
-        public void PushLogUsageWarning(JObject data)
-        {
-            if (_closed || !_currentPrincipal.Allows("/control/logs/status", wantWrite: false))
-                return;
-            SendEventFrame(LogUsagePolicy.WsEventName, data);
-        }
+        public void PushLogUsageWarning(JObject data) => PushLogsStatusEvent(LogUsagePolicy.WsEventName, data);
 
         /// <summary>向有权限读取 /control/logs/status 的会话推送录音目录总大小告警事件（不要求 subscribe_events，非阻塞入队）。</summary>
-        public void PushRecordingsSizeWarning(JObject data)
+        public void PushRecordingsSizeWarning(JObject data) => PushLogsStatusEvent("recordings.size_warning", data);
+
+        private void PushLogsStatusEvent(string eventType, JObject data)
         {
             if (_closed || !_currentPrincipal.Allows("/control/logs/status", wantWrite: false))
                 return;
-            SendEventFrame("recordings.size_warning", data);
+            SendEventFrame(eventType, data);
         }
 
         /// <summary>向该会话推送系统级事件（如 server.restart_scheduled，不要求 subscribe_events，非阻塞入队）。</summary>
@@ -958,18 +936,6 @@ public static class WsControlService
         }
 
         /// <summary>阻塞读满 count 字节；返回 -1 表示连接断开（含被空闲清扫器关闭）。</summary>
-        private int ReadExact(byte[] buf, int count)
-        {
-            int off = 0;
-            while (off < count)
-            {
-                int n;
-                try { n = _stream.Read(buf, off, count - off); }
-                catch { return -1; }
-                if (n <= 0) return -1;
-                off += n;
-            }
-            return count;
-        }
+        private int ReadExact(byte[] buf, int count) => WsFrameCodec.ReadExact(_stream, buf, count);
     }
 }

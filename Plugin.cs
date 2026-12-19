@@ -25,6 +25,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     public static Plugin? Instance;
     private HttpServer? server;
     private string _configDir = "";
+    internal string ConfigDir => _configDir;
     private volatile bool _enabledOnce;
 
     public override string Name => "SLDataAPI";
@@ -127,8 +128,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 自签 TLS（contract v1）：必须在 HTTP / 语音监听启动前完成证书加载/生成
         _configDir = reportConfigDir;
 
-        // 自动释放当前平台对应的 Setting 配置工具至生效配置目录（幂等，异常兜底不阻断启动）
-        SettingToolExtractor.EnsureExtracted(
+        // 后台异步从 GitHub Releases 拉取当前平台对应的 Setting 配置助手（幂等，不阻塞主线程，异常兜底）
+        SettingToolFetcher.StartBackgroundFetch(
             _configDir,
             warnLog: msg => Log.Warn(msg),
             infoLog: msg => Log.Info(msg),
@@ -517,6 +518,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();
         UpdateChecker.Stop();
+        SettingToolFetcher.Stop();
         CommandOutputCapture.Shutdown();
 #if SCPSL15
 #endif

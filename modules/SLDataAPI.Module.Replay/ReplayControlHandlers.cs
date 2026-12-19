@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Control;
 using SLDataAPI.Modules;
@@ -224,7 +225,7 @@ internal static class ReplayControlHandlers
                         principal.Id,
                         remoteIp,
                         ReplayStreamPath,
-                        HttpServer.BuildReplayStreamAuditBodyPublic("", "", rangeHeader),
+                        BuildReplayStreamAuditBody("", "", rangeHeader),
                         success: false,
                         status: 405,
                         message: msg405);
@@ -237,8 +238,8 @@ internal static class ReplayControlHandlers
             string file;
             try
             {
-                id = HttpServer.ExtractQueryValue(query, "id");
-                file = HttpServer.ExtractQueryValue(query, "file");
+                id = ExtractQueryValue(query, "id");
+                file = ExtractQueryValue(query, "file");
             }
             catch (UriFormatException)
             {
@@ -249,7 +250,7 @@ internal static class ReplayControlHandlers
                         principal.Id,
                         remoteIp,
                         ReplayStreamPath,
-                        HttpServer.BuildReplayStreamAuditBodyPublic("", "", rangeHeader),
+                        BuildReplayStreamAuditBody("", "", rangeHeader),
                         success: false,
                         status: 400,
                         message: badQueryMsg);
@@ -268,7 +269,7 @@ internal static class ReplayControlHandlers
                         principal.Id,
                         remoteIp,
                         ReplayStreamPath,
-                        HttpServer.BuildReplayStreamAuditBodyPublic(id, file, rangeHeader),
+                        BuildReplayStreamAuditBody(id, file, rangeHeader),
                         success: false,
                         status: resolved.ErrorStatus,
                         message: resolved.ErrorMessage);
@@ -281,7 +282,7 @@ internal static class ReplayControlHandlers
                 return true;
             }
 
-            string auditBody = HttpServer.BuildReplayStreamAuditBodyPublic(resolved.Id, resolved.FileKind, rangeHeader);
+            string auditBody = BuildReplayStreamAuditBody(resolved.Id, resolved.FileKind, rangeHeader);
 
             FileStream? fs = null;
             try
@@ -331,7 +332,7 @@ internal static class ReplayControlHandlers
                     HttpRangeSelection selection = HttpRange.Select(rangeHeader, totalLength);
                     if (selection.Status == 416)
                     {
-                        HttpServer.SendRangeNotSatisfiablePublic(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, selection, totalLength, isHead);
+                        SendRangeNotSatisfiable(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, selection, totalLength, isHead);
                         return true;
                     }
 
@@ -347,7 +348,7 @@ internal static class ReplayControlHandlers
                             message: "ok");
                     }
 
-                    HttpServer.WriteStreamHeadersPublic(stream, resolved.ContentType, resolved.ContentDisposition, selection);
+                    WriteStreamHeaders(stream, resolved.ContentType, resolved.ContentDisposition, selection);
 
                     if (!isHead && selection.Length > 0)
                     {
@@ -393,7 +394,7 @@ internal static class ReplayControlHandlers
                 HttpRangeSelection entrySelection = HttpRange.Select(rangeHeader, entryTotal);
                 if (entrySelection.Status == 416)
                 {
-                    HttpServer.SendRangeNotSatisfiablePublic(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, entrySelection, entryTotal, isHead);
+                    SendRangeNotSatisfiable(stream, ReplayStreamPath, principal.Id, remoteIp, auditBody, entrySelection, entryTotal, isHead);
                     return true;
                 }
 
@@ -409,7 +410,7 @@ internal static class ReplayControlHandlers
                         message: "ok");
                 }
 
-                HttpServer.WriteStreamHeadersPublic(stream, resolved.ContentType, resolved.ContentDisposition, entrySelection);
+                WriteStreamHeaders(stream, resolved.ContentType, resolved.ContentDisposition, entrySelection);
 
                 if (!isHead && entrySelection.Length > 0)
                 {
@@ -437,5 +438,104 @@ internal static class ReplayControlHandlers
             Log.Debug($"[SLDataAPI][ReplaysStream] 流式响应中断或异常 from {remoteIp}: {ex.Message}");
             return true;
         }
+    }
+
+    private static string BuildReplayStreamAuditBody(string? id, string? file, string? rangeHeader)
+    {
+        var obj = new JObject
+        {
+            ["id"] = id ?? "",
+            ["file"] = file ?? "",
+            ["range"] = string.IsNullOrWhiteSpace(rangeHeader)
+                ? JValue.CreateNull()
+                : new JValue(rangeHeader!.Trim()),
+        };
+        return obj.ToString(Newtonsoft.Json.Formatting.None);
+    }
+
+    private static void SendRangeNotSatisfiable(
+        Stream stream,
+        string endpointPath,
+        string actorKeyId,
+        string remoteIp,
+        string auditBody,
+        HttpRangeSelection selection,
+        long totalLength,
+        bool isHead)
+    {
+        string msg416 = Localization.F("请求的字节范围超出文件大小（总计 {0} 字节）", "Requested byte range exceeds file size (total {0} bytes)", totalLength);
+        if (selection.ShouldAudit)
+        {
+            SLDataApiModuleHost.DangerZone?.RecordAudit(
+                actorKeyId,
+                remoteIp,
+                endpointPath,
+                auditBody,
+                success: false,
+                status: 416,
+                message: msg416);
+        }
+
+        string extra416 =
+            $"Content-Range: {selection.ContentRangeHeader}\r\n" +
+            "Accept-Ranges: bytes\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n";
+        HttpServer.SendJsonPublic(
+            stream,
+            416,
+            HttpServer.ErrPublic(msg416, Localization.CodeRangeNotSatisfiable, new Dictionary<string, object?>
+            {
+                ["code"] = Localization.CodeRangeNotSatisfiable,
+                ["total_bytes"] = totalLength,
+            }),
+            extraHeaders: extra416,
+            omitBody: isHead);
+    }
+
+    private static void WriteStreamHeaders(
+        Stream stream,
+        string contentType,
+        string contentDisposition,
+        HttpRangeSelection selection)
+    {
+        try
+        {
+            if (stream.CanTimeout)
+                stream.WriteTimeout = 30000;
+        }
+        catch { /* 仍受底层 Socket.SendTimeout 约束 */ }
+
+        string reason = selection.Status == 206 ? "Partial Content" : "OK";
+        var sb = new StringBuilder();
+        sb.Append("HTTP/1.1 ").Append(selection.Status).Append(' ').Append(reason).Append("\r\n");
+        sb.Append("Content-Type: ").Append(contentType).Append("\r\n");
+        if (selection.ContentRangeHeader != null)
+            sb.Append("Content-Range: ").Append(selection.ContentRangeHeader).Append("\r\n");
+        sb.Append("Content-Length: ").Append(selection.Length).Append("\r\n");
+        sb.Append("Accept-Ranges: bytes\r\n");
+        sb.Append("Cache-Control: no-store\r\n");
+        sb.Append("X-Content-Type-Options: nosniff\r\n");
+        sb.Append("Content-Disposition: ").Append(contentDisposition).Append("\r\n");
+        sb.Append("Connection: close\r\n");
+        sb.Append("\r\n");
+
+        byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
+        stream.Write(headerBytes, 0, headerBytes.Length);
+    }
+
+    private static string ExtractQueryValue(string query, string key)
+    {
+        if (string.IsNullOrEmpty(query)) return "";
+        foreach (var pair in query.Split('&'))
+        {
+            if (string.IsNullOrEmpty(pair)) continue;
+            int eq = pair.IndexOf('=');
+            string k = eq >= 0 ? pair.Substring(0, eq) : pair;
+            string v = eq >= 0 ? pair.Substring(eq + 1) : "";
+            if (k == key)
+                return Uri.UnescapeDataString(v);
+        }
+        return "";
     }
 }

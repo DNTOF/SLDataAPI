@@ -64,7 +64,7 @@ public static partial class ControlController
                 if (!gate.Allowed)
                 {
                     SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, actor, remoteAddress, path, body);
-                    return (gate.Status, Json(false, gate.Message, new { code = gate.Code }, code: gate.Code));
+                    return ErrCode(gate.Status, gate.Message, gate.Code);
                 }
                 dangerGatePassed = true;
             }
@@ -104,7 +104,7 @@ public static partial class ControlController
                     or "/control/map/layout"
                     or "/control/map/export"
                     or "/control/map/seed"
-                    or "/control/map/status" => DispatchMapModule(path, body, actor, remoteAddress, isTls),
+                    or "/control/map/status" => DispatchModuleControl("SLDataAPI.Module.Map", SLDataApiModuleHost.Map is { } mapMod ? mapMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
                 "/control/cassie" => CassieAction(body, actor),
                 // 扩展
                 "/control/console/command" => RunCommand(body),
@@ -127,8 +127,8 @@ public static partial class ControlController
                     or "/control/danger/replays/frames"
                     or "/control/danger/replays/map"
                     or "/control/danger/replays/read_chunk"
-                    or "/control/danger/replays/stream" => DispatchReplayModule(path, body, actor, remoteAddress, isTls),
-                _ when path.StartsWith("/control/danger/", StringComparison.Ordinal) => DispatchDangerZoneModule(path, body, actor, remoteAddress, isTls),
+                    or "/control/danger/replays/stream" => DispatchModuleControl("SLDataAPI.Module.Replay", SLDataApiModuleHost.Replay is { } rpMod ? rpMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
+                _ when path.StartsWith("/control/danger/", StringComparison.Ordinal) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } dzMod ? dzMod.TryHandleControl : null, path, body, actor, remoteAddress, isTls),
                 // file_root_ws：分块读写 + stat（HTTP / WS call 共用）
                 "/control/files/stat" => FilesChunkAction(body, "stat", actor),
                 "/control/files/read_chunk" => FilesChunkAction(body, "read_chunk", actor),
@@ -178,67 +178,11 @@ public static partial class ControlController
     }
 
     /// <summary>
-    /// 判断一次控制调用是否只读（自动化/查询类，不进审计日志）。
-    /// 读/写按端点 + 请求体语义判定：写操作（命令、玩家管理、回合/播报/核弹/波次、
-    /// 门/电梯/灯光、举报处理、插件启停、封禁、文件写入、SLPlayer 播放）一律记录。
-    /// 判定失败时按写操作处理（保守：宁可多记不可漏记）。
+    /// 判断一次控制调用是否只读（不写入 control_log.json）。
+    /// /control/danger/status 与 /control/whoami 绕过 ACL 且恒不写审计；其余端点统一委托 EndpointAcl.IsWriteOperation。
     /// </summary>
-    private static bool IsReadOnlyOperation(string path, string body)
-    {
-        try
-        {
-            switch (path)
-            {
-                case "/control/map/layout":
-                case "/control/map/export":
-                case "/control/map/seed":
-                case "/control/moderation/ban_list":
-                case "/control/logs":
-                case "/control/logs/status":
-                case "/control/whoami":
-                case "/control/danger/status":
-                case "/control/files/list":
-                case "/control/files/read":
-                case "/control/audit/list":
-                case "/control/player/data":
-                case "/control/map/status":
-                case "/control/files/stat":
-                case "/control/files/read_chunk":
-                    return true;
-                case "/control/map/facility":
-                    return false; // 门/梯/灯
-                case "/control/reports":
-                    return Parse<ReportRequest>(body)?.action == "list";
-                case "/control/player/inventory":
-                    return FeatureInputRules.IsInventoryAction(Parse<InventoryRequest>(body)?.action, out var invAct) && invAct == "list";
-                case "/control/dummies":
-                    return FeatureInputRules.IsDummyAction(Parse<DummiesRequest>(body)?.action, out var dumAct) && dumAct == "list";
-                case "/control/admin/state":
-                    var st = Parse<PlayerActionRequest>(body);
-                    return st != null && st.godmode == null && st.bypass == null && st.health == null && st.intercom == null;
-                case "/control/round/wave":
-                    return Parse<WaveRequest>(body)?.action == "status";
-#if SCPSL15
-                case "/control/cassie":
-                    return string.Equals(Parse<CassieRequest>(body)?.action?.Trim(), "status", StringComparison.OrdinalIgnoreCase);
-                case "/control/admin/outline":
-                    return string.Equals(Parse<OutlineRequest>(body)?.action?.Trim(), "list", StringComparison.OrdinalIgnoreCase);
-                case "/control/admin/display":
-                    return string.Equals(Parse<DisplayRequest>(body)?.action?.Trim(), "list", StringComparison.OrdinalIgnoreCase);
-#endif
-                case "/control/plugins/slplayer":
-                    return Parse<SlPlayerRequest>(body)?.action is "status" or "list";
-                case "/control/plugins":
-                    return string.IsNullOrWhiteSpace(Parse<PluginsRequest>(body)?.action);
-                default:
-                    return false;
-            }
-        }
-        catch
-        {
-            return false; // 解析异常按写操作记录（保守）
-        }
-    }
+    private static bool IsReadOnlyOperation(string path, string body) =>
+        DangerZoneGate.IsAuthOnlyPath(path) || !EndpointAcl.IsWriteOperation(path, body);
 
     // ------------------------------------------------------------------
     // /control/wave —— 重生波次控制（v2.5.4-preview 推出，代号 ENIGMA；v2.5.4 正式版，代号 GIS,GNSS,RS!）
@@ -345,8 +289,7 @@ public static partial class ControlController
         if (RemoteCommandGuard.IsManagementCommand(req.command))
         {
             Log.Warn($"[SLDataAPI][Control] 已拒绝远程执行 SLDataAPI 管理命令: {req.command}");
-            return (403, Json(false, RemoteCommandGuard.RemoteDenyMessage,
-                new { code = RemoteCommandGuard.RemoteDenyCode }));
+            return ErrCode(403, RemoteCommandGuard.RemoteDenyMessage, RemoteCommandGuard.RemoteDenyCode, setTopLevelCode: false);
         }
 
         Log.Info($"[SLDataAPI][Control] 执行服务器命令: {req.command}");
@@ -371,7 +314,7 @@ public static partial class ControlController
         // 全链路诊断（不受 debug 开关限制——控制台回显是核心功能，问题要能一眼定位）
         LogNoiseService.Verbose($"[SLDataAPI][Control] 命令完成（{sw.ElapsedMilliseconds}ms）：output 长度 {output.Length}，console 长度 {consoleOutput.Length}");
 
-        return (200, Json(true, Localization.T("已执行", "Executed"), new { output, console = consoleOutput }));
+        return Ok(new Dictionary<string, object?> { ["output"] = output, ["console"] = consoleOutput }, Localization.T("已执行", "Executed"));
     }
 
     private static readonly char[] SpaceSeparator = { ' ' };
@@ -715,8 +658,7 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         Log.Info($"[SLDataAPI][Control] broadcast duration={seconds} clear={clear}");
-        return (200, Json(true, Localization.T("全服广播已发送", "Server-wide broadcast sent"),
-            new { duration_seconds = seconds, clear_previous = clear }));
+        return Ok(new Dictionary<string, object?> { ["duration_seconds"] = seconds, ["clear_previous"] = clear }, Localization.T("全服广播已发送", "Server-wide broadcast sent"));
     }
 
     // ------------------------------------------------------------------
@@ -746,7 +688,7 @@ public static partial class ControlController
             return (400, Json(false, err.Message));
 
         Log.Info($"[SLDataAPI][Control] staffchat silent={silent}");
-        return (200, Json(true, Localization.T("管理聊天已发送", "Admin chat sent"), new { is_silent = silent }));
+        return Ok(new Dictionary<string, object?> { ["is_silent"] = silent }, Localization.T("管理聊天已发送", "Admin chat sent"));
     }
 
     // ------------------------------------------------------------------
@@ -847,9 +789,7 @@ public static partial class ControlController
             return (400, Json(false, Localization.F("message 过长（{0} 字符，上限 {1}）",
                 "message is too long ({0} characters; limit {1})", req.message.Length, CassiePolicy.MaxMessageLength), code: Localization.CodeInvalidArgument));
         if (!CassiePolicy.TrySanitizeTranslation(req.translation, out string translation, out string transErr))
-            return (400, Json(false, transErr,
-                new { code = CassiePolicy.CodeInvalidTranslation, max_length = CassiePolicy.MaxTranslationLength },
-                code: CassiePolicy.CodeInvalidTranslation));
+            return ErrCode(400, transErr, CassiePolicy.CodeInvalidTranslation, "max_length", CassiePolicy.MaxTranslationLength);
 #if SCPSL15
         if (!ScpSl15FacilityLogic.TryNormalizeCassieParams(req.priority, req.glitch_scale, out float priority, out float glitchScale))
             return (400, Json(false, Localization.T("无效的 priority 或 glitch_scale 数值",
@@ -968,7 +908,7 @@ public static partial class ControlController
             OutboundUrlCheckResult urlCheck = OutboundUrlGuard.ValidateForSlPlayerFetch(req.url);
             if (!urlCheck.Allowed)
             {
-                return (400, Json(false, urlCheck.Message, new { code = urlCheck.Code }, code: urlCheck.Code));
+                return ErrCode(400, urlCheck.Message, urlCheck.Code);
             }
 
             return RunConsoleCommand($".m fetch {urlCheck.FinalUrl}", Localization.T("正在拉取云端歌单...", "Fetching remote playlist..."));
@@ -984,7 +924,7 @@ public static partial class ControlController
                     return (200, Json(true, "ok", SlPlayerController.Status(controller)));
 
                 case "list":
-                    return (200, Json(true, "ok", new { songs = SlPlayerController.ListSongs(controller) }));
+                    return Ok(new Dictionary<string, object?> { ["songs"] = SlPlayerController.ListSongs(controller) });
 
                 case "play":
                     if (req.index < 0)
@@ -1036,7 +976,7 @@ public static partial class ControlController
                 code: Localization.CodeOperationFailed));
 
         string effectiveOutput = !string.IsNullOrWhiteSpace(output) ? output : (consoleOutput ?? "");
-        return (200, Json(true, okText, new { output = effectiveOutput }));
+        return Ok(new Dictionary<string, object?> { ["output"] = effectiveOutput }, okText);
     }
 
     // ------------------------------------------------------------------
@@ -1105,13 +1045,13 @@ public static partial class ControlController
                 return Json(true,
                     Localization.F("已暂存{0}插件 {1}（点\"保存并重载\"统一生效）",
                         "Staged {0} for plugin {1} (apply with \"Save and reload\")", stagedAction, req.name.Trim()),
-                    new { staged = StagedSnapshot() });
+                    new Dictionary<string, object?> { ["staged"] = StagedSnapshot() });
             }
 
             if (req?.action == "clear")
             {
                 PluginStaged.Clear();
-                return Json(true, Localization.T("已清空暂存", "Staged changes cleared"), new { staged = StagedSnapshot() });
+                return Json(true, Localization.T("已清空暂存", "Staged changes cleared"), new Dictionary<string, object?> { ["staged"] = StagedSnapshot() });
             }
 
             if (req?.action == "apply")
@@ -1173,7 +1113,7 @@ public static partial class ControlController
                         : "") +
                     Localization.T("。LabAPI 插件需重启服务器生效。",
                         ". LabAPI plugins require a server restart."),
-                    new { applied, failed });
+                    new Dictionary<string, object?> { ["applied"] = applied, ["failed"] = failed });
             }
 
             if (req != null && !string.IsNullOrEmpty(req.action) && req.action != "list")
@@ -1218,7 +1158,7 @@ public static partial class ControlController
                 });
             }
 
-            return Json(true, "ok", new { count = plugins.Count, plugins });
+            return Json(true, "ok", new Dictionary<string, object?> { ["count"] = plugins.Count, ["plugins"] = plugins });
         }, out var err);
 
         if (err != null)
@@ -1257,7 +1197,7 @@ public static partial class ControlController
             list.AddRange(GameBanHandler.GetBans(GameBanType.UserId).Select(b => ToBanDto(b, "steam")));
             list.AddRange(GameBanHandler.GetBans(GameBanType.IP).Select(b => ToBanDto(b, "ip")));
 
-            return Json(true, "ok", new { count = list.Count, bans = list });
+            return Json(true, "ok", new Dictionary<string, object?> { ["count"] = list.Count, ["bans"] = list });
         }, out var err);
 
         if (err != null)
@@ -1495,7 +1435,7 @@ public static partial class ControlController
                         return (200, Json(true, removed
                             ? Localization.T("已取消上传", "Upload cancelled")
                             : Localization.T("会话不存在或已过期", "Session does not exist or has expired"),
-                        new { upload_id = uploadId, aborted = removed }));
+                        new Dictionary<string, object?> { ["upload_id"] = uploadId, ["aborted"] = removed }));
                     }
                     if (action != "append")
                         return (400, Json(false, Localization.F("未知 action: {0}（支持 append / abort）",
@@ -1521,12 +1461,12 @@ public static partial class ControlController
 
                     long received = FileUploads.Append(uploadId, who, relPath, offset, chunk);
                     if (!final)
-                        return (200, Json(true, "ok", new { upload_id = uploadId, received, committed = false }));
+                        return Ok(new Dictionary<string, object?> { ["upload_id"] = uploadId, ["received"] = received, ["committed"] = false });
 
                     byte[] all = FileUploads.Complete(uploadId, who, relPath, sha);
                     object written = FileService.WriteBytes(root, relPath, all);
-                    return (200, Json(true, Localization.T("已写入", "Written"),
-                        new { upload_id = uploadId, received, committed = true, file = written }));
+                    return Ok(new Dictionary<string, object?> { ["upload_id"] = uploadId, ["received"] = received, ["committed"] = true, ["file"] = written },
+                        Localization.T("已写入", "Written"));
                 }
 
                 default:
@@ -1598,7 +1538,7 @@ public static partial class ControlController
         if (string.IsNullOrEmpty(actor) || !ApiKeyService.TryGetTemplate(actor, out string tmpl))
             return (401, Json(false, Localization.T("API Key 无效或缺失", "API key is invalid or missing"), code: Localization.CodeUnauthorized));
 
-        return (200, Json(true, "ok", new { key_id = actor, role = (tmpl ?? "").Trim().ToLowerInvariant() }));
+        return Ok(new Dictionary<string, object?> { ["key_id"] = actor, ["role"] = (tmpl ?? "").Trim().ToLowerInvariant() });
     }
 
     // ------------------------------------------------------------------
@@ -1640,24 +1580,6 @@ public static partial class ControlController
         return handler(path, body, actor, remoteAddress, isTls, out var res)
             ? res
             : (404, Json(false, Localization.NotFound, code: Localization.CodeNotFound));
-    }
-
-    private static (int, string) DispatchDangerZoneModule(string path, string body, string? actor, string? remoteAddress, bool isTls)
-    {
-        var mod = SLDataApiModuleHost.DangerZone;
-        return DispatchModuleControl("SLDataAPI.Module.DangerZone", mod != null ? mod.TryHandleControl : null, path, body, actor, remoteAddress, isTls);
-    }
-
-    private static (int, string) DispatchReplayModule(string path, string body, string? actor, string? remoteAddress, bool isTls)
-    {
-        var mod = SLDataApiModuleHost.Replay;
-        return DispatchModuleControl("SLDataAPI.Module.Replay", mod != null ? mod.TryHandleControl : null, path, body, actor, remoteAddress, isTls);
-    }
-
-    private static (int, string) DispatchMapModule(string path, string body, string? actor, string? remoteAddress, bool isTls)
-    {
-        var mod = SLDataApiModuleHost.Map;
-        return DispatchModuleControl("SLDataAPI.Module.Map", mod != null ? mod.TryHandleControl : null, path, body, actor, remoteAddress, isTls);
     }
 
     private static (int, string) DispatchRecordingsBridge(string actionName, string body, string? actor, string path)
@@ -1720,7 +1642,7 @@ public static partial class ControlController
             {
                 try { token = JToken.Parse(data!); } catch { token = JValue.CreateString(data); }
             }
-            return (200, Json(true, "ok", new { plugin_id = pluginId, action = actionPath, result = token }));
+            return Ok(new Dictionary<string, object?> { ["plugin_id"] = pluginId, ["action"] = actionPath, ["result"] = token });
         }
 
         // 插件 / 注册表返回的错误体形如 {"success":false,"message":...}，统一转成 ControlResponse
@@ -1840,7 +1762,7 @@ public static partial class ControlController
                     item["ip"] = e.ip ?? "";
                 entries.Add(item);
             }
-            return (200, Json(true, "ok", new { scope, count = entries.Count, entries }));
+            return Ok(new Dictionary<string, object?> { ["scope"] = scope, ["count"] = entries.Count, ["entries"] = entries });
         }
         catch (Exception ex)
         {
@@ -1873,6 +1795,16 @@ public static partial class ControlController
         {
             return fallback;
         }
+    }
+
+    private static (int, string) Ok(object? data = null, string message = "ok") =>
+        (200, Json(true, message, data!));
+
+    private static (int, string) ErrCode(int status, string message, string code, string? extraKey = null, object? extraValue = null, bool setTopLevelCode = true)
+    {
+        var data = new Dictionary<string, object?> { ["code"] = code };
+        if (extraKey != null) data[extraKey] = extraValue;
+        return (status, Json(false, message, data, setTopLevelCode ? code : null));
     }
 
     private static string Json(bool success, string message, object data = null!, string? code = null) =>

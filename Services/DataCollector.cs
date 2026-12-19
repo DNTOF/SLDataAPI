@@ -68,20 +68,19 @@ public static class DataCollector
     public static string BuildJson()
     {
         var snap = CachedData ?? new ServerData();
-        var resp = Clone(snap);
+        var resp = snap.ShallowCopy();
 
         // 核弹实时读取：仅当回合进行中才派发主线程（快照的 round_started 由主线程写入，
         // HTTP 线程只读纯数据字段）；回合未开始/结束时核弹必然"未激活"，直接用快照值，
         // 避免高频轮询时每次请求都做一次主线程派发
         if (resp.round_started)
         {
-            var (nukeStatus, nukeCode, nukeCountdown) = MainThreadExecutor.RunOnMainThread(
-                () => (GetNukeStatus(), GetWarheadCode(), GetNukeCountdown()), out var err);
+            var (detonated, detonating, armed, countdown) = MainThreadExecutor.RunOnMainThread(GetWarheadState, out var err);
             if (err == null)
             {
-                resp.nuke_status = nukeStatus;
-                resp.warhead_code = nukeCode;
-                resp.nuke_countdown = nukeCountdown;
+                resp.nuke_status = Localization.WarheadText(detonated, detonating, countdown, armed);
+                resp.warhead_code = Localization.WarheadCode(detonated, detonating, armed);
+                resp.nuke_countdown = detonating ? countdown : 0;
             }
         }
 
@@ -89,36 +88,6 @@ public static class DataCollector
         resp.lang = Localization.Language;
         return Newtonsoft.Json.JsonConvert.SerializeObject(resp);
     }
-
-    /// <summary>浅拷贝快照（players 列表只读共享，序列化不修改）。</summary>
-    private static ServerData Clone(ServerData src) => new ServerData
-    {
-        success = src.success,
-        server_name = src.server_name,
-        online = src.online,
-        players_count = src.players_count,
-        max_players = src.max_players,
-        round_started = src.round_started,
-        round_duration = src.round_duration,
-        current_phase = src.current_phase,
-        nuke_status = src.nuke_status,
-        nuke_countdown = src.nuke_countdown,
-        voice_port = src.voice_port,
-        game_version = src.game_version,
-        active_holiday = src.active_holiday,
-        d_count = src.d_count,
-        foundation_count = src.foundation_count,
-        scp_count = src.scp_count,
-        spectator_count = src.spectator_count,
-        ping = src.ping,
-        players = src.players,
-        dntof_plugins = src.dntof_plugins,
-        adapted_plugins = src.adapted_plugins,
-        phase_code = src.phase_code,
-        warhead_code = src.warhead_code,
-        lang = src.lang,
-        hitbox_summary = src.hitbox_summary,
-    };
 
     private static void UpdateData()
     {
@@ -138,7 +107,6 @@ public static class DataCollector
                 : 0;
             fresh.game_version = HolidayFeatures.GameVersion();
             fresh.active_holiday = HolidayFeatures.ActiveHoliday();
-            fresh.players_count = players.Count;
             fresh.max_players = Server.MaxPlayers;
             fresh.round_started = Round.IsRoundStarted;
             fresh.round_duration = Round.IsRoundStarted ? (int)Round.Duration.TotalSeconds : 0;
@@ -146,10 +114,11 @@ public static class DataCollector
             fresh.current_phase = Localization.PhaseText(Round.IsRoundStarted, roundEnded);
             fresh.phase_code = Localization.PhaseCode(Round.IsRoundStarted, roundEnded);
 
-            // ★ 修复：Warhead 在地图加载前是 null，用 try-catch 单独保护
-            fresh.nuke_status = GetNukeStatus();
-            fresh.warhead_code = GetWarheadCode();
-            fresh.nuke_countdown = GetNukeCountdown();
+            // ★ 修复：Warhead 在地图加载前是 null，用 try-catch 单独保护；单次读取状态快照
+            var wh = GetWarheadState();
+            fresh.nuke_status = Localization.WarheadText(wh.Detonated, wh.Detonating, wh.Countdown, wh.Armed);
+            fresh.warhead_code = Localization.WarheadCode(wh.Detonated, wh.Detonating, wh.Armed);
+            fresh.nuke_countdown = wh.Detonating ? wh.Countdown : 0;
 
             fresh.lang = Localization.Language;
 
@@ -264,24 +233,6 @@ public static class DataCollector
             // 地图加载前 / Warhead 未初始化：按未激活处理
         }
         return (false, false, false, 0);
-    }
-
-    private static string GetNukeStatus()
-    {
-        var s = GetWarheadState();
-        return Localization.WarheadText(s.Detonated, s.Detonating, s.Countdown, s.Armed);
-    }
-
-    private static string GetWarheadCode()
-    {
-        var s = GetWarheadState();
-        return Localization.WarheadCode(s.Detonated, s.Detonating, s.Armed);
-    }
-
-    private static int GetNukeCountdown()
-    {
-        var s = GetWarheadState();
-        return s.Detonating ? s.Countdown : 0;
     }
 
     private static string Sanitize(string name) =>

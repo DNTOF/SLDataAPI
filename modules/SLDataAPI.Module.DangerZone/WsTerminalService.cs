@@ -6,14 +6,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Auth;
-using SLDataAPI.Data;
 using SLDataAPI.Services;
 
 namespace SLDataAPI.Control;
@@ -96,7 +94,7 @@ public static class WsTerminalService
             return true;
         }
 
-        if (method != "GET" || !IsWebSocketUpgrade(headers))
+        if (method != "GET" || !WsFrameCodec.IsWebSocketUpgrade(headers))
         {
             string upgradeMsg = Localization.T(
                 "该路径需要 WebSocket GET 升级请求（Upgrade: websocket）",
@@ -150,16 +148,7 @@ public static class WsTerminalService
 
             try
             {
-                string accept = Convert.ToBase64String(
-                    SHA1.Create().ComputeHash(Encoding.ASCII.GetBytes(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
-                byte[] handshake = Encoding.ASCII.GetBytes(
-                    "HTTP/1.1 101 Switching Protocols\r\n" +
-                    "Upgrade: websocket\r\n" +
-                    "Connection: Upgrade\r\n" +
-                    $"Sec-WebSocket-Accept: {accept}\r\n" +
-                    "\r\n");
-                stream.Write(handshake, 0, handshake.Length);
-                stream.Flush();
+                WsFrameCodec.WriteHandshakeResponse(stream, wsKey);
             }
             catch (Exception ex)
             {
@@ -261,46 +250,12 @@ public static class WsTerminalService
         }, null, SweepIntervalMs, SweepIntervalMs);
     }
 
-    private static bool IsWebSocketUpgrade(Dictionary<string, string> headers)
-    {
-        bool upgrade = headers.TryGetValue("Upgrade", out var up) &&
-                       up.IndexOf("websocket", StringComparison.OrdinalIgnoreCase) >= 0;
-        bool connection = headers.TryGetValue("Connection", out var conn) &&
-                          conn.IndexOf("upgrade", StringComparison.OrdinalIgnoreCase) >= 0;
-        return upgrade && connection;
-    }
-
     private static void WriteHttpJson(Stream stream, int code, string message, object? data = null, string? errorCode = null)
     {
         try
         {
-            string json = JsonConvert.SerializeObject(new ControlResponse
-            {
-                success = false,
-                message = message,
-                data = data,
-                code = errorCode ?? Localization.ErrorCodeFor(code, message),
-            });
-            byte[] body = Encoding.UTF8.GetBytes(json);
-            string reason = code switch
-            {
-                400 => "Bad Request",
-                401 => "Unauthorized",
-                403 => "Forbidden",
-                404 => "Not Found",
-                429 => "Too Many Requests",
-                500 => "Internal Server Error",
-                503 => "Service Unavailable",
-                _ => "Error",
-            };
-            byte[] head = Encoding.ASCII.GetBytes(
-                $"HTTP/1.1 {code} {reason}\r\n" +
-                "Content-Type: application/json; charset=utf-8\r\n" +
-                $"Content-Length: {body.Length}\r\n" +
-                "Connection: close\r\n\r\n");
-            stream.Write(head, 0, head.Length);
-            stream.Write(body, 0, body.Length);
-            stream.Flush();
+            string resolvedCode = errorCode ?? Localization.ErrorCodeFor(code, ErrorMessageSanitizer.SanitizeForClient(message));
+            HttpServer.SendJsonPublic(stream, code, HttpServer.ErrPublic(message, resolvedCode, data));
         }
         catch
         {
@@ -800,14 +755,19 @@ public static class WsTerminalService
 
         private void SendCloseFrame(int code, string reason)
         {
-            string safeReason = reason ?? "";
-            byte[] reasonBytes = Encoding.UTF8.GetBytes(safeReason);
-            int copyLen = Math.Min(reasonBytes.Length, 120);
-            byte[] payload = new byte[2 + copyLen];
-            payload[0] = (byte)(code >> 8);
-            payload[1] = (byte)(code & 0xFF);
-            Array.Copy(reasonBytes, 0, payload, 2, copyLen);
-            TrySendFrame(0x8, payload);
+            if (!_socketClosed)
+            {
+                try
+                {
+                    byte[] frame = WsFrameCodec.EncodeCloseFrame(code, reason);
+                    lock (_sendLock)
+                    {
+                        _stream.Write(frame, 0, frame.Length);
+                        _stream.Flush();
+                    }
+                }
+                catch { /* 对端已断开忽略 */ }
+            }
             _socketClosed = true;
         }
 
@@ -817,7 +777,7 @@ public static class WsTerminalService
                 return;
             try
             {
-                byte[] frame = EncodeFrame(opcode, payload);
+                byte[] frame = WsFrameCodec.EncodeFrame(opcode, payload);
                 lock (_sendLock)
                 {
                     _stream.Write(frame, 0, frame.Length);
@@ -830,53 +790,6 @@ public static class WsTerminalService
             }
         }
 
-        private int ReadExact(byte[] buf, int count)
-        {
-            int off = 0;
-            while (off < count)
-            {
-                int n;
-                try { n = _stream.Read(buf, off, count - off); }
-                catch { return -1; }
-                if (n <= 0) return -1;
-                off += n;
-            }
-            return count;
-        }
-
-        private static byte[] EncodeFrame(int opcode, byte[] payload)
-        {
-            byte[] header;
-            int off;
-            if (payload.Length < 126)
-            {
-                header = new byte[2];
-                header[0] = (byte)(0x80 | opcode);
-                header[1] = (byte)payload.Length;
-                off = 2;
-            }
-            else if (payload.Length < 65536)
-            {
-                header = new byte[4];
-                header[0] = (byte)(0x80 | opcode);
-                header[1] = 126;
-                header[2] = (byte)(payload.Length >> 8);
-                header[3] = (byte)(payload.Length & 0xFF);
-                off = 4;
-            }
-            else
-            {
-                header = new byte[10];
-                header[0] = (byte)(0x80 | opcode);
-                header[1] = 127;
-                long l = payload.Length;
-                for (int i = 0; i < 8; i++) header[9 - i] = (byte)(l >> (8 * i));
-                off = 10;
-            }
-            byte[] full = new byte[off + payload.Length];
-            Array.Copy(header, full, off);
-            Array.Copy(payload, 0, full, off, payload.Length);
-            return full;
-        }
+        private int ReadExact(byte[] buf, int count) => WsFrameCodec.ReadExact(_stream, buf, count);
     }
 }

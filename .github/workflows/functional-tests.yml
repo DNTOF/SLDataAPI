@@ -6,7 +6,7 @@
 # 不下载游戏程序集、LabAPI、Unity，不使用签名密钥或真实 token。
 # 本仓库的 Actions 策略只允许 DNTOF 拥有的 action，因此这里不用 actions/*。
 # 可下载的 TRX 制品要等所有者允许官方 artifact action 之后才能保留。
-# installer 与 config-studio 作业编译并测试后，用仓库内脚本保留安装器和配置助手文件。
+# installer 与 config-studio 作业编译并测试后，用本仓库本地 action 保留安装器和配置助手文件。
 # 这些文件是工作流制品，不是 GitHub Release 附件。CI 安装器使用占位载荷，不能当作正式离线包。
 name: 功能逻辑测试
 
@@ -433,9 +433,14 @@ jobs:
           cp installer/target/release/SLDataAPI-Setup-Offline "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline"
           cp installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline.exe"
           chmod 0755 "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline"
-          python3 .github/scripts/retain_workflow_files.py --name installer-assets \
-            "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline" \
-            "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline.exe"
+
+      - name: 保留安装器制品
+        uses: ./.github/actions/retain-workflow-files
+        with:
+          name: installer-assets
+          files: |
+            ${{ runner.temp }}/installer-assets/SLDataAPI-Setup-Offline
+            ${{ runner.temp }}/installer-assets/SLDataAPI-Setup-Offline.exe
 
   config-studio:
     name: 配置助手
@@ -493,9 +498,15 @@ jobs:
             cd "${RUNNER_TEMP}/setting-preview"
             sha256sum Setting Setting.exe | tee SHA256SUMS.txt
           )
-          python3 .github/scripts/retain_workflow_files.py --name setting-assets \
-            "${RUNNER_TEMP}/setting-preview/Setting" \
-            "${RUNNER_TEMP}/setting-preview/Setting.exe"
+
+      - name: 保留配置助手制品
+        uses: ./.github/actions/retain-workflow-files
+        with:
+          name: setting-assets
+          files: |
+            ${{ runner.temp }}/setting-preview/Setting
+            ${{ runner.temp }}/setting-preview/Setting.exe
+            ${{ runner.temp }}/setting-preview/SHA256SUMS.txt
 
   ci-gate:
     name: CI 汇总门禁

@@ -102,7 +102,7 @@ def main() -> int:
     token = os.environ.get("ACTIONS_RUNTIME_TOKEN", "").strip()
     results_url = os.environ.get("ACTIONS_RESULTS_URL", "").strip()
     if not token or not results_url:
-        fail("当前不在 GitHub Actions 作业中，未能保留制品。")
+        fail("当前步骤没有制品上传凭据，未能保留制品。")
 
     files = [Path(item) for item in args.files]
     missing = [str(path) for path in files if not path.is_file()]

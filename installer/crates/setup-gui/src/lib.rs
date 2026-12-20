@@ -16,6 +16,8 @@ use setup_core::i18n::Lang;
 use setup_core::install::{self, InstallProgress, InstallRequest};
 use setup_core::wizard::{Step, WizardState};
 
+mod icon;
+
 const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
 const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
 const MUTED: Color32 = Color32::from_rgb(168, 168, 168);
@@ -29,7 +31,8 @@ pub fn run(edition: Edition, options: CliOptions, embedded: Option<&'static [u8]
             .with_min_inner_size([1080.0, 700.0])
             .with_decorations(false)
             .with_maximized(true)
-            .with_title("SLDataAPI Setup Offline"),
+            .with_title("SLDataAPI Setup Offline")
+            .with_icon(icon::window_icon()),
         ..Default::default()
     };
     eframe::run_native(

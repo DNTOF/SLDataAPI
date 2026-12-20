@@ -18,7 +18,9 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
   libxkbcommon-dev \
   libxkbcommon-x11-dev \
   libwayland-dev \
-  libssl-dev
+  libssl-dev \
+  osslsigncode \
+  icoutils
 
 if ! command -v rustup >/dev/null 2>&1; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal

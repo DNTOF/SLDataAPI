@@ -31,6 +31,8 @@ cp target/release/sldataapi-studio-tui bin-artifacts/Setting
 cargo build --release -p studio-gui --target x86_64-pc-windows-gnu
 cp target/x86_64-pc-windows-gnu/release/sldataapi-studio-gui.exe bin-artifacts/Setting.exe
 
+Windows 配置助手可执行文件嵌入黑白图标 `config-studio/assets/icons/setting.ico`，图形窗口也使用同一图标。Authenticode 签名规则与安装器相同：没有合适的代码签名证书时，文件保持未签名。
+
 # 界面语言：默认按 SLDataAPI/config.yml 的 language，其次系统语言；可用 --lang zh|en 指定。
 # 运行中切换：桌面 GUI 点击顶部「中 / EN」，终端 TUI 按 L。
 

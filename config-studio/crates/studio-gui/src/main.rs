@@ -6,6 +6,7 @@
 
 mod app;
 mod fonts;
+mod icon;
 mod theme;
 
 use std::path::PathBuf;
@@ -152,7 +153,8 @@ fn main() -> ExitCode {
         viewport: egui::ViewportBuilder::default()
             .with_title("SLDataAPI Config Studio")
             .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([960.0, 600.0]),
+            .with_min_inner_size([960.0, 600.0])
+            .with_icon(icon::window_icon()),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };

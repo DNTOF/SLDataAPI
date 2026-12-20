@@ -11,6 +11,8 @@ SPDX-License-Identifier: Apache-2.0
 
 界面字体包含 Barlow Condensed 与 Noto Sans，二者均为 SIL Open Font License。许可证文本位于 `installer/assets/fonts/`。
 
+Windows 安装器可执行文件嵌入黑白图标 `installer/assets/icons/setup.ico`，图形窗口也使用同一图标。Authenticode 签名只接受带 Code Signing 用途的证书，通过受保护环境变量 `AUTHENTICODE_PFX_PATH` 或 `AUTHENTICODE_PFX_BASE64` 以及 `AUTHENTICODE_PFX_PASSWORD` 提供。没有合适证书时，签名步骤会明确报告未签名。服务器 TLS 证书不能用于文件签名。
+
 安装器会：
 
 1. 先在默认位置查找 LabAPI（Windows：`%APPDATA%\SCP Secret Laboratory\LabAPI`；Linux：`~/.config/SCP Secret Laboratory/LabAPI`）。找到后，图形界面和终端界面都跳过填写目录。找不到时才显示填写页，并且必须填写绝对路径
@@ -46,7 +48,7 @@ python3 installer/prepare_payload.py
 cargo build --release --manifest-path installer/Cargo.toml -p setup-offline
 ```
 
-GitHub Actions 在缺少游戏程序集、无法重编插件 DLL 时，会运行 `python3 installer/prepare_ci_payload.py` 生成仅供编译和安装流程测试的占位载荷，并继续记录 `companion-sources.json` 中的固定修订。占位载荷不能当作正式发布包。
+GitHub Actions 在缺少游戏程序集、无法重编插件 DLL 时，会运行 `python3 installer/prepare_ci_payload.py` 生成仅供编译和安装流程测试的占位载荷，并继续记录 `companion-sources.json` 中的固定修订。占位载荷不能当作正式发布包。正式离线安装包必须使用真实插件 DLL；构建脚本默认拒绝 `ci_stub` 占位载荷。
 
 `prepare_companions.py` 按 `companion-sources.json` 检出固定修订并构建伴随插件：EchoExpress 使用 `DNTOF/EchoExpress` 的 `cursor/fix-voicebridge-usage-race-088a` @ `c057b4a24ab7c189c9c2660378bd237e134762ea81f8ba6934f35f344cef2670`，HitINF 使用 `DNTOF/HitINF` 的 `wip/full-test-security-20261220` @ `872a04bbe2e55751db0ef752d9f13796401b30cda6a1683bd19ed14fd9785e14`。构建结果和实际使用的修订写入 `local-dlls/`。
 

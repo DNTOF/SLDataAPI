@@ -396,9 +396,14 @@ jobs:
         run: bash .github/scripts/ci_install_rust.sh
 
       - name: 准备离线载荷并测试安装器
+        env:
+          AUTHENTICODE_PFX_PATH: ${{ secrets.AUTHENTICODE_PFX_PATH }}
+          AUTHENTICODE_PFX_BASE64: ${{ secrets.AUTHENTICODE_PFX_BASE64 }}
+          AUTHENTICODE_PFX_PASSWORD: ${{ secrets.AUTHENTICODE_PFX_PASSWORD }}
         run: |
           set -euo pipefail
           source "${HOME}/.cargo/env"
+          export SLDATAAPI_ALLOW_CI_STUB=1
           python3 installer/prepare_ci_payload.py
           python3 installer/verify.py
           cargo test --manifest-path installer/Cargo.toml -p setup-core --target x86_64-pc-windows-gnu --locked --offline --no-run || cargo test --manifest-path installer/Cargo.toml -p setup-core --target x86_64-pc-windows-gnu --locked --no-run
@@ -412,6 +417,16 @@ jobs:
           if subsystem != 2:
               raise SystemExit(f"Windows 安装器 PE subsystem 应为 2，实际为 {subsystem}")
           print(f"Windows 安装器已生成，PE subsystem={subsystem}")
+          PY
+          python3 .github/scripts/inspect_pe_icon.py installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe
+          wrestool -l installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe
+          python3 .github/scripts/sign_authenticode.py installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe
+          python3 - << 'PY'
+          import os
+          from pathlib import Path
+          manifest = Path("installer/payload/manifest.json").read_text(encoding="utf-8")
+          if '"ci_stub": true' in manifest:
+              print("当前 CI 使用占位载荷，只用于编译和测试，不能当作正式离线安装包。")
           PY
 
   config-studio:
@@ -446,6 +461,10 @@ jobs:
         run: bash .github/scripts/ci_install_rust.sh
 
       - name: 测试并编译配置助手
+        env:
+          AUTHENTICODE_PFX_PATH: ${{ secrets.AUTHENTICODE_PFX_PATH }}
+          AUTHENTICODE_PFX_BASE64: ${{ secrets.AUTHENTICODE_PFX_BASE64 }}
+          AUTHENTICODE_PFX_PASSWORD: ${{ secrets.AUTHENTICODE_PFX_PASSWORD }}
         run: |
           set -euo pipefail
           source "${HOME}/.cargo/env"
@@ -455,6 +474,9 @@ jobs:
           ./config-studio/target/release/sldataapi-studio-gui --check --demo
           cargo build --release --manifest-path config-studio/Cargo.toml -p studio-tui --target x86_64-pc-windows-gnu --locked
           cargo build --release --manifest-path config-studio/Cargo.toml -p studio-gui --target x86_64-pc-windows-gnu --locked
+          python3 .github/scripts/inspect_pe_icon.py config-studio/target/x86_64-pc-windows-gnu/release/sldataapi-studio-gui.exe
+          wrestool -l config-studio/target/x86_64-pc-windows-gnu/release/sldataapi-studio-gui.exe
+          python3 .github/scripts/sign_authenticode.py config-studio/target/x86_64-pc-windows-gnu/release/sldataapi-studio-gui.exe
           mkdir -p "${RUNNER_TEMP}/setting-preview"
           cp config-studio/target/release/sldataapi-studio-tui "${RUNNER_TEMP}/setting-preview/Setting"
           cp config-studio/target/x86_64-pc-windows-gnu/release/sldataapi-studio-gui.exe "${RUNNER_TEMP}/setting-preview/Setting.exe"

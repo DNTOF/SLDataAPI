@@ -128,9 +128,10 @@ def main() -> int:
 
     loaded = load_pfx()
     if loaded is None:
-        print("未提供 Authenticode 代码签名证书。")
+        print("未提供 Authenticode 代码签名证书，已跳过签名。")
         print("缺少的材料：AUTHENTICODE_PFX_PATH 或 AUTHENTICODE_PFX_BASE64，以及 AUTHENTICODE_PFX_PASSWORD。")
         print("证书必须带 Code Signing 用途，且不能是 sld_tls.pfx。")
+        print("当前构建不能向 GitHub secret 写入证书，因此这些可执行文件保持未签名。")
         for item in args.exe:
             path = Path(item)
             signed = pe_has_certificate_table(path)

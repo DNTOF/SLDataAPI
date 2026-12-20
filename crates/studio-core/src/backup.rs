@@ -8,9 +8,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
-use crate::StudioResult;
+use crate::{StudioError, StudioResult};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn reject_if_symlink(path: &Path) -> StudioResult<()> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(StudioError::OperationNotAllowed(format!(
+                "拒绝读写符号链接目标：{}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Metadata describing a single `.bak` backup file on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,8 +57,10 @@ pub fn write_with_backup_for_file(
 ) -> StudioResult<Option<BackupEntry>> {
     let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
+        reject_if_symlink(parent)?;
         fs::create_dir_all(parent)?;
     }
+    reject_if_symlink(target_path)?;
 
     let backup_entry = if target_path.is_file() {
         let base_name = target_path
@@ -55,8 +69,9 @@ pub fn write_with_backup_for_file(
             .unwrap_or("config.yml");
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
         let (backup_path, timestamp_label) = allocate_backup_path(parent, base_name, &stamp);
-        fs::copy(target_path, &backup_path)?;
-        let size_bytes = fs::metadata(&backup_path).map(|m| m.len()).unwrap_or(0);
+        let existing_bytes = fs::read(target_path)?;
+        atomic_write_bytes(&backup_path, &existing_bytes)?;
+        let size_bytes = existing_bytes.len() as u64;
         let file_name = backup_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -78,11 +93,14 @@ pub fn write_with_backup_for_file(
 }
 
 /// Writes `bytes` atomically to `target_path` using a sibling temporary file and rename.
+/// Refuses symbolic link targets and restricts file permissions to owner-only (`0600`) on Unix.
 pub(crate) fn atomic_write_bytes(target_path: &Path, bytes: &[u8]) -> StudioResult<()> {
     let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
+        reject_if_symlink(parent)?;
         fs::create_dir_all(parent)?;
     }
+    reject_if_symlink(target_path)?;
 
     let base_name = target_path
         .file_name()
@@ -95,6 +113,7 @@ pub(crate) fn atomic_write_bytes(target_path: &Path, bytes: &[u8]) -> StudioResu
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
+        reject_if_symlink(target_path)?;
         replace_file(&temp_path, target_path)?;
         Ok(())
     })();
@@ -107,7 +126,14 @@ pub(crate) fn atomic_write_bytes(target_path: &Path, bytes: &[u8]) -> StudioResu
 }
 
 fn open_unique_temp(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
 }
 
 fn allocate_temp_path(parent: &Path, base_name: &str) -> PathBuf {
@@ -179,6 +205,12 @@ pub fn list_backups(configs_dir: &Path, file_id: &str, rel_path: &str) -> Vec<Ba
     let mut entries = Vec::new();
     for item in read_dir.filter_map(Result::ok) {
         let path = item.path();
+        if fs::symlink_metadata(&path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            continue;
+        }
         if !path.is_file() {
             continue;
         }
@@ -227,6 +259,7 @@ pub(crate) fn parse_timestamp_sort_key(label: &str) -> (&str, u64) {
 
 /// Reads the full UTF-8 content of a `.bak` backup file for preview or rollback.
 pub fn read_backup(path: &Path) -> StudioResult<String> {
+    reject_if_symlink(path)?;
     Ok(fs::read_to_string(path)?)
 }
 
@@ -290,5 +323,35 @@ mod tests {
         // Newest backup (v2) must come first.
         assert_eq!(list[0].backup_path, b2.backup_path);
         assert_eq!(list[1].backup_path, b1.backup_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_and_read_reject_symlinks_and_set_owner_only_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = TempDir::new("sec");
+        let target = tmp.path().join("SLDataAPI").join("config.yml");
+        let _ = write_with_backup_for_file("sldata", &target, "verify_token: secret\n").unwrap();
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let b1 = write_with_backup_for_file("sldata", &target, "verify_token: secret2\n")
+            .unwrap()
+            .expect("backup");
+        let bak_mode = fs::metadata(&b1.backup_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(bak_mode, 0o600);
+
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, "intact").unwrap();
+        let sym = tmp.path().join("SLDataAPI").join("apikey.config");
+        symlink(&victim, &sym).unwrap();
+        assert!(write_with_backup_for_file("apikey", &sym, "overwrite").is_err());
+        assert!(read_backup(&sym).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "intact");
     }
 }

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -235,6 +235,71 @@ fn hash_file_if_reasonable(path: &Path) -> Option<String> {
     Some(compute_sha256(&bytes))
 }
 
+/// Validates that a remote release asset name is a plain single filename (no path traversal,
+/// directory separators, drive prefixes, NUL bytes, or control characters).
+pub fn is_safe_asset_file_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 {
+        return false;
+    }
+    if name.contains('/') || name.contains('\\') || name.contains(':') || name.contains("..") {
+        return false;
+    }
+    if name.chars().any(|c| c.is_control() || c == '\0') {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+/// Validates that a GitHub repository identifier has strict `owner/name` syntax.
+pub fn is_valid_github_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    valid_part(owner) && valid_part(name)
+}
+
+/// Validates that a module/checksum download URL uses HTTPS and points exclusively to an
+/// official GitHub release download host (rejects plain HTTP, userinfo, and third-party hosts).
+pub fn is_allowed_github_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port != "443" {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    let host_lower = host.to_ascii_lowercase();
+    matches!(
+        host_lower.as_str(),
+        "github.com"
+            | "api.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
+
 /// Selects the best matching `.dll` or `.zip` release asset for `asset_prefix`
 /// and the auto-detected game version (`is_15`).
 pub fn select_release_asset<'a>(
@@ -246,6 +311,9 @@ pub fn select_release_asset<'a>(
     let mut best: Option<(i32, &ReleaseAsset)> = None;
 
     for asset in assets {
+        if !is_safe_asset_file_name(&asset.name) {
+            continue;
+        }
         let lower = asset.name.to_ascii_lowercase();
         if !lower.starts_with(&prefix_lower) {
             continue;
@@ -368,10 +436,18 @@ pub fn fetch_module_asset(env: &DetectedEnv, module: &ModuleSchema) -> StudioRes
         plugins_root.to_path_buf()
     };
 
+    if !is_valid_github_repo(&module.repo) {
+        return Err(StudioError::OperationNotAllowed(format!(
+            "模块仓库标识格式非法：{}",
+            module.repo
+        )));
+    }
+
     let api_url = format!("https://api.github.com/repos/{}/releases/latest", module.repo);
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
+        .redirects(5)
         .build();
 
     let release: GithubRelease = agent
@@ -390,6 +466,13 @@ pub fn fetch_module_asset(env: &DetectedEnv, module: &ModuleSchema) -> StudioRes
                 module.repo, release.tag_name, module.asset_prefix
             ))
         })?;
+
+    if !is_safe_asset_file_name(&asset.name) {
+        return Err(StudioError::OperationNotAllowed(format!(
+            "远端资产文件名包含非法路径字符：{}",
+            asset.name
+        )));
+    }
 
     let bytes = download_bytes(&agent, &asset.browser_download_url)?;
 
@@ -439,11 +522,24 @@ pub fn fetch_module_asset(env: &DetectedEnv, module: &ModuleSchema) -> StudioRes
 }
 
 fn download_bytes(agent: &ureq::Agent, url: &str) -> StudioResult<Vec<u8>> {
+    if !is_allowed_github_https_url(url) {
+        return Err(StudioError::OperationNotAllowed(format!(
+            "拒绝从非官方 HTTPS 地址下载资产：{url}"
+        )));
+    }
+
     let response = agent
         .get(url)
         .set("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| StudioError::Network(format!("下载 {url} 失败：{e}")))?;
+
+    let final_url = response.get_url().to_string();
+    if !is_allowed_github_https_url(&final_url) {
+        return Err(StudioError::OperationNotAllowed(format!(
+            "拒绝重定向到非官方 HTTPS 地址：{final_url}"
+        )));
+    }
 
     let mut buffer = Vec::new();
     response
@@ -596,5 +692,47 @@ mod tests {
 
         let sha = select_checksum_asset(&assets, &pick15.name).unwrap();
         assert_eq!(sha.name, "SLDataAPI.Module.Replay-15.0.dll.sha256");
+    }
+
+    #[test]
+    fn remote_asset_name_repo_and_download_url_guards_reject_unsafe_inputs() {
+        assert!(is_safe_asset_file_name("SLDataAPI.Module.Replay-15.0.dll"));
+        assert!(!is_safe_asset_file_name("../evil.dll"));
+        assert!(!is_safe_asset_file_name("SLDataAPI.Module.Replay/../../evil.dll"));
+        assert!(!is_safe_asset_file_name("sub\\SLDataAPI.Module.Replay.dll"));
+        assert!(!is_safe_asset_file_name("C:evil.dll"));
+        assert!(!is_safe_asset_file_name("evil\0.dll"));
+
+        assert!(is_valid_github_repo("DNTOF/SLDataAPI"));
+        assert!(!is_valid_github_repo("DNTOF/SLDataAPI/extra"));
+        assert!(!is_valid_github_repo("../evil"));
+        assert!(!is_valid_github_repo("DNTOF/.."));
+
+        assert!(is_allowed_github_https_url(
+            "https://github.com/DNTOF/SLDataAPI/releases/download/v1/a.dll"
+        ));
+        assert!(is_allowed_github_https_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/foo"
+        ));
+        assert!(!is_allowed_github_https_url(
+            "http://github.com/DNTOF/SLDataAPI/releases/download/v1/a.dll"
+        ));
+        assert!(!is_allowed_github_https_url(
+            "https://evil.example.com/a.dll"
+        ));
+        assert!(!is_allowed_github_https_url(
+            "https://github.com@evil.example.com/a.dll"
+        ));
+        assert!(!is_allowed_github_https_url(
+            "https://github.com:8443/DNTOF/SLDataAPI/a.dll"
+        ));
+
+        let traversal_assets = vec![ReleaseAsset {
+            name: "SLDataAPI.Module.Replay/../../pwn.dll".into(),
+            browser_download_url: "https://github.com/DNTOF/SLDataAPI/releases/download/v1/pwn.dll"
+                .into(),
+            size: 10,
+        }];
+        assert!(select_release_asset(&traversal_assets, "SLDataAPI.Module.Replay", true).is_none());
     }
 }

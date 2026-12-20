@@ -19,6 +19,8 @@ setup-core = { path = "../setup-core" }
 setup-gui = { path = "../setup-gui" }
 setup-tui = { path = "../setup-tui" }
 
+[build-dependencies]
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(embedded_payload)'] }

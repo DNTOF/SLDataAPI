@@ -14,7 +14,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Gauge, Paragraph};
@@ -71,23 +71,28 @@ fn run_loop(
     let mut reveal = 0usize;
     let mut pending_done: Option<setup_core::install::InstallResult> = None;
     let mut install_started = Instant::now();
+    let mut shown_progress = 0.0f32;
+    let mut progress_files: Vec<String> = Vec::new();
 
     loop {
         let dt = last.elapsed().as_secs_f32();
         last = Instant::now();
-        anim = (anim + dt * 1.6).min(1.0);
+        anim = (anim + dt * 1.8).min(1.0);
 
         let mut finished = false;
         if let Some(channel) = &rx {
             while let Ok(msg) = channel.try_recv() {
                 match msg {
                     InstallMsg::Progress(p) => {
-                        state.progress_label = p.label;
+                        state.progress_label = p.label.clone();
                         state.progress_ratio = if p.total == 0 {
                             0.0
                         } else {
                             p.current as f32 / p.total as f32
                         };
+                        if !progress_files.iter().any(|name| name == &p.label) {
+                            progress_files.push(p.label);
+                        }
                     }
                     InstallMsg::Done(Ok(result)) => {
                         pending_done = Some(result);
@@ -105,8 +110,16 @@ fn run_loop(
         if finished {
             rx = None;
         }
+        if state.step == Step::Install {
+            let target = if pending_done.is_some() {
+                1.0
+            } else {
+                state.progress_ratio.max(0.06)
+            };
+            shown_progress += (target - shown_progress) * 0.08;
+        }
         if let Some(result) = pending_done.take() {
-            if install_started.elapsed() >= Duration::from_millis(700) {
+            if install_started.elapsed() >= Duration::from_millis(2000) && shown_progress >= 0.98 {
                 state.result = Some(result);
                 state.step = Step::Done;
                 reveal = 0;
@@ -117,7 +130,7 @@ fn run_loop(
         }
         if state.step == Step::Done {
             if let Some(result) = &state.result {
-                if reveal < result.checklist.len() && anim > 0.12 {
+                if reveal < result.checklist.len() && anim > 0.08 {
                     reveal += 1;
                     anim = 0.0;
                 }
@@ -125,10 +138,20 @@ fn run_loop(
         }
 
         terminal
-            .draw(|frame| draw(frame, &state, cursor, anim, reveal))
+            .draw(|frame| {
+                draw(
+                    frame,
+                    &state,
+                    cursor,
+                    anim,
+                    reveal,
+                    shown_progress,
+                    &progress_files,
+                )
+            })
             .map_err(|e| e.to_string())?;
 
-        if event::poll(Duration::from_millis(50)).map_err(|e| e.to_string())? {
+        if event::poll(Duration::from_millis(40)).map_err(|e| e.to_string())? {
             if let Event::Key(key) = event::read().map_err(|e| e.to_string())? {
                 if key.kind != KeyEventKind::Press {
                     continue;
@@ -165,6 +188,8 @@ fn run_loop(
                         Step::Review => {
                             start_install(&mut state, &options, embedded, &mut rx);
                             install_started = Instant::now();
+                            shown_progress = 0.0;
+                            progress_files.clear();
                             anim = 0.0;
                         }
                         Step::Done => break,
@@ -219,6 +244,7 @@ fn start_install(
     let (tx, channel) = mpsc::channel();
     *rx = Some(channel);
     state.step = Step::Install;
+    state.progress_label = "SLDataAPI.dll".into();
     thread::spawn(move || {
         let mut source = match cli::create_source(edition, &options, embedded) {
             Ok(s) => s,
@@ -246,7 +272,15 @@ fn start_install(
     });
 }
 
-fn draw(frame: &mut ratatui::Frame, state: &WizardState, cursor: usize, anim: f32, reveal: usize) {
+fn draw(
+    frame: &mut ratatui::Frame,
+    state: &WizardState,
+    cursor: usize,
+    anim: f32,
+    reveal: usize,
+    shown_progress: f32,
+    progress_files: &[String],
+) {
     let area = frame.area();
     frame.render_widget(
         Block::default().style(Style::default().bg(Color::Black).fg(Color::White)),
@@ -255,73 +289,160 @@ fn draw(frame: &mut ratatui::Frame, state: &WizardState, cursor: usize, anim: f3
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
-            Constraint::Min(8),
+            Constraint::Length(5),
+            Constraint::Min(10),
             Constraint::Length(3),
         ])
         .split(area);
 
-    let title = match state.edition {
-        Edition::Offline => state.lang.t("SLDataAPI  离线安装", "SLDataAPI  Offline setup"),
-        Edition::Online => state.lang.t("SLDataAPI  在线安装", "SLDataAPI  Online setup"),
-    };
-    frame.render_widget(
-        Paragraph::new(title)
-            .style(Style::default().fg(Color::White).bg(Color::Black).add_modifier(Modifier::BOLD))
-            .block(
-                Block::default()
-                    .borders(Borders::BOTTOM)
-                    .border_style(Style::default().fg(Color::DarkGray).bg(Color::Black))
-                    .style(Style::default().bg(Color::Black)),
-            ),
-        chunks[0],
-    );
+    draw_header(frame, chunks[0], state);
+    draw_body(frame, chunks[1], state, cursor, anim, reveal, shown_progress, progress_files);
+    draw_footer(frame, chunks[2], state, shown_progress);
+}
 
+fn draw_header(frame: &mut ratatui::Frame, area: Rect, state: &WizardState) {
+    let edition = match state.edition {
+        Edition::Offline => state.lang.t("离线安装", "OFFLINE SETUP"),
+        Edition::Online => state.lang.t("在线安装", "ONLINE SETUP"),
+    };
+    let steps = [
+        state.lang.t("开始", "START"),
+        state.lang.t("定位", "LOCATE"),
+        state.lang.t("作用域", "SCOPE"),
+        state.lang.t("组件", "COMPONENTS"),
+        state.lang.t("确认", "REVIEW"),
+        state.lang.t("安装", "INSTALL"),
+        state.lang.t("完成", "DONE"),
+    ];
+    let mut rail = String::new();
+    for (i, label) in steps.iter().enumerate() {
+        if i > 0 {
+            rail.push_str("   ");
+        }
+        rail.push_str(&format!("{:02} {label}", i + 1));
+    }
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "  SLDATAAPI",
+                Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("    "),
+            Span::styled(edition, Style::default().fg(Color::Gray)),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {rail}"),
+            Style::default().fg(Color::White),
+        )),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .borders(Borders::BOTTOM)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .style(Style::default().bg(Color::Black).fg(Color::White)),
+        ),
+        area,
+    );
+}
+
+fn draw_body(
+    frame: &mut ratatui::Frame,
+    area: Rect,
+    state: &WizardState,
+    cursor: usize,
+    anim: f32,
+    reveal: usize,
+    shown_progress: f32,
+    progress_files: &[String],
+) {
+    let pad_x = 4 + ((1.0 - anim) * 3.0) as usize;
+    let pad = " ".repeat(pad_x);
     let mut lines = Vec::new();
-    let indent = ((1.0 - anim) * 2.0) as usize;
-    let pad = " ".repeat(indent);
+    lines.push(Line::from(""));
     if let Some(err) = &state.error {
         lines.push(Line::from(Span::styled(
             format!("{pad}{err}"),
-            Style::default().fg(Color::White).bg(Color::Black),
+            Style::default().fg(Color::White),
         )));
         lines.push(Line::from(""));
     }
     match state.step {
         Step::Welcome => {
-            lines.push(Line::from(format!(
-                "{pad}{}",
-                state.lang.t("初始安装", "Initial setup")
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("初始安装", "INITIAL SETUP")),
+                Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
             )));
-            lines.push(Line::from(format!(
-                "{pad}{}",
-                state
-                    .lang
-                    .t("定位 LabAPI，选择作用域与组件。", "Locate LabAPI, then choose scope and components.")
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{pad}{}",
+                    state.lang.t(
+                        "把当前构建写入 LabAPI，并准备初始配置。",
+                        "Write the current build into LabAPI and prepare the initial config."
+                    )
+                ),
+                Style::default().fg(Color::Gray),
             )));
+            lines.push(Line::from(""));
+            for text in [
+                state.lang.t("01   定位 LabAPI 目录", "01   LOCATE THE LABAPI DIRECTORY"),
+                state.lang.t("02   选择作用域", "02   CHOOSE SCOPE"),
+                state.lang.t("03   选择模块与伴随插件", "03   SELECT MODULES AND COMPANIONS"),
+                state.lang.t("04   校验后写入", "04   VERIFY, THEN WRITE"),
+                state.lang.t("05   重启后检查", "05   CHECK AFTER RESTART"),
+            ] {
+                lines.push(Line::from(format!("{pad}{text}")));
+                lines.push(Line::from(""));
+            }
         }
         Step::Locate => {
-            lines.push(Line::from(format!(
-                "{pad}{}",
-                state.lang.t("LabAPI 目录", "LabAPI directory")
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("定位目录", "LOCATE")),
+                Style::default().add_modifier(Modifier::BOLD),
             )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("填写 LabAPI 根目录。", "Enter the LabAPI root directory.")),
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(""));
             lines.push(Line::from(format!("{pad}> {}", state.labapi_input)));
         }
         Step::Scope => {
-            lines.push(Line::from(format!(
-                "{pad}{}",
-                state.lang.t("作用域：global 或端口", "Scope: global or port")
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("服务器作用域", "SERVER SCOPE")),
+                Style::default().add_modifier(Modifier::BOLD),
             )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{pad}{}",
+                    state.lang.t("使用 global，或填写端口，例如 7777。", "Use global, or enter a port such as 7777.")
+                ),
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(""));
             lines.push(Line::from(format!("{pad}> {}", state.scope)));
         }
         Step::Components => {
-            lines.push(Line::from(format!(
-                "{pad}{}",
-                state.lang.t("空格选择，回车继续", "Space to toggle, Enter to continue")
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("模块与伴随插件", "COMPONENTS")),
+                Style::default().add_modifier(Modifier::BOLD),
             )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{pad}{}",
+                    state.lang.t("空格选择，回车继续。核心始终安装。", "Space to toggle, Enter to continue. The core is always installed.")
+                ),
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(""));
             for (i, component) in catalog::ALL.iter().skip(1).enumerate() {
                 let on = state.selected.iter().any(|s| s == component.id);
-                let mark = if on { "[x]" } else { "[ ]" };
+                let mark = if on { "[■]" } else { "[ ]" };
                 let name = if state.lang == Lang::Zh {
                     component.display_zh
                 } else {
@@ -332,36 +453,73 @@ fn draw(frame: &mut ratatui::Frame, state: &WizardState, cursor: usize, anim: f3
                 } else {
                     Style::default().fg(Color::White).bg(Color::Black)
                 };
-                lines.push(Line::from(Span::styled(format!("{pad}{mark} {name}"), style)));
+                lines.push(Line::from(Span::styled(
+                    format!("{pad}{mark}  {name}    {}", component.file_name),
+                    style,
+                )));
             }
         }
         Step::Review => {
-            lines.push(Line::from(format!("{pad}LabAPI  {}", state.labapi_input)));
-            lines.push(Line::from(format!(
-                "{pad}{}  {}",
-                state.lang.t("作用域", "Scope"),
-                state.scope
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("确认安装", "REVIEW")),
+                Style::default().add_modifier(Modifier::BOLD),
             )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!("{pad}LABAPI")));
+            lines.push(Line::from(format!("{pad}{}", state.labapi_input)));
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!("{pad}{}", state.lang.t("作用域", "SCOPE"))));
+            lines.push(Line::from(format!("{pad}{}", state.scope)));
+            lines.push(Line::from(""));
             lines.push(Line::from(format!(
                 "{pad}{}",
-                state.lang.t("回车开始安装", "Enter to install")
+                state.lang.t("回车开始安装。口令不会显示。", "Enter to install. The token is never shown.")
             )));
         }
         Step::Install => {
-            lines.push(Line::from(format!(
-                "{pad}{}",
-                state.lang.t("正在安装", "Installing")
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("正在安装", "INSTALLING")),
+                Style::default().add_modifier(Modifier::BOLD),
             )));
-            lines.push(Line::from(format!("{pad}{}", state.progress_label)));
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!("{pad}{:>3.0}%", shown_progress * 100.0)));
+            lines.push(Line::from(""));
+            let width = 42usize;
+            let filled = ((shown_progress.max(0.04)) * width as f32).round() as usize;
+            let bar = format!(
+                "{}{}",
+                "█".repeat(filled.min(width)),
+                "░".repeat(width.saturating_sub(filled.min(width)))
+            );
+            lines.push(Line::from(format!("{pad}{bar}")));
+            lines.push(Line::from(""));
+            let file = if state.progress_label.is_empty() {
+                "SLDataAPI.dll"
+            } else {
+                state.progress_label.as_str()
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{file}"),
+                Style::default().add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(""));
+            for name in progress_files.iter().rev().take(6) {
+                lines.push(Line::from(Span::styled(
+                    format!("{pad}{name}"),
+                    Style::default().fg(Color::Gray),
+                )));
+            }
         }
         Step::Done => {
-            lines.push(Line::from(format!(
-                "{pad}{}",
-                state.lang.t("安装完成", "Install complete")
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{}", state.lang.t("安装完成", "COMPLETE")),
+                Style::default().add_modifier(Modifier::BOLD),
             )));
+            lines.push(Line::from(""));
             if let Some(result) = &state.result {
                 for line in result.checklist.iter().take(reveal.max(1)) {
                     lines.push(Line::from(format!("{pad}{line}")));
+                    lines.push(Line::from(""));
                 }
             }
         }
@@ -369,26 +527,37 @@ fn draw(frame: &mut ratatui::Frame, state: &WizardState, cursor: usize, anim: f3
 
     frame.render_widget(
         Paragraph::new(lines).style(Style::default().fg(Color::White).bg(Color::Black)),
-        chunks[1],
+        area,
     );
+}
 
+fn draw_footer(frame: &mut ratatui::Frame, area: Rect, state: &WizardState, shown_progress: f32) {
     if state.step == Step::Install {
         frame.render_widget(
             Gauge::default()
-                .block(Block::default().borders(Borders::NONE))
+                .block(
+                    Block::default()
+                        .borders(Borders::TOP)
+                        .border_style(Style::default().fg(Color::DarkGray)),
+                )
                 .gauge_style(Style::default().fg(Color::White).bg(Color::DarkGray))
-                .ratio(state.progress_ratio.clamp(0.0, 1.0) as f64)
-                .label(""),
-            chunks[2],
+                .ratio(shown_progress.clamp(0.0, 1.0) as f64)
+                .label(format!("{:.0}%", shown_progress * 100.0)),
+            area,
         );
     } else {
         frame.render_widget(
             Paragraph::new(state.lang.t(
-                "Enter 继续   ← 返回   L 语言   Q 退出",
-                "Enter continue   Left back   L language   Q quit",
+                "  ENTER 继续     ← 返回     L 语言     Q 退出",
+                "  ENTER CONTINUE     LEFT BACK     L LANGUAGE     Q QUIT",
             ))
-            .style(Style::default().fg(Color::DarkGray).bg(Color::Black)),
-            chunks[2],
+            .style(Style::default().fg(Color::Gray).bg(Color::Black))
+            .block(
+                Block::default()
+                    .borders(Borders::TOP)
+                    .border_style(Style::default().fg(Color::DarkGray)),
+            ),
+            area,
         );
     }
 }

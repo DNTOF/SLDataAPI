@@ -41,10 +41,31 @@ fn create_labapi(root: &Path, scope: &str) -> PathBuf {
     labapi
 }
 
+fn complete_stub_files() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    vec![
+        ("core", "SLDataAPI.dll", fake_dll(1)),
+        ("danger", "modules/SLDataAPI.Module.DangerZone.dll", fake_dll(2)),
+        ("replay", "modules/SLDataAPI.Module.Replay.dll", fake_dll(3)),
+        ("map", "modules/SLDataAPI.Module.Map.dll", fake_dll(4)),
+        ("displaykit", "modules/SLDataAPI.Module.DisplayKit.dll", fake_dll(5)),
+        ("reports", "modules/SLDataAPI.Module.Reports.dll", fake_dll(6)),
+        ("slplayer", "modules/SLDataAPI.Module.SlPlayer.dll", fake_dll(7)),
+        ("webdav", "modules/SLDataAPI.Module.WebDav.dll", fake_dll(8)),
+        ("echo", "EchoExpress.dll", fake_dll(9)),
+        ("hitinf", "HitINF.dll", fake_dll(10)),
+    ]
+}
+
 fn write_payload(dir: &Path, files: &[(&str, &str, Vec<u8>)]) {
     fs::create_dir_all(dir).unwrap();
-    let mut manifest = Vec::new();
+    let mut merged = complete_stub_files();
     for (id, rel, bytes) in files {
+        if let Some(slot) = merged.iter_mut().find(|item| item.0 == *id) {
+            *slot = (*id, *rel, bytes.clone());
+        }
+    }
+    let mut manifest = Vec::new();
+    for (id, rel, bytes) in &merged {
         let path = dir.join(rel);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();

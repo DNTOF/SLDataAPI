@@ -144,8 +144,13 @@ impl OfflinePayloadSource {
                 },
             );
         }
-        if !entries.contains_key("core") {
-            return Err(Error::new("离线载荷必须包含核心 SLDataAPI.dll。"));
+        for component in catalog::ALL {
+            if !entries.contains_key(component.id) {
+                return Err(Error::new(format!(
+                    "离线载荷缺少组件：{}（{}）",
+                    component.display_zh, component.file_name
+                )));
+            }
         }
         Ok(Self { entries, files })
     }
@@ -251,20 +256,18 @@ fn try_local_sidecar() -> Option<OfflinePayloadSource> {
 
 impl PayloadSource for OnlinePayloadSource {
     fn get(&mut self, component: &Component, prefer15: bool) -> Result<VerifiedPayload> {
+        if let Some(local) = self.local.as_mut() {
+            if let Ok(payload) = local.get(component, prefer15) {
+                return Ok(payload);
+            }
+        }
         match self.fetch_remote(component, prefer15) {
             Ok(payload) => Ok(payload),
-            Err(remote_err) => {
-                if let Some(local) = self.local.as_mut() {
-                    if let Ok(payload) = local.get(component, prefer15) {
-                        return Ok(payload);
-                    }
-                }
-                Err(Error::new(format!(
-                    "{} 当前发布页没有可校验的 DLL，且本地也没有通过 SHA-256 的载荷。{}",
-                    component.display_zh,
-                    remote_err.message()
-                )))
-            }
+            Err(remote_err) => Err(Error::new(format!(
+                "{} 没有可用的当前构建资源。公开 GitHub 发布目前不能提供精简核心、仓内模块、EchoExpress 或 HitINF。请把完整且已校验的 payload 放在安装器旁，或改用离线安装器。{}",
+                component.display_zh,
+                remote_err.message()
+            ))),
         }
     }
 }
@@ -284,6 +287,11 @@ impl OnlinePayloadSource {
         let bytes = self.http.download(&asset.browser_download_url, http::MAX_ASSET_BYTES)?;
         if !catalog::looks_like_pe_dll(&bytes) {
             return Err(Error::new(format!("下载的 {} 不是有效的 DLL。", component.file_name)));
+        }
+        if component.kind == ComponentKind::Core && is_legacy_published_core(&bytes) {
+            return Err(Error::new(
+                "发布页上的 SLDataAPI.dll 是旧正式发布核心，不是当前精简构建，已拒绝安装。",
+            ));
         }
         let expected = self.resolve_expected_sha256(&release, asset)?;
         let sha = checksum::require_match(&bytes, &expected, component.file_name)?;
@@ -396,6 +404,11 @@ fn score_asset(lower: &str, component: &Component, prefer15: bool) -> i32 {
         score += 15;
     }
     score
+}
+
+fn is_legacy_published_core(bytes: &[u8]) -> bool {
+    const LEGACY_SHA256: &str = "4beb15fbc4a2eff70e28c0b664b09ad9d33026fc157d414a20ce924c12513c49";
+    bytes.len() == 973312 || checksum::sha256_hex(bytes) == LEGACY_SHA256
 }
 
 fn is_valid_repo(repo: &str) -> bool {

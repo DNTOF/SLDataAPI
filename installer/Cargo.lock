@@ -2910,6 +2910,7 @@ dependencies = [
  "setup-core",
  "setup-gui",
  "setup-tui",
+ "zip",
 ]
 
 [[package]]

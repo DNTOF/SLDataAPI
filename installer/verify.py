@@ -67,7 +67,14 @@ def write_payload(payload: Path) -> None:
     mapping = {
         "core": ("SLDataAPI.dll", fake_dll(1)),
         "danger": ("modules/SLDataAPI.Module.DangerZone.dll", fake_dll(2)),
+        "replay": ("modules/SLDataAPI.Module.Replay.dll", fake_dll(4)),
+        "map": ("modules/SLDataAPI.Module.Map.dll", fake_dll(5)),
+        "displaykit": ("modules/SLDataAPI.Module.DisplayKit.dll", fake_dll(6)),
+        "reports": ("modules/SLDataAPI.Module.Reports.dll", fake_dll(7)),
+        "slplayer": ("modules/SLDataAPI.Module.SlPlayer.dll", fake_dll(8)),
+        "webdav": ("modules/SLDataAPI.Module.WebDav.dll", fake_dll(9)),
         "echo": ("EchoExpress.dll", fake_dll(3)),
+        "hitinf": ("HitINF.dll", fake_dll(10)),
     }
     for cid, (rel, data) in mapping.items():
         dest = payload / rel
@@ -136,7 +143,34 @@ def start_server(mismatch: bool):
 
 
 def main() -> int:
-    run(["python3", str(INSTALLER / "prepare_payload.py")])
+    missing = run(["python3", str(INSTALLER / "prepare_payload.py"), "--from", "/tmp/sld-setup-missing-dlls"], check=False)
+    if missing.returncode == 0:
+        raise SystemExit("缺少组件时 prepare_payload.py 仍返回成功")
+    payload_zip = INSTALLER / "payload" / "payload.zip"
+    if not payload_zip.is_file():
+        raise SystemExit("缺少完整 payload.zip，请先用当前构建运行 prepare_payload.py")
+    import zipfile
+    with zipfile.ZipFile(payload_zip) as zf:
+        names = set(zf.namelist())
+    required = {
+        "SLDataAPI.dll",
+        "modules/SLDataAPI.Module.DangerZone.dll",
+        "modules/SLDataAPI.Module.Replay.dll",
+        "modules/SLDataAPI.Module.Map.dll",
+        "modules/SLDataAPI.Module.DisplayKit.dll",
+        "modules/SLDataAPI.Module.Reports.dll",
+        "modules/SLDataAPI.Module.SlPlayer.dll",
+        "modules/SLDataAPI.Module.WebDav.dll",
+        "EchoExpress.dll",
+        "HitINF.dll",
+        "manifest.json",
+    }
+    missing_names = sorted(required - names)
+    if missing_names:
+        raise SystemExit("离线载荷不完整: " + ", ".join(missing_names))
+    core_size = (INSTALLER / "payload" / "SLDataAPI.dll").stat().st_size
+    if core_size == 973312:
+        raise SystemExit("离线载荷打包了旧正式发布核心")
     run(["cargo", "test", "-p", "setup-core", "--offline"], check=False)
     # first build may need network for crates; retry without --offline
     run(["cargo", "test", "-p", "setup-core"])

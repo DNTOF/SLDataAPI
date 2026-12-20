@@ -14,7 +14,9 @@ SPDX-License-Identifier: Apache-2.0
 | `SLDataAPI-Setup-Offline` | 使用安装包内的插件文件完成初始安装，不下载插件 DLL |
 | `SLDataAPI-Setup-Online` | 体积更小；从发布页拉取所需 DLL，核对 SHA-256 后再执行同一套初始安装 |
 
-界面是自定义黑白界面，不使用系统原生对话框。有图形环境时使用桌面窗口；Linux 经 SSH 管理时使用同一套黑白终端界面。中英文可切换。步骤切换使用短淡入，安装时显示细进度条，完成后停留片刻再进入检查清单。校验失败会立刻显示错误，不会被过渡动画盖住。
+界面是自定义黑白全窗口界面，不使用系统原生对话框。有图形环境时使用桌面窗口；Linux 经 SSH 管理时使用同一套黑白终端界面。中英文可切换。标题使用大号无衬线字，按钮为细白描边，步骤切换带淡入和位移，背景有克制的细线移动，安装时显示明显的进度动画和当前文件名。校验失败会立刻显示错误，不会被过渡动画盖住。
+
+界面字体包含 Barlow Condensed 与 Noto Sans，二者均为 SIL Open Font License。许可证文本位于 `installer/assets/fonts/`。
 
 两个版本都会：
 
@@ -39,7 +41,7 @@ SPDX-License-Identifier: Apache-2.0
 - 缺少或不匹配 SHA-256 时拒绝安装，不留下目标 DLL
 - 不把安装逻辑或载荷打进 `SLDataAPI.dll`
 
-当前公开的 SLDataAPI 正式发布提供核心 DLL。仓内模块与 EchoExpress / HitINF 若尚未出现在对应发布页，在线安装器会先查找安装器旁经过 SHA-256 校验的本地 `payload/`；两边都没有时明确失败，不会安装未校验文件。
+当前公开的 SLDataAPI 正式发布仍是旧核心，且不包含仓内模块。EchoExpress 与 HitINF 目前没有可用的 latest 发布。在线安装器因此优先读取安装器旁经过 SHA-256 校验的完整 `payload/`。若发布页返回旧核心，或组件缺失且本地也没有对应载荷，安装会明确失败，不会安装未校验文件。
 
 ## 构建
 
@@ -50,7 +52,9 @@ python3 installer/prepare_payload.py
 cargo build --release --manifest-path installer/Cargo.toml
 ```
 
-`prepare_payload.py` 会优先使用本地 DLL；若没有本地核心文件，则下载已发布的 `SLDataAPI.dll` 并核对 SHA-256 后嵌入离线安装器。
+`prepare_payload.py` 只接受当前源码构建出的核心、七个仓内模块、EchoExpress 与 HitINF。缺少任一文件即失败。不会下载旧正式发布的 `SLDataAPI.dll`。
+
+在线安装器优先使用安装器旁经过 SHA-256 校验的完整 `payload/`。当前公开 GitHub 发布不能提供这些精简组件；若本地载荷也没有，安装会明确失败。
 
 ## 使用
 

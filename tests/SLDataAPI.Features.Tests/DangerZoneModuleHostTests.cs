@@ -112,6 +112,7 @@ public sealed class DangerZoneModuleHostTests : IDisposable
 
         public bool IsLargeBodyDangerPath(string? path) => DangerLimits.IsLargeBodyDangerPath(path);
         public int ClampMaxBodyBytes(long configuredBytes) => DangerLimits.ClampBodyBytes(configuredBytes);
+        public void DisconnectTerminalByIp(string? remoteIp, string reason) { }
         public void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message) { }
         public void RecordGateDenial(DangerGateResult gate, string? actor, string? remoteIp, string path, string body) { }
         public void TryProbeAuditRecoveryIfActive() { }

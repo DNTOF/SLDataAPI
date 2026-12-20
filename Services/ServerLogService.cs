@@ -60,13 +60,16 @@ public static class ServerLogService
 
         TryAdd(Plugin.Instance?.Config.LogDirectory);
 
-        if (Directory.Exists(AppDataLogsRoot))
+        if (Directory.Exists(AppDataLogsRoot) && !PathPermissionHardener.IsSymbolicLinkOrReparsePoint(AppDataLogsRoot))
         {
             TryAdd(AppDataLogsRoot);
             try
             {
                 foreach (string sub in Directory.GetDirectories(AppDataLogsRoot))
-                    TryAdd(sub);
+                {
+                    if (!PathPermissionHardener.IsSymbolicLinkOrReparsePoint(sub))
+                        TryAdd(sub);
+                }
             }
             catch { /* 忽略 */ }
         }

@@ -28,80 +28,98 @@ public static class TerminalRedactor
 {
     public const string Mask = "***";
     public const string ApiKeyMask = "sld_***";
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
 
     private static readonly Regex ApiKeyRegex = new Regex(
         "sld_(?:live|duty|root)_[A-Za-z0-9_-]+",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     // URL userinfo：scheme://user:password\x40host -> scheme://user:***\x40host（严格限制在 authority 段内，不跨越 / ? # 空白或引号）
     private static readonly Regex UrlUserInfoRegex = new Regex(
         "([A-Za-z][A-Za-z0-9+.-]*://[^\\s/?#\\x40:\"'<>]*:)([^\\s/?#\"';,&|})<>]+)(\\x40(?=[A-Za-z0-9\\[.-]))",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex JsonSecretFieldRegex = new Regex(
         "(?i)(\"(?:password|passwd|pwd|token|secret|apikey|api_key|key|authorization|verify_token|control_token|webdav_password)\"\\s*:\\s*)\"(?:\\\\.|[^\"\\\\])*\"",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex AuthQuotedWholeRegex = new Regex(
         "(?i)\\b(Authorization\\s*[:=]\\s*)(?:\"[^\"]*\"|'[^']*')",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex AuthHeaderValueRegex = new Regex(
         "(?i)\\b(Authorization\\s*[:=]\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex BearerTokenRegex = new Regex(
         "(?i)\\b(Bearer[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     // curl 风格 -u user:pass / --user user:pass / --user=user:pass：仅遮盖首个冒号之后的部分（排除 URL 参数如 -u https://...）
     private static readonly Regex CurlUserDoubleQuotedRegex = new Regex(
         "(?:^|(?<=[\\s;|&({]))((?:-u[ \\t]+|(?i:--user)(?:[ \\t]+|=))\"(?![A-Za-z][A-Za-z0-9+.-]*://)[^\":\\r\\n]*:)(?:\\\\.|[^\"\\\\])+([\"])",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex CurlUserSingleQuotedRegex = new Regex(
         "(?:^|(?<=[\\s;|&({]))((?:-u[ \\t]+|(?i:--user)(?:[ \\t]+|=))'(?![A-Za-z][A-Za-z0-9+.-]*://)[^':\\r\\n]*:)[^']+(['])",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex CurlUserUnquotedRegex = new Regex(
         "(?:^|(?<=[\\s;|&({]))((?:-u[ \\t]+|(?i:--user)(?:[ \\t]+|=))(?![A-Za-z][A-Za-z0-9+.-]*://)(?:[^\\s\"';,&|}:-][^\\s\"';,&|}:]*)?:)[^\\s\"';,&|})]+",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex LongFlagEqualsRegex = new Regex(
         "(?i)(?<![A-Za-z0-9_-])(--(?:password|passwd|pwd|token|access[-_]token|auth[-_]token|refresh[-_]token|secret|client[-_]secret|apikey|api[-_]key|secret[-_]key|private[-_]key|credential|key)=)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex LongFlagSpaceRegex = new Regex(
         "(?i)(?<![A-Za-z0-9_-])(--(?:password|passwd|pwd|token|access[-_]token|auth[-_]token|refresh[-_]token|secret|client[-_]secret|apikey|api[-_]key|secret[-_]key|private[-_]key|credential|key)[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"'-][^\\s\"';,&|]*)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     // PowerShell 单横线命名参数（大小写不敏感）：-Password:x 与 -Password x（不遮盖无值开关或以 '-' 开头的后续选项）
     private static readonly Regex PowerShellParamColonRegex = new Regex(
         "(?i)(?:^|(?<=[\\s;|&({\"']))(-(?:password|passwd|token|apikey|api_key|accesstoken|access_token|authtoken|auth_token|refreshtoken|refresh_token|secret|clientsecret|client_secret|secretkey|secret_key|privatekey|private_key|credential):)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})-][^\\s\"';,&|})]*)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex PowerShellParamSpaceRegex = new Regex(
         "(?i)(?:^|(?<=[\\s;|&({\"']))(-(?:password|passwd|token|apikey|api_key|accesstoken|access_token|authtoken|auth_token|refreshtoken|refresh_token|secret|clientsecret|client_secret|secretkey|secret_key|privatekey|private_key|credential)[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})-][^\\s\"';,&|})]*)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     // Windows 工具风格：/p:xxx 与 /password:xxx（大小写不敏感）
     private static readonly Regex WindowsSlashPasswordRegex = new Regex(
         "(?i)(?:^|(?<=[\\s;|&({\"']))(/(?:password|p):)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|})]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex KeyValueEqualsRegex = new Regex(
         "(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9_]*_)?(?:password|pgpassword|passwd|pwd|token|secret|apikey|api_key|key)=)(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     // MySQL 紧凑风格 -pxxx（仅小写 -p，排除 -password / -passwd / -path 等完整命名参数，紧跟非空白且非 '-' 的值）
     private static readonly Regex ShortDashPAttachedRegex = new Regex(
         "(?:^|(?<=[\\s;|&(]))(-p)(?!(?i:assword|asswd|ath)(?:[\\s:=]|$))(?:\"[^\"]*\"|'[^']*'|[^\\s\"';,&|-][^\\s\"';,&|]*)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     // 短参数 -p x（排除 mkdir -p / rmdir -p 这类目录创建标志，避免误伤普通目录路径）
     private static readonly Regex ShortDashPSpacedRegex = new Regex(
         "(?:^|(?<=[\\s;|&(]))(-p[ \\t]+)(?:\"[^\"]*\"|'[^']*'|[^\\s\"'-][^\\s\"';,&|]*)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly HashSet<string> NonPasswordDashPCommands =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase)

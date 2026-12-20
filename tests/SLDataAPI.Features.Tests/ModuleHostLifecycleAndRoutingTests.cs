@@ -73,6 +73,7 @@ public sealed class ModuleHostLifecycleAndRoutingTests : IDisposable
         public DangerGateResult EvaluateGate(string path, Config? config, bool authenticated, bool isNativeTls, bool isRoot) => DangerGateResult.Allow();
         public bool IsLargeBodyDangerPath(string? path) => false;
         public int ClampMaxBodyBytes(long configuredBytes) => DangerLimits.ClampBodyBytes(configuredBytes);
+        public void DisconnectTerminalByIp(string? remoteIp, string reason) { }
         public void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message) { }
         public void RecordGateDenial(DangerGateResult gate, string? actor, string? remoteIp, string path, string body) { }
         public void TryProbeAuditRecoveryIfActive() { }
@@ -647,6 +648,7 @@ public sealed class ModuleHostLifecycleAndRoutingTests : IDisposable
         public DangerGateResult EvaluateGate(string path, Config? config, bool authenticated, bool isNativeTls, bool isRoot) => throw new InvalidOperationException("gate boom");
         public bool IsLargeBodyDangerPath(string? path) => throw new InvalidOperationException("large boom");
         public int ClampMaxBodyBytes(long configuredBytes) => DangerLimits.ClampBodyBytes(configuredBytes);
+        public void DisconnectTerminalByIp(string? remoteIp, string reason) => throw new InvalidOperationException("disconnect boom");
         public void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message) => throw new InvalidOperationException("audit boom");
         public void RecordGateDenial(DangerGateResult gate, string? actor, string? remoteIp, string path, string body) => throw new InvalidOperationException("denial boom");
         public void TryProbeAuditRecoveryIfActive() { }
@@ -753,6 +755,58 @@ public sealed class ModuleHostLifecycleAndRoutingTests : IDisposable
             Assert.False(store.TryAppend(entry, out _));
             Assert.False(store.TryProbeWritable(out _));
             Assert.Equal("intact", File.ReadAllText(victim));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ModuleHost_IsTrustedLoadedModuleAssembly_EnforcesPublicKeyTokenStrongNameAndSymlink()
+    {
+        byte[] coreToken = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
+        byte[] wrongToken = { 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11 };
+
+        var rogue = new System.Reflection.AssemblyName("SLDataAPI.Module.Rogue");
+        Assert.False(SLDataApiModuleHost.IsTrustedLoadedModuleAssembly(rogue, null, coreToken, out string rogueReason));
+        Assert.Equal("", rogueReason);
+
+        var unsignedOfficial = new System.Reflection.AssemblyName("SLDataAPI.Module.DangerZone");
+        Assert.False(SLDataApiModuleHost.IsTrustedLoadedModuleAssembly(unsignedOfficial, null, coreToken, out string unsignedReason));
+        Assert.Contains("公钥令牌", unsignedReason);
+
+        var wrongSigned = new System.Reflection.AssemblyName("SLDataAPI.Module.DangerZone");
+        wrongSigned.SetPublicKeyToken(wrongToken);
+        Assert.False(SLDataApiModuleHost.IsTrustedLoadedModuleAssembly(wrongSigned, null, coreToken, out string wrongReason));
+        Assert.Contains("公钥令牌", wrongReason);
+
+        var matchingSigned = new System.Reflection.AssemblyName("SLDataAPI.Module.DangerZone");
+        matchingSigned.SetPublicKeyToken(coreToken);
+
+        string dir = Path.Combine(Path.GetTempPath(), "sld_loaded_mod_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string realDll = Path.Combine(dir, "SLDataAPI.Module.DangerZone.dll");
+            File.WriteAllBytes(realDll, new byte[] { 0x4D, 0x5A });
+
+            Assert.False(SLDataApiModuleHost.IsTrustedLoadedModuleAssembly(
+                matchingSigned, realDll, coreToken, out string badSigReason, _ => StrongNameVerifyStatus.Invalid));
+            Assert.Contains("强名称", badSigReason);
+
+            Assert.True(SLDataApiModuleHost.IsTrustedLoadedModuleAssembly(
+                matchingSigned, realDll, coreToken, out string okReason, _ => StrongNameVerifyStatus.Verified));
+            Assert.Equal("", okReason);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                string symDll = Path.Combine(dir, "link.dll");
+                File.CreateSymbolicLink(symDll, realDll);
+                Assert.False(SLDataApiModuleHost.IsTrustedLoadedModuleAssembly(
+                    matchingSigned, symDll, coreToken, out string symReason, _ => StrongNameVerifyStatus.Verified));
+                Assert.Contains("符号链接", symReason);
+            }
         }
         finally
         {

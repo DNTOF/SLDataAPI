@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
+using SLDataAPI.Services;
 
 namespace SLDataAPI.Module.Reports;
 
@@ -188,20 +189,34 @@ public sealed class ReportStorage
         }
     }
 
-    /// <summary>原子写：先写 .tmp 再原子替换，避免崩溃留下半个 json 或损坏原文件。</summary>
+    /// <summary>原子写：拒绝符号链接并用唯一临时文件写入后原子替换，避免崩溃留下半个 json 或符号链接覆盖攻击。</summary>
     private void SaveAllUnlocked(List<ReportRecord> list)
     {
         if (string.IsNullOrEmpty(FilePath))
             return;
         string? dir = Path.GetDirectoryName(FilePath);
-        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            Directory.CreateDirectory(dir);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(dir!))
+                throw new IOException("Refusing to write reports into a symbolic link directory.");
+            if (!Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+        }
+        if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(FilePath))
+            throw new IOException("Refusing to overwrite a symbolic link reports file.");
 
         string json = JsonConvert.SerializeObject(new ReportStore { reports = list }, Formatting.Indented);
-        string tmp = FilePath + ".tmp";
+        string tmp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(tmp, json, Encoding.UTF8);
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var sw = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                sw.Write(json);
+                sw.Flush();
+            }
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(FilePath))
+                throw new IOException("Refusing to overwrite a symbolic link reports file.");
             if (File.Exists(FilePath))
                 File.Replace(tmp, FilePath, destinationBackupFileName: null);
             else

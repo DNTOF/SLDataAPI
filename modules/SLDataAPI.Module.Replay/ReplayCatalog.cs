@@ -255,6 +255,8 @@ public sealed class ReplayCatalog
             string candidate = Path.GetFullPath(Path.Combine(_normalizedDir, fileName));
             if (!ReplayFiles.IsPathInsideDirectory(_normalizedDir, candidate))
                 return false;
+            if (SLDataAPI.Services.PathPermissionHardener.IsSymbolicLinkOrReparsePoint(candidate))
+                return false;
             fullPath = candidate;
             return true;
         }

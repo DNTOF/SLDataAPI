@@ -312,9 +312,20 @@ public static class SLDataApiModuleHost
             var moduleInterface = typeof(ISLDataApiModule);
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
-                string asmName = asm.GetName().Name ?? "";
-                if (!OfficialModuleAssemblyNames.Contains(asmName))
+                AssemblyName asmIdentity;
+                try { asmIdentity = asm.GetName(); }
+                catch { continue; }
+
+                string? asmLocation = null;
+                try { asmLocation = asm.IsDynamic ? null : asm.Location; }
+                catch { asmLocation = null; }
+
+                if (!IsTrustedLoadedModuleAssembly(asmIdentity, asmLocation, coreToken, out string loadedRejectReason))
+                {
+                    if (!string.IsNullOrEmpty(loadedRejectReason))
+                        Log.Warn($"[SLDataAPI][ModuleHost] 已拒绝实例化 AppDomain 模块程序集 ({asmIdentity.Name}): {loadedRejectReason}");
                     continue;
+                }
 
                 Type[] types;
                 try { types = asm.GetTypes(); }
@@ -549,6 +560,64 @@ public static class SLDataApiModuleHost
         }
 
         assemblyShortName = fileNoExt;
+        return true;
+    }
+
+    /// <summary>
+    /// 校验 AppDomain 中已加载的模块程序集：必须在官方模块白名单内；当 Core 启用强名称签名时，
+    /// 必须与 Core 公钥令牌一致，若存在磁盘路径则同时拒绝符号链接并验证强名称签名。
+    /// 非白名单程序集返回 false 且 <paramref name="rejectReason"/> 为空（静默跳过）。
+    /// </summary>
+    internal static bool IsTrustedLoadedModuleAssembly(
+        AssemblyName? asmName,
+        string? location,
+        byte[]? coreToken,
+        out string rejectReason,
+        Func<string, StrongNameVerifyStatus>? strongNameVerifier = null)
+    {
+        rejectReason = "";
+        string shortName = asmName?.Name ?? "";
+        if (!OfficialModuleAssemblyNames.Contains(shortName))
+            return false;
+
+        if (!UpdateCheckLogic.IsSignedPublicKeyToken(coreToken))
+            return true;
+
+        byte[]? modToken;
+        try { modToken = asmName!.GetPublicKeyToken(); }
+        catch { modToken = null; }
+
+        if (!UpdateCheckLogic.PublicKeyTokensMatch(coreToken, modToken))
+        {
+            rejectReason = "AppDomain 模块程序集公钥令牌与核心不一致";
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(location))
+        {
+            string fullLoc;
+            try { fullLoc = Path.GetFullPath(location!); }
+            catch
+            {
+                rejectReason = "AppDomain 模块程序集路径非法";
+                return false;
+            }
+
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(fullLoc))
+            {
+                rejectReason = "拒绝加载符号链接模块程序集";
+                return false;
+            }
+
+            Func<string, StrongNameVerifyStatus> verify = strongNameVerifier ?? StrongNameVerifier.VerifyFile;
+            StrongNameVerifyStatus verifyStatus = verify(fullLoc);
+            if (verifyStatus != StrongNameVerifyStatus.Verified)
+            {
+                rejectReason = $"AppDomain 模块强名称签名校验失败 ({verifyStatus})";
+                return false;
+            }
+        }
+
         return true;
     }
 

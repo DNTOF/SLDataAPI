@@ -44,7 +44,8 @@ public sealed class WebDavUploader : IDisposable
 
     private static readonly Regex BasicAuthInText = new Regex(
         @"(?i)(?:authorization\s*:\s*)?basic\s+[A-Za-z0-9+/=]+",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
 
     private readonly WebDavUploadOptions _opt;
     private readonly HttpClient _http;
@@ -518,7 +519,22 @@ public sealed class WebDavUploader : IDisposable
         if (user.Length > 0)
             message = ReplaceOrdinal(message, user, "***");
 
-        message = BasicAuthInText.Replace(message, "Basic ***");
+        string rawUrl = _opt.Url ?? "";
+        int qIdx = rawUrl.IndexOf('?');
+        if (qIdx >= 0 && qIdx + 1 < rawUrl.Length)
+        {
+            string queryPart = rawUrl.Substring(qIdx);
+            message = ReplaceOrdinal(message, queryPart, "?***");
+        }
+
+        try
+        {
+            message = BasicAuthInText.Replace(message, "Basic ***");
+        }
+        catch
+        {
+            return "[redacted]";
+        }
         return message;
     }
 

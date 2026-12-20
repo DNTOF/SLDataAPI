@@ -269,6 +269,22 @@ public class WebDavUploaderTests
         Assert.Contains("***", leaked);
     }
 
+    [Fact]
+    public void Safe_RedactsQueryStringTokenFromUrl()
+    {
+        var opt = new WebDavUploadOptions
+        {
+            Enabled = true,
+            Url = "https://dav.example.com/voice/?sig=SecretQueryToken999&exp=1",
+            Username = SecretUser,
+            Password = SecretPassword,
+        };
+        using var uploader = new WebDavUploader(opt, new RecordingHandler(), (_, _) => { });
+        string leaked = uploader.Safe("PUT failed on https://dav.example.com/voice/?sig=SecretQueryToken999&exp=1");
+        Assert.DoesNotContain("SecretQueryToken999", leaked);
+        Assert.Contains("?***", leaked);
+    }
+
     private static WebDavUploader Create(
         HttpMessageHandler handler,
         bool enabled,

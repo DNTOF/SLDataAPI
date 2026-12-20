@@ -731,9 +731,10 @@ public static class SettingToolFetcher
             };
 #if !NETFRAMEWORK
             psi.ArgumentList.Add("0755");
+            psi.ArgumentList.Add("--");
             psi.ArgumentList.Add(path);
 #else
-            psi.Arguments = "0755 \"" + path.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            psi.Arguments = "0755 -- \"" + path.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 #endif
             using Process? proc = Process.Start(psi);
             if (proc == null) { error = "chmod 进程启动返回 null"; return false; }

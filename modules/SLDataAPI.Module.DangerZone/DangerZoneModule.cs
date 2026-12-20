@@ -192,6 +192,11 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
 
     public int ClampMaxBodyBytes(long configuredBytes) => DangerLimits.ClampBodyBytes(configuredBytes);
 
+    public void DisconnectTerminalByIp(string? remoteIp, string reason)
+    {
+        WsTerminalService.DisconnectByIp(remoteIp, reason);
+    }
+
     public void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message)
     {
         DangerAuditService.Record(actor, remoteIp, path, body, success, status, message);

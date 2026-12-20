@@ -462,6 +462,44 @@ public sealed class ModuleBoundariesTests : IDisposable
         Assert.False(string.IsNullOrEmpty(check.Code));
     }
 
+    [Fact]
+    public void ReportStorage_And_ReplayCatalog_RejectSymlinkTargets()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        string dir = Path.Combine(Path.GetTempPath(), "sld_mod_sym_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string victim = Path.Combine(dir, "victim.txt");
+            File.WriteAllText(victim, "keep-me");
+            string symReports = Path.Combine(dir, "reports.json");
+            File.CreateSymbolicLink(symReports, victim);
+
+            var storage = new ReportStorage(symReports, maxRecords: 10, rateLimit: 5, rateWindowMinutes: 10);
+            Assert.Throws<IOException>(() => storage.AppendRecord(new ReportRecord
+            {
+                id = "r1",
+                reporter_steam64 = "76561198000000001",
+                target_steam64 = "76561198000000002",
+                reason = "test",
+            }));
+            Assert.Equal("keep-me", File.ReadAllText(victim));
+
+            string replayDir = Path.Combine(dir, "replays");
+            Directory.CreateDirectory(replayDir);
+            string symZip = Path.Combine(replayDir, ReplayFiles.ZipFileName("replay_round_1_20261220_120000"));
+            File.CreateSymbolicLink(symZip, victim);
+            var catalog = new ReplayCatalog(replayDir);
+            Assert.False(catalog.TryResolveSafeZipPath("replay_round_1_20261220_120000", out _));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private static void WriteZip(string zipPath, string mapJson, string framesJsonl)
     {
         using var z = ZipFile.Open(zipPath, ZipArchiveMode.Create);

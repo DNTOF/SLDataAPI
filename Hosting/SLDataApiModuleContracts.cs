@@ -132,6 +132,7 @@ public interface IDangerZoneModule : ISLDataApiModule
 
     bool IsLargeBodyDangerPath(string? path);
     int ClampMaxBodyBytes(long configuredBytes);
+    void DisconnectTerminalByIp(string? remoteIp, string reason);
 
     void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message);
     void RecordGateDenial(DangerGateResult gate, string? actor, string? remoteIp, string path, string body);

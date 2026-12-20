@@ -940,6 +940,19 @@ public static class PluginInspector
 
         try
         {
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(stagedPath) ||
+                PathPermissionHardener.IsSymbolicLinkOrReparsePoint(targetDir) ||
+                PathPermissionHardener.IsSymbolicLinkOrReparsePoint(targetPath) ||
+                PathPermissionHardener.IsSymbolicLinkOrReparsePoint(tmpPath))
+            {
+                return PluginOperationResult.Fail(
+                    403,
+                    Localization.T("拒绝向符号链接或重解析点执行插件安装", "Refusing to install plugin across a symbolic link or reparse point"),
+                    Localization.CodeForbidden,
+                    new JObject { ["code"] = Localization.CodeForbidden },
+                    inspect);
+            }
+
             if (!Directory.Exists(targetDir))
                 Directory.CreateDirectory(targetDir);
 

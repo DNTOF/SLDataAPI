@@ -197,6 +197,25 @@ public static class WsTerminalService
         }
     }
 
+    /// <summary>按来源 IP 立即断开匹配的活跃终端 WebSocket 会话并终止其子进程树（用于 IP 暴力破解自动封禁）。</summary>
+    public static void DisconnectByIp(string? remoteIp, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(remoteIp) ||
+            !IpBanPolicy.TryNormalizeIp(remoteIp, out string targetIp))
+            return;
+
+        TerminalWsSession[] snapshot;
+        lock (RegistryLock)
+            snapshot = Sessions.ToArray();
+
+        string closeReason = string.IsNullOrWhiteSpace(reason) ? TerminalPolicy.ReasonKeyInvalidated : reason;
+        foreach (var s in snapshot)
+        {
+            if (s.MatchesRemoteIp(targetIp))
+                Task.Run(() => s.EnsureClosed(closeReason, timedOut: false));
+        }
+    }
+
     /// <summary>插件停用时终止全部活跃终端 WebSocket 会话及其子进程树。</summary>
     public static void ShutdownAll()
     {
@@ -313,6 +332,13 @@ public static class WsTerminalService
                 DateTime.UtcNow,
                 TimeSpan.FromSeconds(settings.IdleTimeoutSeconds),
                 TimeSpan.FromSeconds(settings.MaxSessionSeconds));
+        }
+
+        public bool MatchesRemoteIp(string normalizedIp)
+        {
+            return !string.IsNullOrWhiteSpace(normalizedIp) &&
+                   IpBanPolicy.TryNormalizeIp(_remoteIp, out string sessionIp) &&
+                   string.Equals(sessionIp, normalizedIp, StringComparison.OrdinalIgnoreCase);
         }
 
         public bool TryStartProcess(out string errorMessage, out string errorCode)

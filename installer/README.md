@@ -46,6 +46,8 @@ python3 installer/prepare_payload.py
 cargo build --release --manifest-path installer/Cargo.toml -p setup-offline
 ```
 
+GitHub Actions 在缺少游戏程序集、无法重编插件 DLL 时，会运行 `python3 installer/prepare_ci_payload.py` 生成仅供编译和安装流程测试的占位载荷，并继续记录 `companion-sources.json` 中的固定修订。占位载荷不能当作正式发布包。
+
 `prepare_companions.py` 按 `companion-sources.json` 检出固定修订并构建伴随插件：EchoExpress 使用 `DNTOF/EchoExpress` 的 `cursor/fix-voicebridge-usage-race-088a` @ `c057b4a24ab7c189c9c2660378bd237e134762ea81f8ba6934f35f344cef2670`，HitINF 使用 `DNTOF/HitINF` 的 `wip/full-test-security-20261220` @ `872a04bbe2e55751db0ef752d9f13796401b30cda6a1683bd19ed14fd9785e14`。构建结果和实际使用的修订写入 `local-dlls/`。
 
 `prepare_payload.py` 只接受当前源码构建出的核心、七个仓内模块，以及上述固定修订的 EchoExpress 与 HitINF，并打包已固定校验的 `0Harmony.dll`（Harmony 2.3.6 Fat，net48）和 `Newtonsoft.Json.dll`（13.0.3 net45）。缺少任一文件、来源记录不符，或仍是这两个仓库 main 分支的旧 DLL 时即失败。不会下载旧正式发布的 `SLDataAPI.dll`。

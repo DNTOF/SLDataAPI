@@ -85,7 +85,8 @@ def write_payload(payload: Path) -> None:
 
 
 def main() -> int:
-    missing = run(["python3", str(INSTALLER / "prepare_payload.py"), "--from", "/tmp/sld-setup-missing-dlls"], check=False)
+    missing_dir = Path(tempfile.gettempdir()) / "sld-setup-missing-dlls"
+    missing = run(["python3", str(INSTALLER / "prepare_payload.py"), "--from", str(missing_dir)], check=False)
     if missing.returncode == 0:
         raise SystemExit("缺少组件时 prepare_payload.py 仍返回成功")
     payload_zip = INSTALLER / "payload" / "payload.zip"

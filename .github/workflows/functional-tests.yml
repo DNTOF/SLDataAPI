@@ -6,6 +6,7 @@
 # 不下载游戏程序集、LabAPI、Unity，不使用签名密钥或真实 token。
 # 本仓库的 Actions 策略只允许 DNTOF 拥有的 action，因此这里不用 actions/*。
 # 可下载的 TRX 制品要等所有者允许官方 artifact action 之后才能保留。
+# installer 与 config-studio 作业只编译和测试，不发布 Release，也不上传发行附件。
 name: 功能逻辑测试
 
 on:
@@ -363,9 +364,110 @@ jobs:
           print("\n".join(lines))
           PY
 
+  installer:
+    name: 安装器
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: 检出源码
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git fetch --depth 1 origin "refs/pull/${PR_NUMBER}/merge"; then
+              :
+            else
+              echo "PR merge 引用不可用，改用 head ${PR_HEAD_SHA}"
+              git fetch --depth 1 origin "${PR_HEAD_SHA}"
+            fi
+          else
+            git fetch --depth 1 origin "${REF}"
+          fi
+          git checkout --detach FETCH_HEAD
+
+      - name: 安装 Rust 与 Windows 交叉编译工具
+        run: bash .github/scripts/ci_install_rust.sh
+
+      - name: 准备离线载荷并测试安装器
+        run: |
+          set -euo pipefail
+          source "${HOME}/.cargo/env"
+          python3 installer/prepare_ci_payload.py
+          python3 installer/verify.py
+          cargo test --manifest-path installer/Cargo.toml -p setup-core --target x86_64-pc-windows-gnu --locked --offline --no-run || cargo test --manifest-path installer/Cargo.toml -p setup-core --target x86_64-pc-windows-gnu --locked --no-run
+          cargo build --release --manifest-path installer/Cargo.toml -p setup-offline --target x86_64-pc-windows-gnu --locked
+          python3 - << 'PY'
+          from pathlib import Path
+          exe = Path("installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe")
+          data = exe.read_bytes()
+          e_lfanew = int.from_bytes(data[0x3c:0x40], "little")
+          subsystem = int.from_bytes(data[e_lfanew + 24 + 68:e_lfanew + 24 + 70], "little")
+          if subsystem != 2:
+              raise SystemExit(f"Windows 安装器 PE subsystem 应为 2，实际为 {subsystem}")
+          print(f"Windows 安装器已生成，PE subsystem={subsystem}")
+          PY
+
+  config-studio:
+    name: 配置助手
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: 检出源码
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git fetch --depth 1 origin "refs/pull/${PR_NUMBER}/merge"; then
+              :
+            else
+              echo "PR merge 引用不可用，改用 head ${PR_HEAD_SHA}"
+              git fetch --depth 1 origin "${PR_HEAD_SHA}"
+            fi
+          else
+            git fetch --depth 1 origin "${REF}"
+          fi
+          git checkout --detach FETCH_HEAD
+
+      - name: 安装 Rust 与 Windows 交叉编译工具
+        run: bash .github/scripts/ci_install_rust.sh
+
+      - name: 测试并编译配置助手
+        run: |
+          set -euo pipefail
+          source "${HOME}/.cargo/env"
+          cargo test --manifest-path config-studio/Cargo.toml --workspace --locked
+          cargo build --release --manifest-path config-studio/Cargo.toml --workspace --locked
+          ./config-studio/target/release/sldataapi-studio-tui --check --demo
+          ./config-studio/target/release/sldataapi-studio-gui --check --demo
+          cargo build --release --manifest-path config-studio/Cargo.toml -p studio-tui --target x86_64-pc-windows-gnu --locked
+          cargo build --release --manifest-path config-studio/Cargo.toml -p studio-gui --target x86_64-pc-windows-gnu --locked
+          mkdir -p "${RUNNER_TEMP}/setting-preview"
+          cp config-studio/target/release/sldataapi-studio-tui "${RUNNER_TEMP}/setting-preview/Setting"
+          cp config-studio/target/x86_64-pc-windows-gnu/release/sldataapi-studio-gui.exe "${RUNNER_TEMP}/setting-preview/Setting.exe"
+          chmod 0755 "${RUNNER_TEMP}/setting-preview/Setting"
+          (
+            cd "${RUNNER_TEMP}/setting-preview"
+            sha256sum Setting Setting.exe | tee SHA256SUMS.txt
+          )
+          echo "已在作业内生成 Setting 与 Setting.exe 预览文件，未上传，也未写入 Release。"
+
   ci-gate:
     name: CI 汇总门禁
-    needs: [detect, test, metadata]
+    needs: [detect, test, metadata, installer, config-studio]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -375,15 +477,19 @@ jobs:
           DETECT_RESULT: ${{ needs.detect.result }}
           TEST_RESULT: ${{ needs.test.result }}
           METADATA_RESULT: ${{ needs.metadata.result }}
+          INSTALLER_RESULT: ${{ needs.installer.result }}
+          CONFIG_STUDIO_RESULT: ${{ needs.config-studio.result }}
           RUN_TESTS: ${{ needs.detect.outputs.run_tests }}
           REASON: ${{ needs.detect.outputs.reason }}
         run: |
           set -euo pipefail
-          echo "detect=${DETECT_RESULT} test=${TEST_RESULT} metadata=${METADATA_RESULT} run_tests=${RUN_TESTS}"
+          echo "detect=${DETECT_RESULT} test=${TEST_RESULT} metadata=${METADATA_RESULT} installer=${INSTALLER_RESULT} config-studio=${CONFIG_STUDIO_RESULT} run_tests=${RUN_TESTS}"
           echo "范围: ${REASON}"
           fail=0
           if [ "${DETECT_RESULT}" != "success" ]; then echo "::error::判定测试范围作业结果为 ${DETECT_RESULT}"; fail=1; fi
           if [ "${METADATA_RESULT}" != "success" ]; then echo "::error::版本与文档作业结果为 ${METADATA_RESULT}"; fail=1; fi
+          if [ "${INSTALLER_RESULT}" != "success" ]; then echo "::error::安装器作业结果为 ${INSTALLER_RESULT}"; fail=1; fi
+          if [ "${CONFIG_STUDIO_RESULT}" != "success" ]; then echo "::error::配置助手作业结果为 ${CONFIG_STUDIO_RESULT}"; fail=1; fi
           if [ "${RUN_TESTS}" = "true" ]; then
             if [ "${TEST_RESULT}" != "success" ]; then echo "::error::单元测试结果为 ${TEST_RESULT}"; fail=1; fi
           elif [ "${DETECT_RESULT}" = "success" ]; then

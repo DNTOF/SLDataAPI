@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Auth;
+using SLDataAPI.Integrations;
 using SLDataAPI.Modules;
 using SLDataAPI.Services;
 
@@ -247,6 +248,15 @@ public static class WsControlService
     {
         foreach (var s in SnapshotSessions())
             s.PushLogUsageWarning(data);
+    }
+
+    /// <summary>
+    /// 向所有已连接且有权读取 /control/logs/status 的会话推送 EchoExpress 录音目录总大小告警事件（不依赖 subscribe_events，线程安全）。
+    /// </summary>
+    public static void BroadcastRecordingUsageWarning(JObject data)
+    {
+        foreach (var s in SnapshotSessions())
+            s.PushRecordingUsageWarning(data);
     }
 
     /// <summary>
@@ -504,6 +514,7 @@ public static class WsControlService
         public void PushLogUsageWarning(JObject data) => PushLogsStatusEvent(LogUsagePolicy.WsEventName, data);
 
         /// <summary>向有权限读取 /control/logs/status 的会话推送录音目录总大小告警事件（不要求 subscribe_events，非阻塞入队）。</summary>
+        public void PushRecordingUsageWarning(JObject data) => PushLogsStatusEvent(RecordingUsageBridge.WsEventName, data);
 
         private void PushLogsStatusEvent(string eventType, JObject data)
         {
@@ -562,7 +573,8 @@ public static class WsControlService
                     if (latest != null && latest.Warning)
                         PushLogUsageWarning(latest.ToDataJObject());
 
-                    // 语音录音占用告警已随 EchoExpress 独立拆分，不再由 Core 直接推送
+                    if (RecordingUsageBridge.TryGetExceeded(out JObject? recWarning) && recWarning != null)
+                        PushRecordingUsageWarning(recWarning);
                 }
             }
             catch (Exception ex)

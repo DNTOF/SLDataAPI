@@ -119,7 +119,7 @@ public static class PluginEndpointRegistry
         {
             if (!ById.Remove(id)) return false;
         }
-        if (string.Equals(id, RecordingUsageBridge.PluginId, StringComparison.Ordinal))
+        if (string.Equals(id, RecordingUsageBridge.PluginId, StringComparison.OrdinalIgnoreCase))
             RecordingUsageBridge.Clear(); // EchoExpress 注销后清除缓存的录音占用状态，/control/logs/status 回到未安装时的形态
         Log.Info($"[SLDataAPI] Adapted plugin unregistered: {id}");
         return true;

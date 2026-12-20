@@ -15,6 +15,7 @@ using MEC;
 using SLDataAPI.Auth;
 using SLDataAPI.Capture;
 using SLDataAPI.Control;
+using SLDataAPI.Integrations;
 using SLDataAPI.Modules;
 using SLDataAPI.Services;
 
@@ -182,6 +183,10 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         // 日志空间使用周期监控（每 60s 扫描五分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
         LogUsageService.Init(Config, reportConfigDir);
+
+        // EchoExpress 录音占用状态桥接：状态跃迁（超限 / 恢复）时向有权读取 /control/logs/status 的 /ws/control 会话推送 recordings.size_warning
+        RecordingUsageBridge.Changed -= OnRecordingUsageBridgeChanged;
+        RecordingUsageBridge.Changed += OnRecordingUsageBridgeChanged;
 
 
 
@@ -518,6 +523,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
         ControlController.ResetCassieGuard();  // 重置 CASSIE 限频窗口
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
+        RecordingUsageBridge.Changed -= OnRecordingUsageBridgeChanged;
+        RecordingUsageBridge.Clear();
         LogUsageService.Stop();
         WsControlService.ShutdownAll();
         ApiKeyService.Shutdown();
@@ -539,6 +546,18 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     {
         try { unsubscribe(); }
         catch { /* 停用阶段逐项退订兜底，避免单项异常阻断端口/协程/补丁清理 */ }
+    }
+
+    private static void OnRecordingUsageBridgeChanged(JObject payload)
+    {
+        try
+        {
+            WsControlService.BroadcastRecordingUsageWarning(payload);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"[SLDataAPI] 广播 {RecordingUsageBridge.WsEventName} 异常（忽略）: {ex.Message}");
+        }
     }
 
     // ────────────── WS 事件流推送（订阅了事件的会话实时接收） ──────────────

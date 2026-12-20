@@ -68,9 +68,8 @@ public static class RecordingUsageBridge
                 return false;
             if (!TryNormalizePayload(payloadJson, out JObject payload))
                 return false;
-
-            bool edge = string.Equals(transition, TransitionExceeded, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(transition, TransitionRecovered, StringComparison.OrdinalIgnoreCase);
+            if (!TryParseTransition(transition, out bool edge))
+                return false;
 
             lock (Gate)
             {
@@ -86,6 +85,16 @@ public static class RecordingUsageBridge
         {
             return false;
         }
+    }
+
+    /// <summary>若已缓存录音占用状态，将其附加到 /control/logs/status 的 data.recordings 字段；从未发布或已清除时不附加。</summary>
+    public static void AttachToLogsStatus(JObject? data)
+    {
+        if (data == null)
+            return;
+        JObject? recordings = GetLatest();
+        if (recordings != null)
+            data["recordings"] = recordings;
     }
 
     /// <summary>清除缓存（EchoExpress 注销 / 卸载时由注册表调用，之后 /control/logs/status 不再含 recordings）。</summary>
@@ -143,7 +152,7 @@ public static class RecordingUsageBridge
                 DateParseHandling = DateParseHandling.None,
             };
             JToken tok = JToken.ReadFrom(reader);
-            if (tok is not JObject o)
+            if (tok is not JObject o || reader.Read())
                 return false;
             src = o;
         }
@@ -181,5 +190,20 @@ public static class RecordingUsageBridge
             return false;
         }
         return value >= 0;
+    }
+
+    private static bool TryParseTransition(string? transition, out bool isEdge)
+    {
+        isEdge = false;
+        if (string.IsNullOrEmpty(transition) ||
+            string.Equals(transition, TransitionNone, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(transition, TransitionExceeded, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(transition, TransitionRecovered, StringComparison.OrdinalIgnoreCase))
+        {
+            isEdge = true;
+            return true;
+        }
+        return false;
     }
 }

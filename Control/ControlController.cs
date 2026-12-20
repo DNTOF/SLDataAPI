@@ -1163,7 +1163,7 @@ public static partial class ControlController
         {
             LogUsageStatusReport report = LogUsageService.ScanNow(broadcastIfChanged: true);
             JObject data = report.ToDataJObject();
-            // 录音目录大小告警已随 EchoExpress 独立拆分
+            RecordingUsageBridge.AttachToLogsStatus(data);
             string json = JsonConvert.SerializeObject(new ControlResponse
             {
                 success = true,

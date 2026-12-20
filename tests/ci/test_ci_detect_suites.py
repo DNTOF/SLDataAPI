@@ -38,6 +38,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("modules/SLDataAPI.Module.WebDav/WebDavUploader.cs", suites["WebDav"])
         self.assertIn("Services/TlsCertificateService.cs", suites["Tls"])
         self.assertIn("Integrations/PluginEndpointRegistry.cs", suites["Integrations"])
+        self.assertIn("Integrations/RecordingUsageBridge.cs", suites["Integrations"])
         for linked in suites.values():
             for path in linked:
                 self.assertTrue((REPO / path).is_file(), path)
@@ -78,11 +79,19 @@ class ModuleScopedTests(unittest.TestCase):
 
     def test_new_integrations_suite_only(self):
         self.assertEqual(["Integrations"], run(["Integrations/PluginEndpointRegistry.cs"])["suites"])
+        self.assertEqual(["Integrations"], run(["Integrations/RecordingUsageBridge.cs"])["suites"])
         self.assertEqual(["Integrations"], run(["examples/AdaptedPluginSample/Plugin.cs"])["suites"])
 
     def test_source_linked_by_several_suites_runs_each_of_them(self):
         self.assertEqual(["Auth", "Tls"], run(["Services/TlsPolicy.cs"])["suites"])
-        self.assertEqual(["Auth", "Features", "Tls"], run(["Services/PathPermissionHardener.cs"])["suites"])
+        self.assertEqual(["Auth", "Features", "Integrations", "Tls"], run(["Services/PathPermissionHardener.cs"])["suites"])
+
+    def test_split_module_sources_map_to_expected_suites(self):
+        self.assertEqual(["Features"], run(["Hosting/SLDataApiModuleHost.cs"])["suites"])
+        self.assertEqual(["Features"], run(["modules/SLDataAPI.Module.DangerZone/PluginInspector.cs"])["suites"])
+        self.assertEqual(["Features"], run(["modules/SLDataAPI.Module.Replay/ReplayCatalog.cs"])["suites"])
+        self.assertEqual(["Features"], run(["modules/SLDataAPI.Module.Reports/ReportStorage.cs"])["suites"])
+        self.assertEqual(["WebDav"], run(["modules/SLDataAPI.Module.WebDav/WebDavUploader.cs"])["suites"])
 
     def test_ci_self_test_only_runs_no_suites(self):
         r = run(["tests/ci/test_ci_detect_suites.py"])
@@ -102,6 +111,11 @@ class FullRunTests(unittest.TestCase):
 
     def test_main_csproj_runs_everything(self):
         self.assertFull(run(["SLDataAPI.csproj", "README.md"]))
+
+    def test_module_csproj_runs_everything(self):
+        r = run(["modules/SLDataAPI.Module.DangerZone/SLDataAPI.Module.DangerZone.csproj"])
+        self.assertFull(r)
+        self.assertIn("CI / 构建入口", r["reason"])
 
     def test_shared_core_runs_everything(self):
         self.assertFull(run(["Config.cs"]))

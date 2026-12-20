@@ -302,6 +302,24 @@ jobs:
                   f"Version={version!r} InformationalVersion={info!r}"
               )
 
+          module_csprojs = sorted(Path("modules").glob("SLDataAPI.Module.*/*.csproj"))
+          if not module_csprojs:
+              fail("未找到仓内拆分模块工程 modules/SLDataAPI.Module.*/*.csproj")
+          for mod_path in module_csprojs:
+              mod_text = mod_path.read_text(encoding="utf-8")
+              for field, expected_val in (
+                  ("Version", version),
+                  ("AssemblyVersion", assembly),
+                  ("FileVersion", filever),
+                  ("InformationalVersion", info),
+              ):
+                  actual_val = prop(mod_text, field)
+                  if actual_val != expected_val:
+                      fail(
+                          f"{mod_path.as_posix()} 的 <{field}>={actual_val!r} "
+                          f"与 SLDataAPI.csproj ({expected_val!r}) 不一致"
+                      )
+
           lines = [
               f"- Version: {version}",
               f"- AssemblyVersion: {assembly}",
@@ -309,6 +327,7 @@ jobs:
               f"- InformationalVersion: {info}",
               f"- 预发布标记: {str(ver_pre).lower()}",
               f"- patch 标记: {str(ver_patch).lower()}",
+              f"- 已核对模块工程: {len(module_csprojs)}",
               "- 已核对文档: " + ", ".join(REQUIRED_DOCS),
           ]
 

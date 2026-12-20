@@ -7,7 +7,6 @@ pub mod checksum;
 pub mod cli;
 pub mod config;
 pub mod error;
-pub mod http;
 pub mod i18n;
 pub mod install;
 pub mod locate;

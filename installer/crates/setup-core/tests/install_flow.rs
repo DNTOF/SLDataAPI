@@ -3,21 +3,17 @@
 // Original project: https://github.com/DNTOF/SLDataAPI
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use setup_core::catalog;
 use setup_core::checksum;
 use setup_core::config;
-use setup_core::http::SafeHttp;
 use setup_core::i18n::Lang;
 use setup_core::install::{self, InstallRequest};
 use setup_core::locate;
 use setup_core::path_guard;
-use setup_core::payload::{OfflinePayloadSource, OnlinePayloadSource, PayloadSource};
+use setup_core::payload::OfflinePayloadSource;
 
 fn fake_dll(marker: u8) -> Vec<u8> {
     let mut bytes = vec![0u8; 128];
@@ -93,14 +89,6 @@ fn path_guards_reject_escape() {
     assert!(!path_guard::is_safe_scope_name(".."));
     assert!(!path_guard::is_safe_scope_name("7777/../x"));
     assert!(!catalog::is_safe_asset_file_name("../SLDataAPI.dll"));
-    let http = SafeHttp::new(false);
-    assert!(http.validate_url("https://evil.example/a.dll").is_err());
-    assert!(http
-        .validate_url("http://github.com/DNTOF/SLDataAPI/releases/download/v1/a.dll")
-        .is_err());
-    assert!(http
-        .validate_url("https://github.com/DNTOF/SLDataAPI/releases/download/v1/SLDataAPI.dll")
-        .is_ok());
 }
 
 #[test]
@@ -124,7 +112,6 @@ fn offline_installs_core_module_and_hides_token() {
         &InstallRequest {
             layout,
             components,
-            prefer15: true,
             force_overwrite: false,
             overwrite_config: false,
             lang: Lang::Zh,
@@ -175,7 +162,6 @@ fn modules_install_beside_core_when_existing_layout_uses_plugin_dir() {
         &InstallRequest {
             layout,
             components: catalog::resolve_selection(&["map".into()]).unwrap(),
-            prefer15: true,
             force_overwrite: false,
             overwrite_config: false,
             lang: Lang::Zh,
@@ -201,7 +187,6 @@ fn offline_checksum_mismatch_does_not_write() {
         &InstallRequest {
             layout,
             components: catalog::resolve_selection(&[]).unwrap(),
-            prefer15: true,
             force_overwrite: false,
             overwrite_config: false,
             lang: Lang::Zh,
@@ -211,156 +196,6 @@ fn offline_checksum_mismatch_does_not_write() {
     .unwrap_err();
     assert!(err.message().contains("SHA-256"));
     assert!(!labapi.join("plugins/global/SLDataAPI.dll").is_file());
-}
-
-struct Loopback {
-    base: String,
-    _handle: thread::JoinHandle<()>,
-}
-
-fn start_loopback(core: Vec<u8>, danger: Vec<u8>, mismatch: bool, omit_digest: bool) -> Loopback {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base = format!("http://127.0.0.1:{}", addr.port());
-    let core_hash = if mismatch {
-        "0".repeat(64)
-    } else {
-        checksum::sha256_hex(&core)
-    };
-    let danger_hash = checksum::sha256_hex(&danger);
-    let harmony = fake_dll(51);
-    let newtonsoft = fake_dll(52);
-    let harmony_hash = checksum::sha256_hex(&harmony);
-    let newtonsoft_hash = checksum::sha256_hex(&newtonsoft);
-    let base_clone = base.clone();
-    let handle = thread::spawn(move || {
-        for stream in listener.incoming().take(48) {
-            let mut stream = stream.unwrap();
-            let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let path = req.split_whitespace().nth(1).unwrap_or("/");
-            let (status, ctype, body) = if path == "/repos/DNTOF/SLDataAPI/releases/latest" {
-                let digest = if omit_digest {
-                    String::new()
-                } else {
-                    format!(",\"digest\":\"sha256:{core_hash}\"")
-                };
-                let json = format!(
-                    "{{\"tag_name\":\"test-release\",\"assets\":[{{\"name\":\"SLDataAPI.dll\",\"browser_download_url\":\"{base_clone}/files/SLDataAPI.dll\",\"size\":{}{digest}}},{{\"name\":\"SLDataAPI.Module.DangerZone.dll\",\"browser_download_url\":\"{base_clone}/files/SLDataAPI.Module.DangerZone.dll\",\"size\":{},\"digest\":\"sha256:{danger_hash}\"}}]}}",
-                    core.len(),
-                    danger.len()
-                );
-                ("200 OK", "application/json", json.into_bytes())
-            } else if path == "/files/SLDataAPI.dll" {
-                ("200 OK", "application/octet-stream", core.clone())
-            } else if path == "/files/SLDataAPI.Module.DangerZone.dll" {
-                ("200 OK", "application/octet-stream", danger.clone())
-            } else if path == "/files/0Harmony.dll" {
-                ("200 OK", "application/octet-stream", harmony.clone())
-            } else if path == "/files/0Harmony.dll.sha256" {
-                ("200 OK", "text/plain", harmony_hash.clone().into_bytes())
-            } else if path == "/files/Newtonsoft.Json.dll" {
-                ("200 OK", "application/octet-stream", newtonsoft.clone())
-            } else if path == "/files/Newtonsoft.Json.dll.sha256" {
-                ("200 OK", "text/plain", newtonsoft_hash.clone().into_bytes())
-            } else {
-                ("404 Not Found", "text/plain", b"missing".to_vec())
-            };
-            let header = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(&body);
-        }
-    });
-    Loopback {
-        base,
-        _handle: handle,
-    }
-}
-
-#[test]
-fn online_verifies_then_installs() {
-    let tmp = tempfile::tempdir().unwrap();
-    let labapi = create_labapi(tmp.path(), "7777");
-    let core = fake_dll(21);
-    let danger = fake_dll(22);
-    let server = start_loopback(core.clone(), danger.clone(), false, false);
-    std::env::set_var("SLDATAAPI_SETUP_TEST_API_BASE", &server.base);
-    let http = SafeHttp::new(true);
-    let mut source = OnlinePayloadSource::new(http, None, Some(server.base.clone()), None).unwrap();
-    let layout = locate::resolve(Some(&labapi), Some("7777")).unwrap();
-    install::install(
-        &mut source,
-        &InstallRequest {
-            layout,
-            components: catalog::resolve_selection(&["danger".into()]).unwrap(),
-            prefer15: true,
-            force_overwrite: false,
-            overwrite_config: false,
-            lang: Lang::Zh,
-        },
-        |_| {},
-    )
-    .unwrap();
-    assert_eq!(
-        fs::read(labapi.join("plugins/7777/SLDataAPI.dll")).unwrap(),
-        core
-    );
-    assert!(labapi.join("dependencies/global/0Harmony.dll").is_file());
-    assert!(labapi.join("dependencies/global/Newtonsoft.Json.dll").is_file());
-    std::env::remove_var("SLDATAAPI_SETUP_TEST_API_BASE");
-}
-
-#[test]
-fn online_checksum_mismatch_refuses_write() {
-    let tmp = tempfile::tempdir().unwrap();
-    let labapi = create_labapi(tmp.path(), "global");
-    let server = start_loopback(fake_dll(31), fake_dll(32), true, false);
-    let http = SafeHttp::new(true);
-    let mut source = OnlinePayloadSource::new(http, None, Some(server.base.clone()), None).unwrap();
-    let layout = locate::resolve(Some(&labapi), Some("global")).unwrap();
-    let err = install::install(
-        &mut source,
-        &InstallRequest {
-            layout,
-            components: catalog::resolve_selection(&[]).unwrap(),
-            prefer15: true,
-            force_overwrite: false,
-            overwrite_config: false,
-            lang: Lang::Zh,
-        },
-        |_| {},
-    )
-    .unwrap_err();
-    assert!(err.message().contains("SHA-256"));
-    assert!(!labapi.join("plugins/global/SLDataAPI.dll").is_file());
-}
-
-#[test]
-fn online_missing_checksum_refuses_write() {
-    let tmp = tempfile::tempdir().unwrap();
-    let labapi = create_labapi(tmp.path(), "global");
-    let server = start_loopback(fake_dll(41), fake_dll(42), false, true);
-    let http = SafeHttp::new(true);
-    let mut source = OnlinePayloadSource::new(http, None, Some(server.base.clone()), None).unwrap();
-    let layout = locate::resolve(Some(&labapi), Some("global")).unwrap();
-    let err = install::install(
-        &mut source,
-        &InstallRequest {
-            layout,
-            components: catalog::resolve_selection(&[]).unwrap(),
-            prefer15: true,
-            force_overwrite: false,
-            overwrite_config: false,
-            lang: Lang::Zh,
-        },
-        |_| {},
-    )
-    .unwrap_err();
-    assert!(err.message().contains("SHA-256"));
 }
 
 #[test]
@@ -384,7 +219,6 @@ fn symlink_plugin_dir_is_rejected() {
         &InstallRequest {
             layout,
             components: catalog::resolve_selection(&[]).unwrap(),
-            prefer15: true,
             force_overwrite: false,
             overwrite_config: false,
             lang: Lang::Zh,
@@ -416,7 +250,6 @@ fn existing_dependency_is_kept_unless_overwrite() {
         &InstallRequest {
             layout,
             components: catalog::resolve_selection(&[]).unwrap(),
-            prefer15: true,
             force_overwrite: false,
             overwrite_config: false,
             lang: Lang::Zh,
@@ -431,23 +264,6 @@ fn existing_dependency_is_kept_unless_overwrite() {
     assert_eq!(
         fs::read(labapi.join("dependencies/global/Newtonsoft.Json.dll")).unwrap(),
         fake_dll(12)
-    );
-}
-
-#[test]
-#[ignore]
-fn online_fetches_pinned_dependencies() {
-    let http = SafeHttp::new(false);
-    let mut source = OnlinePayloadSource::new(http, None, None, None).unwrap();
-    let harmony = source.get_dependency(&catalog::DEPENDENCIES[0]).unwrap();
-    let newtonsoft = source.get_dependency(&catalog::DEPENDENCIES[1]).unwrap();
-    assert_eq!(
-        harmony.sha256,
-        "c2a8340bb738ee91125763c208d84995ee291dc22465b90a70e20d83ded71e15"
-    );
-    assert_eq!(
-        newtonsoft.sha256,
-        "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b472044fa9d"
     );
 }
 

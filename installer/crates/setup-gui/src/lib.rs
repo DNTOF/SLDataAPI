@@ -29,10 +29,7 @@ pub fn run(edition: Edition, options: CliOptions, embedded: Option<&'static [u8]
             .with_min_inner_size([1080.0, 700.0])
             .with_decorations(false)
             .with_maximized(true)
-            .with_title(match edition {
-                Edition::Offline => "SLDataAPI Setup Offline",
-                Edition::Online => "SLDataAPI Setup Online",
-            }),
+            .with_title("SLDataAPI Setup Offline"),
         ..Default::default()
     };
     eframe::run_native(
@@ -187,7 +184,6 @@ impl SetupApp {
         let embedded = self.embedded;
         let lang = self.state.lang;
         let force = self.state.force;
-        let prefer15 = self.state.prefer15;
         let overwrite = options.overwrite_config;
         let layout = match self.state.layout() {
             Ok(v) => v,
@@ -221,34 +217,12 @@ impl SetupApp {
                     return;
                 }
             };
-            if edition == Edition::Online {
-                let mut missing = Vec::new();
-                for component in &components {
-                    if let Err(err) = source.get(component, prefer15) {
-                        missing.push(err.message().to_string());
-                    }
-                }
-                for dependency in catalog::DEPENDENCIES {
-                    let dest = layout.dependencies_dir.join(dependency.file_name);
-                    if dest.is_file() && !force {
-                        continue;
-                    }
-                    if let Err(err) = source.get_dependency(dependency) {
-                        missing.push(err.message().to_string());
-                    }
-                }
-                if !missing.is_empty() {
-                    let _ = tx.send(InstallMsg::Done(Err(missing.join("\n"))));
-                    return;
-                }
-            }
             let tx_progress = tx.clone();
             let result = install::install(
                 source.as_mut(),
                 &InstallRequest {
                     layout,
                     components,
-                    prefer15,
                     force_overwrite: force,
                     overwrite_config: overwrite,
                     lang,
@@ -415,14 +389,7 @@ impl eframe::App for SetupApp {
                 ui.horizontal(|ui| {
                     ui.label(heading(&track("SLDATAAPI"), 22.0));
                     ui.add_space(18.0);
-                    ui.label(body(
-                        match self.state.edition {
-                            Edition::Offline => self.t("离线安装", "OFFLINE SETUP"),
-                            Edition::Online => self.t("在线安装", "ONLINE SETUP"),
-                        },
-                        13.0,
-                        MUTED,
-                    ));
+                    ui.label(body(self.t("离线安装", "OFFLINE SETUP"), 13.0, MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ghost_button(ui, "×", Vec2::new(42.0, 36.0)).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

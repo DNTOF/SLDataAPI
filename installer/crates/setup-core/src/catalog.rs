@@ -7,14 +7,6 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edition {
     Offline,
-    Online,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ComponentKind {
-    Core,
-    Module,
-    Companion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,10 +22,7 @@ pub struct Component {
     pub display_en: &'static str,
     pub detail_zh: &'static str,
     pub detail_en: &'static str,
-    pub kind: ComponentKind,
     pub file_name: &'static str,
-    pub asset_prefix: &'static str,
-    pub repo: &'static str,
     pub destination: Destination,
 }
 
@@ -45,8 +34,6 @@ pub struct Dependency {
     pub file_name: &'static str,
 }
 
-pub const CORE_REPO: &str = "DNTOF/SLDataAPI";
-
 pub const ALL: &[Component] = &[
     Component {
         id: "core",
@@ -54,10 +41,7 @@ pub const ALL: &[Component] = &[
         display_en: "SLDataAPI core",
         detail_zh: "核心始终安装。它负责查看人数、回合和玩家，并在打开控制后接受远程管理。没有核心，下面的模块都无法工作。",
         detail_en: "The core is always installed. It reports player count, round state, and players, and accepts remote control after you enable it. The modules below need the core.",
-        kind: ComponentKind::Core,
         file_name: "SLDataAPI.dll",
-        asset_prefix: "SLDataAPI",
-        repo: CORE_REPO,
         destination: Destination::PluginDir,
     },
     module(
@@ -121,8 +105,6 @@ pub const ALL: &[Component] = &[
         "EchoExpress 语音/录音",
         "EchoExpress",
         "EchoExpress.dll",
-        "EchoExpress",
-        "DNTOF/EchoExpress",
         "独立的语音插件，把游戏语音转到单独端口，也可以按局录音。装上后还要在它自己的配置里设置访问口令。不需要语音转发或录音的话，可以不装。",
         "A separate voice plugin that forwards game voice on its own port and can record each round. After install, set its access token in its own config. Skip it if you do not need voice forwarding or recording.",
     ),
@@ -131,8 +113,6 @@ pub const ALL: &[Component] = &[
         "HitINF 命中统计",
         "HitINF",
         "HitINF.dll",
-        "HitINF",
-        "DNTOF/HitINF",
         "独立插件，把枪击命中细分到头部、胸口、四肢等部位并做统计。它需要依赖目录里的 0Harmony.dll。不关心命中部位统计的话，可以不装。",
         "A separate plugin that splits gun hits into head, chest, limbs, and other body areas and keeps stats. It needs 0Harmony.dll in the dependencies folder. Skip it if you do not need hit-location stats.",
     ),
@@ -167,10 +147,7 @@ const fn module(
         display_en: en,
         detail_zh,
         detail_en,
-        kind: ComponentKind::Module,
         file_name: assembly_dll(assembly),
-        asset_prefix: assembly,
-        repo: CORE_REPO,
         destination: Destination::ModulesDir,
     }
 }
@@ -180,8 +157,6 @@ const fn companion(
     zh: &'static str,
     en: &'static str,
     file: &'static str,
-    prefix: &'static str,
-    repo: &'static str,
     detail_zh: &'static str,
     detail_en: &'static str,
 ) -> Component {
@@ -191,10 +166,7 @@ const fn companion(
         display_en: en,
         detail_zh,
         detail_en,
-        kind: ComponentKind::Companion,
         file_name: file,
-        asset_prefix: prefix,
-        repo,
         destination: Destination::PluginDir,
     }
 }

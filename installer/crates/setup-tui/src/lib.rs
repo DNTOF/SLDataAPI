@@ -238,7 +238,6 @@ fn start_install(
     let options = options.clone();
     let lang = state.lang;
     let force = state.force;
-    let prefer15 = state.prefer15;
     let layout = match state.layout() {
         Ok(v) => v,
         Err(e) => {
@@ -265,34 +264,12 @@ fn start_install(
                 return;
             }
         };
-        if edition == Edition::Online {
-            let mut missing = Vec::new();
-            for component in &components {
-                if let Err(err) = source.get(component, prefer15) {
-                    missing.push(err.message().to_string());
-                }
-            }
-            for dependency in catalog::DEPENDENCIES {
-                let dest = layout.dependencies_dir.join(dependency.file_name);
-                if dest.is_file() && !force {
-                    continue;
-                }
-                if let Err(err) = source.get_dependency(dependency) {
-                    missing.push(err.message().to_string());
-                }
-            }
-            if !missing.is_empty() {
-                let _ = tx.send(InstallMsg::Done(Err(missing.join("\n"))));
-                return;
-            }
-        }
         let tx_progress = tx.clone();
         let result = install::install(
             source.as_mut(),
             &InstallRequest {
                 layout,
                 components,
-                prefer15,
                 force_overwrite: force,
                 overwrite_config: options.overwrite_config,
                 lang,
@@ -334,10 +311,7 @@ fn draw(
 }
 
 fn draw_header(frame: &mut ratatui::Frame, area: Rect, state: &WizardState) {
-    let edition = match state.edition {
-        Edition::Offline => state.lang.t("离线安装", "OFFLINE SETUP"),
-        Edition::Online => state.lang.t("在线安装", "ONLINE SETUP"),
-    };
+    let edition = state.lang.t("离线安装", "OFFLINE SETUP");
     let steps = state.visible_steps();
     let current = state.visible_index();
     let mut rail = Vec::new();

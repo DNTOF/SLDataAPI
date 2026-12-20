@@ -44,9 +44,10 @@ DEPENDENCIES = (
     ("newtonsoft", "Newtonsoft.Json.dll"),
 )
 
-HARMONY_ZIP_URL = "https://github.com/pardeike/Harmony/releases/download/v2.4.3/Harmony-Thin.2.4.3.0.zip"
-HARMONY_ZIP_SHA256 = "4ab9e3b66586db1ca365c84eaba672b1ae2ae8aa8ff060d9aee939a0a1441f2f"
-HARMONY_DLL_SHA256 = "c2a8340bb738ee91125763c208d84995ee291dc22465b90a70e20d83ded71e15"
+HARMONY_ZIP_URL = "https://github.com/pardeike/Harmony/releases/download/v2.3.6.0/Harmony-Fat.2.3.6.0.zip"
+HARMONY_ZIP_SHA256 = "a6460c2dd4712041c83bed0f87eb34fe5f6c7bb332011f43ad9e4eae2ddfdcba"
+HARMONY_DLL_SHA256 = "ac6680dbd3e00d6b0a1d4e9e214144c77fed274527a6a35162f7e5d99d68c7fb"
+HARMONY_ZIP_ENTRY = "net48/0Harmony.dll"
 NEWTONSOFT_NUPKG_URL = "https://api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg"
 NEWTONSOFT_NUPKG_SHA256 = "872fc189e638ab1056555b03aaa38f68bcb54286e221aa646eb1129babf63c77"
 NEWTONSOFT_DLL_SHA256 = "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b472044fa9d"
@@ -75,7 +76,6 @@ def default_search_roots() -> list[Path]:
     roots.extend(
         [
             ROOT / "local-dlls" / "dependencies",
-            Path("/tmp/labapi/dependencies/global"),
             Path.home() / ".nuget" / "packages" / "newtonsoft.json" / "13.0.3" / "lib" / "net45",
         ]
     )
@@ -102,7 +102,7 @@ def fetch_dependency(cid: str, name: str) -> bytes:
         if sha256_bytes(blob) != HARMONY_ZIP_SHA256:
             raise SystemExit("Harmony 压缩包 SHA-256 不匹配，已拒绝打包。")
         with zipfile.ZipFile(io.BytesIO(blob)) as zf:
-            data = zf.read("net472/0Harmony.dll")
+            data = zf.read(HARMONY_ZIP_ENTRY)
         if sha256_bytes(data) != HARMONY_DLL_SHA256:
             raise SystemExit("0Harmony.dll SHA-256 不匹配，已拒绝打包。")
         return data
@@ -133,16 +133,15 @@ def main() -> int:
 
     dep_bytes: list[tuple[str, str, bytes]] = []
     for cid, name in DEPENDENCIES:
+        expected = HARMONY_DLL_SHA256 if cid == "harmony" else NEWTONSOFT_DLL_SHA256
         path = find_local(name, roots)
-        if path is not None:
-            data = path.read_bytes()
-        else:
+        data = path.read_bytes() if path is not None else b""
+        if sha256_bytes(data) != expected:
             try:
                 data = fetch_dependency(cid, name)
             except Exception as exc:  # noqa: BLE001
                 missing.append(f"{name}（{exc}）")
                 continue
-        expected = HARMONY_DLL_SHA256 if cid == "harmony" else NEWTONSOFT_DLL_SHA256
         if sha256_bytes(data) != expected:
             raise SystemExit(f"{name} 不是已固定校验的依赖文件，已拒绝打包。")
         dep_bytes.append((cid, name, data))

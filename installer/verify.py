@@ -2,7 +2,7 @@
 # Copyright (C) 2026 DNT_OF
 # SPDX-License-Identifier: Apache-2.0
 # Original project: https://github.com/DNTOF/SLDataAPI
-"""验证 Rust 离线/在线安装器：布局、校验失败拒绝写入、以及无独立运行时依赖。"""
+"""验证 Rust 离线安装器：布局、校验失败拒绝写入、以及无独立运行时依赖。"""
 
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 INSTALLER = Path(__file__).resolve().parent
@@ -86,74 +84,6 @@ def write_payload(payload: Path) -> None:
     (payload / "manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
 
 
-class ReleaseHandler(BaseHTTPRequestHandler):
-    core = fake_dll(11)
-    danger = fake_dll(12)
-    harmony = fake_dll(15)
-    newtonsoft = fake_dll(16)
-    mismatch = False
-
-    def log_message(self, format: str, *args) -> None:  # noqa: A003
-        return
-
-    def do_GET(self) -> None:  # noqa: N802
-        host = f"http://127.0.0.1:{self.server.server_address[1]}"
-        if self.path == "/repos/DNTOF/SLDataAPI/releases/latest":
-            core_hash = ("0" * 64) if self.mismatch else sha256_hex(self.core)
-            body = {
-                "tag_name": "verify-release",
-                "assets": [
-                    {
-                        "name": "SLDataAPI.dll",
-                        "browser_download_url": f"{host}/files/SLDataAPI.dll",
-                        "digest": f"sha256:{core_hash}",
-                        "size": len(self.core),
-                    },
-                    {
-                        "name": "SLDataAPI.Module.DangerZone.dll",
-                        "browser_download_url": f"{host}/files/SLDataAPI.Module.DangerZone.dll",
-                        "digest": f"sha256:{sha256_hex(self.danger)}",
-                        "size": len(self.danger),
-                    },
-                ],
-            }
-            data = json.dumps(body).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        if self.path == "/files/SLDataAPI.dll":
-            data = self.core
-        elif self.path == "/files/SLDataAPI.Module.DangerZone.dll":
-            data = self.danger
-        elif self.path == "/files/0Harmony.dll":
-            data = self.harmony
-        elif self.path == "/files/0Harmony.dll.sha256":
-            data = sha256_hex(self.harmony).encode("utf-8")
-        elif self.path == "/files/Newtonsoft.Json.dll":
-            data = self.newtonsoft
-        elif self.path == "/files/Newtonsoft.Json.dll.sha256":
-            data = sha256_hex(self.newtonsoft).encode("utf-8")
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-def start_server(mismatch: bool):
-    handler = type("H", (ReleaseHandler,), {"mismatch": mismatch})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, f"http://127.0.0.1:{server.server_address[1]}"
-
-
 def main() -> int:
     missing = run(["python3", str(INSTALLER / "prepare_payload.py"), "--from", "/tmp/sld-setup-missing-dlls"], check=False)
     if missing.returncode == 0:
@@ -188,13 +118,11 @@ def main() -> int:
     run(["cargo", "test", "-p", "setup-core", "--offline"], check=False)
     # first build may need network for crates; retry without --offline
     run(["cargo", "test", "-p", "setup-core"])
-    run(["cargo", "build", "--release", "-p", "setup-offline", "-p", "setup-online"])
+    run(["cargo", "build", "--release", "-p", "setup-offline"])
 
     offline = INSTALLER / "target/release/SLDataAPI-Setup-Offline"
-    online = INSTALLER / "target/release/SLDataAPI-Setup-Online"
     if os.name == "nt":
         offline = offline.with_suffix(".exe")
-        online = online.with_suffix(".exe")
 
     # 自包含：不应再依赖独立的 .NET 运行时
     file_out = subprocess.run(["file", str(offline)], text=True, capture_output=True)
@@ -260,45 +188,10 @@ def main() -> int:
         )
         if bad.returncode == 0 or (lab_bad / "plugins/global/SLDataAPI.dll").exists():
             raise SystemExit("离线校验失败后仍写入了核心 DLL")
-
-        server, base = start_server(False)
-        try:
-            lab_on = write_labapi(work / "online", "7777")
-            proc = run(
-                [str(online), "--yes", "--labapi", str(lab_on), "--scope", "7777", "--modules", "danger"],
-                env={
-                    "SLDATAAPI_SETUP_TEST_API_BASE": base,
-                    "SLDATAAPI_SETUP_TEST_DOWNLOAD_BASE": base,
-                },
-            )
-            token = (lab_on / "configs/7777/SLDataAPI/verify_token.once").read_text(encoding="utf-8").strip()
-            if token in (proc.stdout + proc.stderr):
-                raise SystemExit("在线安装器输出中出现了口令")
-            assert (lab_on / "plugins/7777/SLDataAPI.dll").read_bytes() == ReleaseHandler.core
-            assert (lab_on / "dependencies/global/0Harmony.dll").read_bytes() == ReleaseHandler.harmony
-            assert (lab_on / "dependencies/global/Newtonsoft.Json.dll").read_bytes() == ReleaseHandler.newtonsoft
-        finally:
-            server.shutdown()
-
-        server, base = start_server(True)
-        try:
-            lab_mis = write_labapi(work / "online-mismatch", "global")
-            bad = run(
-                [str(online), "--yes", "--labapi", str(lab_mis), "--scope", "global"],
-                env={
-                    "SLDATAAPI_SETUP_TEST_API_BASE": base,
-                    "SLDATAAPI_SETUP_TEST_DOWNLOAD_BASE": base,
-                },
-                check=False,
-            )
-            if bad.returncode == 0 or (lab_mis / "plugins/global/SLDataAPI.dll").exists():
-                raise SystemExit("在线校验失败后仍写入了核心 DLL")
-        finally:
-            server.shutdown()
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
-    print("verify.py: rust offline and online checks passed")
+    print("verify.py: rust offline checks passed")
     return 0
 
 

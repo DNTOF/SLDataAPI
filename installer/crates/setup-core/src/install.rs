@@ -18,7 +18,6 @@ use crate::payload::PayloadSource;
 pub struct InstallRequest {
     pub layout: LabApiLayout,
     pub components: Vec<&'static Component>,
-    pub prefer15: bool,
     pub force_overwrite: bool,
     pub overwrite_config: bool,
     pub lang: Lang,
@@ -71,7 +70,7 @@ where
             total,
             label: component.file_name.to_string(),
         });
-        let payload = source.get(component, request.prefer15)?;
+        let payload = source.get(component)?;
         let dest_dir = if component.destination == Destination::ModulesDir {
             module_dir.clone()
         } else {

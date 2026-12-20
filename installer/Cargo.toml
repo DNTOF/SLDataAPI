@@ -9,7 +9,6 @@ members = [
     "crates/setup-gui",
     "crates/setup-tui",
     "crates/setup-offline",
-    "crates/setup-online",
 ]
 
 [workspace.package]

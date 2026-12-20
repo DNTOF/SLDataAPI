@@ -255,6 +255,99 @@ public class StartupBannerTests : IDisposable
     }
 
     [Fact]
+    public void Render_LeftoverSldataapiRecordOn_EchoExpressRecordOff_ShowsRecordOff()
+    {
+        BannerFacts f = Facts(false);
+        bool leftoverVoiceEnabled = true;
+        int leftoverVoicePort = 8082;
+        bool leftoverRecordEnabled = true;
+        int leftoverRecordMaxRounds = 10;
+        Assert.True(leftoverVoiceEnabled);
+        Assert.Equal(8082, leftoverVoicePort);
+        Assert.True(leftoverRecordEnabled);
+        Assert.Equal(10, leftoverRecordMaxRounds);
+
+        EchoExpressLiveState live = EchoExpressBannerState.FromRuntime(
+            voiceEnabled: true,
+            voicePort: 8082,
+            recordEnabled: false,
+            recordMaxRounds: 10);
+        ApplyLive(f, live);
+
+        string all = string.Join("\n", StartupBannerContent.Render(f));
+        Assert.Contains("语音 8082", all);
+        Assert.Contains("录音 关", all);
+        Assert.DoesNotContain("录音 开", all);
+        Assert.Contains("回放 开/5局", all);
+    }
+
+    [Fact]
+    public void Render_LeftoverSldataapiRecordOff_EchoExpressRecordOn_ShowsRecordOn()
+    {
+        BannerFacts f = Facts(false);
+        bool leftoverRecordEnabled = false;
+        int leftoverRecordMaxRounds = 10;
+        Assert.False(leftoverRecordEnabled);
+
+        EchoExpressLiveState live = EchoExpressBannerState.FromRuntime(
+            voiceEnabled: true,
+            voicePort: 8090,
+            recordEnabled: true,
+            recordMaxRounds: 3);
+        ApplyLive(f, live);
+
+        string all = string.Join("\n", StartupBannerContent.Render(f));
+        Assert.Contains("语音 8090", all);
+        Assert.Contains("录音 开/3局", all);
+        Assert.DoesNotContain("录音 开/" + leftoverRecordMaxRounds + "局", all);
+        Assert.DoesNotContain("录音 关", all);
+    }
+
+    [Fact]
+    public void Render_EchoExpressNotLoaded_DoesNotClaimLeftoverRecordingOrVoiceOn()
+    {
+        BannerFacts f = Facts(false);
+        bool leftoverVoiceEnabled = true;
+        bool leftoverRecordEnabled = true;
+        Assert.True(leftoverVoiceEnabled);
+        Assert.True(leftoverRecordEnabled);
+
+        ApplyLive(f, EchoExpressBannerState.Unloaded());
+
+        string all = string.Join("\n", StartupBannerContent.Render(f));
+        Assert.Contains("语音 关", all);
+        Assert.Contains("录音 关", all);
+        Assert.DoesNotContain("录音 开", all);
+        Assert.DoesNotContain("语音 8082", all);
+        Assert.DoesNotContain("语音 18082", all);
+    }
+
+    [Fact]
+    public void Render_DeveloperMode_UsesEchoExpressRecordingState_NotLeftoverKey()
+    {
+        BannerFacts f = Facts(true);
+        EchoExpressLiveState live = EchoExpressBannerState.FromRuntime(true, 8082, false, 10);
+        ApplyLive(f, live);
+
+        List<string> lines = StartupBannerContent.Render(f);
+        Assert.Equal("关", ReadValue(lines, "录音"));
+        Assert.Contains("启用 (端口 8082)", ReadValue(lines, "语音"));
+    }
+
+    [Fact]
+    public void TryParseStatusJson_ReadsEchoExpressRecordingAndVoice()
+    {
+        const string json =
+            "{\"ok\":true,\"plugin\":\"echoexpress\",\"voice\":{\"running\":true,\"port\":8082},\"recording\":{\"enabled\":false,\"max_rounds\":10}}";
+        Assert.True(EchoExpressBannerState.TryParseStatusJson(json, out EchoExpressLiveState state));
+        Assert.True(state.Loaded);
+        Assert.True(state.VoiceEnabled);
+        Assert.Equal(8082, state.VoicePort);
+        Assert.False(state.RecordEnabled);
+        Assert.Equal(10, state.RecordMaxRounds);
+    }
+
+    [Fact]
     public void Render_FileRootEmpty_IsExplained_WhenFileRootWsOn()
     {
         string all = string.Join("\n", StartupBannerContent.Render(Facts(false)));
@@ -384,6 +477,14 @@ public class StartupBannerTests : IDisposable
     }
 
     // ────────────── 工具 ──────────────
+
+    private static void ApplyLive(BannerFacts facts, EchoExpressLiveState live)
+    {
+        facts.VoiceEnabled = live.Loaded && live.VoiceEnabled;
+        facts.VoicePort = live.Loaded ? live.VoicePort : 0;
+        facts.RecordEnabled = live.Loaded && live.RecordEnabled;
+        facts.RecordMaxRounds = live.Loaded ? live.RecordMaxRounds : 0;
+    }
 
     private static string Inner(string line) => line.Length >= 4 ? line.Substring(2, line.Length - 4).TrimEnd() : line;
 

@@ -171,6 +171,38 @@ public static class PluginEndpointRegistry
     }
 
     /// <summary>
+    /// 调用已注册插件的 statusCallback 并返回原始 JSON。未注册、无回调或回调失败时返回 false。
+    /// 供启动横幅读取 EchoExpress 实况；须在主线程调用。
+    /// </summary>
+    public static bool TryInvokeStatusJson(string id, out string json)
+    {
+        json = "";
+        if (string.IsNullOrEmpty(id)) return false;
+
+        Registration? reg;
+        lock (Gate)
+        {
+            if (!ById.TryGetValue(id, out reg) || reg.StatusCallback == null)
+                return false;
+        }
+
+        try
+        {
+            string? raw = reg.StatusCallback();
+            if (string.IsNullOrEmpty(raw))
+                return false;
+            if (Encoding.UTF8.GetByteCount(raw) > MaxStatusJsonBytes)
+                return false;
+            json = raw!;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 清洗即将透传给外部适配插件的查询串：去除前导 '?' 并剥离敏感的 token 查询参数，
     /// 防止 SLDataAPI 的 verify_token 随只读查询泄露给第三方插件。
     /// </summary>

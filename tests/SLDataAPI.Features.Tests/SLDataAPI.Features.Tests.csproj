@@ -75,6 +75,7 @@
     <Compile Include="..\..\Services\ConfigLive.cs" Link="ConfigLive.cs" />
     <Compile Include="..\..\Services\LogNoise.cs" Link="LogNoise.cs" />
     <Compile Include="..\..\Services\StartupBanner.cs" Link="StartupBanner.cs" />
+    <Compile Include="..\..\Services\EchoExpressBannerState.cs" Link="EchoExpressBannerState.cs" />
     <Compile Include="..\..\Services\SettingToolFetcher.cs" Link="SettingToolFetcher.cs" />
     <Compile Include="..\..\Services\OutboundUrlGuard.cs" Link="OutboundUrlGuard.cs" />
     <Compile Include="..\..\Hosting\SLDataApiModuleContracts.cs" Link="SLDataApiModuleContracts.cs" />

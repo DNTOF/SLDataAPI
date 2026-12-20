@@ -1,0 +1,25 @@
+# Copyright (C) 2026 DNT_OF
+# SPDX-License-Identifier: Apache-2.0
+# Original project: https://github.com/DNTOF/SLDataAPI
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/setup-core",
+    "crates/setup-gui",
+    "crates/setup-tui",
+    "crates/setup-offline",
+    "crates/setup-online",
+]
+
+[workspace.package]
+authors = ["DNT_OF"]
+license = "Apache-2.0"
+repository = "https://github.com/DNTOF/SLDataAPI"
+edition = "2021"
+rust-version = "1.83"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

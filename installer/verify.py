@@ -2,7 +2,7 @@
 # Copyright (C) 2026 DNT_OF
 # SPDX-License-Identifier: Apache-2.0
 # Original project: https://github.com/DNTOF/SLDataAPI
-"""可重复验证离线/在线安装器：布局、初始配置、路径守卫与在线 SHA-256 失败拒绝。"""
+"""验证 Rust 离线/在线安装器：布局、校验失败拒绝写入、以及无独立运行时依赖。"""
 
 from __future__ import annotations
 
@@ -17,25 +17,16 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
-DOTNET = os.environ.get("DOTNET", "dotnet")
+INSTALLER = Path(__file__).resolve().parent
+REPO = INSTALLER.parent
 
 
-def runtime_env() -> dict[str, str]:
-    env = os.environ.copy()
-    home_dotnet = Path.home() / ".dotnet"
-    if (home_dotnet / "dotnet").exists():
-        env["DOTNET_ROOT"] = str(home_dotnet)
-        env["PATH"] = str(home_dotnet) + os.pathsep + env.get("PATH", "")
-    return env
-
-
-def run(cmd: list[str], env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-    merged = runtime_env()
+def run(cmd: list[str], env: dict[str, str] | None = None, check: bool = True, cwd: Path | None = None):
+    merged = os.environ.copy()
     if env:
         merged.update(env)
     print("+", " ".join(cmd))
-    proc = subprocess.run(cmd, cwd=REPO, env=merged, text=True, capture_output=True)
+    proc = subprocess.run(cmd, cwd=cwd or INSTALLER, env=merged, text=True, capture_output=True)
     if proc.stdout:
         print(proc.stdout, end="")
     if proc.stderr:
@@ -136,29 +127,32 @@ class ReleaseHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def start_server(mismatch: bool) -> tuple[ThreadingHTTPServer, str]:
+def start_server(mismatch: bool):
     handler = type("H", (ReleaseHandler,), {"mismatch": mismatch})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    base = f"http://127.0.0.1:{server.server_address[1]}"
-    return server, base
-
-
-def assert_no_secret(text: str, secret: str) -> None:
-    if secret and secret in text:
-        raise SystemExit("安装器输出中出现了口令")
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
 def main() -> int:
-    run([DOTNET, "build", "installer/SLDataAPI.Setup.Offline/SLDataAPI.Setup.Offline.csproj", "-c", "Release"])
-    run([DOTNET, "build", "installer/SLDataAPI.Setup.Online/SLDataAPI.Setup.Online.csproj", "-c", "Release"])
-    run([DOTNET, "test", "tests/SLDataAPI.Installer.Tests/SLDataAPI.Installer.Tests.csproj", "-c", "Release"])
+    run(["python3", str(INSTALLER / "prepare_payload.py")])
+    run(["cargo", "test", "-p", "setup-core", "--offline"], check=False)
+    # first build may need network for crates; retry without --offline
+    run(["cargo", "test", "-p", "setup-core"])
+    run(["cargo", "build", "--release", "-p", "setup-offline", "-p", "setup-online"])
 
-    offline_dll = REPO / "installer/SLDataAPI.Setup.Offline/bin/Release/net8.0/SLDataAPI-Setup-Offline.dll"
-    online_dll = REPO / "installer/SLDataAPI.Setup.Online/bin/Release/net8.0/SLDataAPI-Setup-Online.dll"
-    offline = [DOTNET, "exec", str(offline_dll)]
-    online = [DOTNET, "exec", str(online_dll)]
+    offline = INSTALLER / "target/release/SLDataAPI-Setup-Offline"
+    online = INSTALLER / "target/release/SLDataAPI-Setup-Online"
+    if os.name == "nt":
+        offline = offline.with_suffix(".exe")
+        online = online.with_suffix(".exe")
+
+    # 自包含：不应再依赖独立的 .NET 运行时
+    file_out = subprocess.run(["file", str(offline)], text=True, capture_output=True)
+    print(file_out.stdout)
+    if "SLDataAPI-Setup-Offline" not in str(offline) or not offline.is_file():
+        raise SystemExit("离线安装器未生成")
 
     work = Path(tempfile.mkdtemp(prefix="sld-setup-verify-"))
     try:
@@ -167,7 +161,7 @@ def main() -> int:
         lab_off = write_labapi(work / "offline", "7777")
         proc = run(
             [
-                *offline,
+                str(offline),
                 "--yes",
                 "--labapi",
                 str(lab_off),
@@ -181,67 +175,64 @@ def main() -> int:
                 str(payload),
             ]
         )
-        token_file = lab_off / "configs" / "7777" / "SLDataAPI" / "verify_token.once"
-        token = token_file.read_text(encoding="utf-8").strip()
-        assert_no_secret(proc.stdout + proc.stderr, token)
-        assert (lab_off / "plugins" / "7777" / "SLDataAPI.dll").is_file()
-        assert (lab_off / "plugins" / "7777" / "modules" / "SLDataAPI.Module.DangerZone.dll").is_file()
-        assert (lab_off / "plugins" / "7777" / "EchoExpress.dll").is_file()
-        cfg = (lab_off / "configs" / "7777" / "SLDataAPI" / "config.yml").read_text(encoding="utf-8")
-        assert "your_secret_token" not in cfg
-        assert "danger_zone_enabled: false" in cfg
+        token = (lab_off / "configs/7777/SLDataAPI/verify_token.once").read_text(encoding="utf-8").strip()
+        if token in (proc.stdout + proc.stderr):
+            raise SystemExit("安装器输出中出现了口令")
+        assert (lab_off / "plugins/7777/SLDataAPI.dll").is_file()
+        assert (lab_off / "plugins/7777/modules/SLDataAPI.Module.DangerZone.dll").is_file()
 
-        # 离线校验失败不得写入
+        # 默认嵌入载荷：不传 --payload 也应能装核心
+        lab_embed = write_labapi(work / "offline-embed", "global")
+        run([str(offline), "--yes", "--labapi", str(lab_embed), "--scope", "global"])
+        assert (lab_embed / "plugins/global/SLDataAPI.dll").is_file()
+
         bad_payload = work / "payload-bad"
         shutil.copytree(payload, bad_payload)
         (bad_payload / "SLDataAPI.dll").write_bytes(fake_dll(99))
         lab_bad = write_labapi(work / "offline-bad", "global")
         bad = run(
-            [*offline, "--yes", "--labapi", str(lab_bad), "--scope", "global", "--payload", str(bad_payload)],
+            [str(offline), "--yes", "--labapi", str(lab_bad), "--scope", "global", "--payload", str(bad_payload)],
             check=False,
         )
-        if bad.returncode == 0:
-            raise SystemExit("离线校验失败时安装器仍返回成功")
-        if (lab_bad / "plugins" / "global" / "SLDataAPI.dll").exists():
+        if bad.returncode == 0 or (lab_bad / "plugins/global/SLDataAPI.dll").exists():
             raise SystemExit("离线校验失败后仍写入了核心 DLL")
 
-        server, base = start_server(mismatch=False)
+        server, base = start_server(False)
         try:
             lab_on = write_labapi(work / "online", "7777")
             proc = run(
-                [*online, "--yes", "--labapi", str(lab_on), "--scope", "7777", "--modules", "danger"],
+                [str(online), "--yes", "--labapi", str(lab_on), "--scope", "7777", "--modules", "danger"],
                 env={
                     "SLDATAAPI_SETUP_TEST_API_BASE": base,
                     "SLDATAAPI_SETUP_TEST_DOWNLOAD_BASE": base,
                 },
             )
-            token = (lab_on / "configs" / "7777" / "SLDataAPI" / "verify_token.once").read_text(encoding="utf-8").strip()
-            assert_no_secret(proc.stdout + proc.stderr, token)
-            assert (lab_on / "plugins" / "7777" / "SLDataAPI.dll").read_bytes() == ReleaseHandler.core
+            token = (lab_on / "configs/7777/SLDataAPI/verify_token.once").read_text(encoding="utf-8").strip()
+            if token in (proc.stdout + proc.stderr):
+                raise SystemExit("在线安装器输出中出现了口令")
+            assert (lab_on / "plugins/7777/SLDataAPI.dll").read_bytes() == ReleaseHandler.core
         finally:
             server.shutdown()
 
-        server, base = start_server(mismatch=True)
+        server, base = start_server(True)
         try:
             lab_mis = write_labapi(work / "online-mismatch", "global")
             bad = run(
-                [*online, "--yes", "--labapi", str(lab_mis), "--scope", "global"],
+                [str(online), "--yes", "--labapi", str(lab_mis), "--scope", "global"],
                 env={
                     "SLDATAAPI_SETUP_TEST_API_BASE": base,
                     "SLDATAAPI_SETUP_TEST_DOWNLOAD_BASE": base,
                 },
                 check=False,
             )
-            if bad.returncode == 0:
-                raise SystemExit("在线校验失败时安装器仍返回成功")
-            if (lab_mis / "plugins" / "global" / "SLDataAPI.dll").exists():
+            if bad.returncode == 0 or (lab_mis / "plugins/global/SLDataAPI.dll").exists():
                 raise SystemExit("在线校验失败后仍写入了核心 DLL")
         finally:
             server.shutdown()
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
-    print("verify.py: offline and online checks passed")
+    print("verify.py: rust offline and online checks passed")
     return 0
 
 

@@ -1,0 +1,423 @@
+// Copyright (C) 2026 DNT_OF
+// SPDX-License-Identifier: Apache-2.0
+// Original project: https://github.com/DNTOF/SLDataAPI
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::catalog::{self, Component, ComponentKind};
+use crate::checksum;
+use crate::error::{Error, Result};
+use crate::http::{self, SafeHttp};
+use crate::path_guard;
+
+#[derive(Debug, Clone)]
+pub struct VerifiedPayload {
+    pub source_name: String,
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+}
+
+pub trait PayloadSource {
+    fn get(&mut self, component: &Component, prefer15: bool) -> Result<VerifiedPayload>;
+}
+
+pub struct OfflinePayloadSource {
+    entries: HashMap<String, OfflineEntry>,
+    files: HashMap<String, Vec<u8>>,
+}
+
+struct OfflineEntry {
+    file: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct ManifestDoc {
+    files: Vec<ManifestFile>,
+}
+
+#[derive(Deserialize)]
+struct ManifestFile {
+    id: String,
+    file: String,
+    sha256: String,
+}
+
+impl OfflinePayloadSource {
+    pub fn load(payload_dir: Option<&Path>, embedded_zip: Option<&[u8]>) -> Result<Self> {
+        if let Some(dir) = payload_dir {
+            return Self::from_directory(dir);
+        }
+        if let Some(zip) = embedded_zip {
+            return Self::from_zip_bytes(zip);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let beside = dir.join("payload");
+                if beside.is_dir() {
+                    return Self::from_directory(&beside);
+                }
+                let zip_beside = dir.join("payload.zip");
+                if zip_beside.is_file() {
+                    return Self::from_zip_bytes(&fs::read(zip_beside)?);
+                }
+            }
+        }
+        Err(Error::new(
+            "离线安装器未找到内置载荷。请先准备并嵌入 payload，或改用在线安装器。",
+        ))
+    }
+
+    fn from_directory(payload_dir: &Path) -> Result<Self> {
+        let root = path_guard::full_path(payload_dir)?;
+        if !root.is_dir() {
+            return Err(Error::new("离线载荷目录不存在。"));
+        }
+        if path_guard::is_reparse_point(&root) {
+            return Err(Error::new("离线载荷目录是符号链接，已拒绝。"));
+        }
+        let manifest_path = root.join("manifest.json");
+        if !manifest_path.is_file() || path_guard::is_reparse_point(&manifest_path) {
+            return Err(Error::new("离线载荷缺少 manifest.json。"));
+        }
+        let mut files = HashMap::new();
+        collect_files(&root, &root, &mut files)?;
+        Self::from_manifest(&fs::read_to_string(manifest_path)?, files)
+    }
+
+    fn from_zip_bytes(bytes: &[u8]) -> Result<Self> {
+        let cursor = std::io::Cursor::new(bytes);
+        let mut zip = zip::ZipArchive::new(cursor).map_err(|e| Error::new(format!("无法打开载荷压缩包：{e}")))?;
+        let mut files = HashMap::new();
+        let mut manifest = None;
+        for i in 0..zip.len() {
+            let mut entry = zip
+                .by_index(i)
+                .map_err(|e| Error::new(format!("无法读取载荷压缩包：{e}")))?;
+            let name = entry.name().replace('\\', "/");
+            if name.is_empty() || name.ends_with('/') {
+                continue;
+            }
+            if name.contains("..") || name.starts_with('/') || name.contains(':') {
+                return Err(Error::new("离线载荷压缩包包含非法路径。"));
+            }
+            let mut data = Vec::new();
+            entry
+                .read_to_end(&mut data)
+                .map_err(|e| Error::new(format!("无法读取载荷文件：{e}")))?;
+            if name.eq_ignore_ascii_case("manifest.json") {
+                manifest = Some(String::from_utf8(data).map_err(|_| Error::new("载荷清单不是有效 UTF-8。"))?);
+            } else {
+                files.insert(name, data);
+            }
+        }
+        let manifest = manifest.ok_or_else(|| Error::new("离线载荷压缩包缺少 manifest.json。"))?;
+        Self::from_manifest(&manifest, files)
+    }
+
+    fn from_manifest(json: &str, files: HashMap<String, Vec<u8>>) -> Result<Self> {
+        let doc: ManifestDoc = serde_json::from_str(json)?;
+        if doc.files.is_empty() {
+            return Err(Error::new("离线载荷清单为空。"));
+        }
+        let mut entries = HashMap::new();
+        for item in doc.files {
+            let rel = item.file.replace('\\', "/");
+            if rel.contains("..") || rel.starts_with('/') || rel.contains(':') {
+                return Err(Error::new("离线载荷清单包含非法路径。"));
+            }
+            let hex = checksum::parse_sha256(&item.sha256)
+                .ok_or_else(|| Error::new(format!("离线载荷清单 SHA-256 无效：{}", item.id)))?;
+            if !files.contains_key(&rel) {
+                return Err(Error::new(format!("离线载荷缺少文件：{rel}")));
+            }
+            entries.insert(
+                item.id.to_ascii_lowercase(),
+                OfflineEntry {
+                    file: rel,
+                    sha256: hex,
+                },
+            );
+        }
+        if !entries.contains_key("core") {
+            return Err(Error::new("离线载荷必须包含核心 SLDataAPI.dll。"));
+        }
+        Ok(Self { entries, files })
+    }
+}
+
+impl PayloadSource for OfflinePayloadSource {
+    fn get(&mut self, component: &Component, _prefer15: bool) -> Result<VerifiedPayload> {
+        let entry = self
+            .entries
+            .get(&component.id.to_ascii_lowercase())
+            .ok_or_else(|| Error::new(format!("离线载荷缺少组件：{}", component.display_zh)))?;
+        let bytes = self
+            .files
+            .get(&entry.file)
+            .cloned()
+            .ok_or_else(|| Error::new(format!("离线载荷文件缺失：{}", entry.file)))?;
+        if !catalog::looks_like_pe_dll(&bytes) {
+            return Err(Error::new(format!("离线载荷不是有效的 DLL：{}", component.file_name)));
+        }
+        let sha = checksum::require_match(&bytes, &entry.sha256, component.file_name)?;
+        Ok(VerifiedPayload {
+            source_name: entry.file.clone(),
+            bytes,
+            sha256: sha,
+        })
+    }
+}
+
+fn collect_files(root: &Path, dir: &Path, files: &mut HashMap<String, Vec<u8>>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path_guard::is_reparse_point(&path) {
+            return Err(Error::new("离线载荷中存在符号链接，已拒绝。"));
+        }
+        if path.is_dir() {
+            collect_files(root, &path, files)?;
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.eq_ignore_ascii_case("manifest.json") {
+            continue;
+        }
+        files.insert(rel, fs::read(path)?);
+    }
+    Ok(())
+}
+
+pub struct OnlinePayloadSource {
+    http: SafeHttp,
+    tag: Option<String>,
+    api_base: String,
+    releases: HashMap<String, GithubRelease>,
+    local: Option<OfflinePayloadSource>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    digest: Option<String>,
+}
+
+impl OnlinePayloadSource {
+    pub fn new(http: SafeHttp, tag: Option<String>, api_base: Option<String>, local_payload: Option<&Path>) -> Result<Self> {
+        let local = if let Some(dir) = local_payload {
+            Some(OfflinePayloadSource::from_directory(dir)?)
+        } else {
+            try_local_sidecar()
+        };
+        Ok(Self {
+            http,
+            tag,
+            api_base: api_base.unwrap_or_else(|| {
+                http::test_api_base().unwrap_or_else(|| "https://api.github.com".to_string())
+            }),
+            releases: HashMap::new(),
+            local,
+        })
+    }
+}
+
+fn try_local_sidecar() -> Option<OfflinePayloadSource> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let beside = dir.join("payload");
+    if beside.is_dir() {
+        return OfflinePayloadSource::from_directory(&beside).ok();
+    }
+    None
+}
+
+impl PayloadSource for OnlinePayloadSource {
+    fn get(&mut self, component: &Component, prefer15: bool) -> Result<VerifiedPayload> {
+        match self.fetch_remote(component, prefer15) {
+            Ok(payload) => Ok(payload),
+            Err(remote_err) => {
+                if let Some(local) = self.local.as_mut() {
+                    if let Ok(payload) = local.get(component, prefer15) {
+                        return Ok(payload);
+                    }
+                }
+                Err(Error::new(format!(
+                    "{} 当前发布页没有可校验的 DLL，且本地也没有通过 SHA-256 的载荷。{}",
+                    component.display_zh,
+                    remote_err.message()
+                )))
+            }
+        }
+    }
+}
+
+impl OnlinePayloadSource {
+    fn fetch_remote(&mut self, component: &Component, prefer15: bool) -> Result<VerifiedPayload> {
+        let release = self.get_release(component.repo)?;
+        let asset = select_asset(&release.assets, component, prefer15).ok_or_else(|| {
+            Error::new(format!(
+                "发布 {}@{} 中未找到 {} 的 DLL。",
+                component.repo, release.tag_name, component.display_zh
+            ))
+        })?;
+        if !catalog::is_safe_asset_file_name(&asset.name) {
+            return Err(Error::new("远端资产文件名不合法。"));
+        }
+        let bytes = self.http.download(&asset.browser_download_url, http::MAX_ASSET_BYTES)?;
+        if !catalog::looks_like_pe_dll(&bytes) {
+            return Err(Error::new(format!("下载的 {} 不是有效的 DLL。", component.file_name)));
+        }
+        let expected = self.resolve_expected_sha256(&release, asset)?;
+        let sha = checksum::require_match(&bytes, &expected, component.file_name)?;
+        Ok(VerifiedPayload {
+            source_name: asset.name.clone(),
+            bytes,
+            sha256: sha,
+        })
+    }
+
+    fn get_release(&mut self, repo: &str) -> Result<GithubRelease> {
+        if let Some(cached) = self.releases.get(repo) {
+            return Ok(cached.clone());
+        }
+        if !is_valid_repo(repo) {
+            return Err(Error::new("仓库标识不合法。"));
+        }
+        let url = match &self.tag {
+            Some(tag) => format!("{}/repos/{repo}/releases/tags/{tag}", self.api_base.trim_end_matches('/')),
+            None => format!("{}/repos/{repo}/releases/latest", self.api_base.trim_end_matches('/')),
+        };
+        let json = self.http.download(&url, http::MAX_JSON_BYTES)?;
+        let release: GithubRelease = serde_json::from_slice(&json)?;
+        if release.tag_name.trim().is_empty() {
+            return Err(Error::new(format!("仓库 {repo} 没有可用发布。")));
+        }
+        self.releases.insert(repo.to_string(), release.clone());
+        Ok(release)
+    }
+
+    fn resolve_expected_sha256(&self, release: &GithubRelease, asset: &GithubAsset) -> Result<String> {
+        let sidecar = release.assets.iter().find(|a| {
+            catalog::is_safe_asset_file_name(&a.name)
+                && (a.name.eq_ignore_ascii_case(&format!("{}.sha256", asset.name))
+                    || a.name.eq_ignore_ascii_case(&format!("{}.sha256.txt", asset.name)))
+        });
+        if let Some(sidecar) = sidecar {
+            let bytes = self.http.download(&sidecar.browser_download_url, http::MAX_CHECKSUM_BYTES)?;
+            let text = String::from_utf8(bytes).map_err(|_| Error::new("校验文件不是有效 UTF-8。"))?;
+            return checksum::parse_sha256(&text)
+                .ok_or_else(|| Error::new(format!("校验文件无效：{}", sidecar.name)));
+        }
+        if let Some(digest) = &asset.digest {
+            if let Some(hex) = checksum::parse_sha256(digest) {
+                return Ok(hex);
+            }
+        }
+        Err(Error::new(format!("缺少 {} 的 SHA-256，已拒绝安装。", asset.name)))
+    }
+}
+
+fn select_asset<'a>(assets: &'a [GithubAsset], component: &Component, prefer15: bool) -> Option<&'a GithubAsset> {
+    let mut best: Option<(&GithubAsset, i32)> = None;
+    for asset in assets {
+        if !catalog::is_safe_asset_file_name(&asset.name) {
+            continue;
+        }
+        let lower = asset.name.to_ascii_lowercase();
+        if !lower.ends_with(".dll") {
+            continue;
+        }
+        let score = score_asset(&lower, component, prefer15);
+        if score < 0 {
+            continue;
+        }
+        if best.map(|(_, s)| score > s).unwrap_or(true) {
+            best = Some((asset, score));
+        }
+    }
+    best.map(|(a, _)| a)
+}
+
+fn score_asset(lower: &str, component: &Component, prefer15: bool) -> i32 {
+    if component.kind == ComponentKind::Core {
+        if lower.starts_with("sldataapi.module.") {
+            return -1;
+        }
+        let is_core = lower == "sldataapi.dll" || lower.starts_with("sldataapi-") || lower.starts_with("sldataapi_");
+        if !is_core {
+            return -1;
+        }
+    } else {
+        let prefix = component.asset_prefix.to_ascii_lowercase();
+        if !lower.starts_with(&prefix) {
+            return -1;
+        }
+        let rest = &lower[prefix.len()..];
+        if !(rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_')) {
+            return -1;
+        }
+    }
+    let mut score = 10;
+    let has15 = lower.contains("15.0") || lower.contains("sl15") || lower.contains("-15.") || lower.contains("_15");
+    let has14 = lower.contains("14.") || lower.contains("14x") || lower.contains("sl14");
+    if prefer15 {
+        if has15 && !has14 {
+            score += 50;
+        } else if has14 && !has15 {
+            score -= 40;
+        }
+    } else if has14 && !has15 {
+        score += 50;
+    } else if has15 && !has14 {
+        score -= 40;
+    }
+    if component.kind == ComponentKind::Core && lower == "sldataapi.dll" {
+        score += 20;
+    }
+    if lower == component.file_name.to_ascii_lowercase() {
+        score += 15;
+    }
+    score
+}
+
+fn is_valid_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(name), None) => valid_repo_part(owner) && valid_repo_part(name),
+        _ => false,
+    }
+}
+
+fn valid_repo_part(part: &str) -> bool {
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn default_payload_search() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("payload")))
+        .filter(|p| p.is_dir())
+}

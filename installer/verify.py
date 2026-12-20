@@ -115,6 +115,19 @@ def main() -> int:
     core_size = (INSTALLER / "payload" / "SLDataAPI.dll").stat().st_size
     if core_size == 973312:
         raise SystemExit("离线载荷打包了旧正式发布核心")
+    pins = json.loads((INSTALLER / "companion-sources.json").read_text(encoding="utf-8"))
+    manifest = json.loads((INSTALLER / "payload" / "manifest.json").read_text(encoding="utf-8"))
+    companions = manifest.get("companions") or {}
+    for cid, spec in pins.items():
+        dll = INSTALLER / "payload" / spec["file"]
+        digest = sha256_hex(dll.read_bytes())
+        if dll.stat().st_size == spec["rejected_main_size"] or digest == spec["rejected_main_sha256"]:
+            raise SystemExit(f"离线载荷仍打包了 {spec['repo']} main 分支的 {spec['file']}")
+        record = companions.get(cid) or {}
+        if record.get("commit") != spec["commit"] or record.get("branch") != spec["branch"]:
+            raise SystemExit(f"离线载荷未记录 {spec['file']} 的固定修订")
+        if record.get("sha256") != digest:
+            raise SystemExit(f"离线载荷中的 {spec['file']} 与记录的 SHA-256 不一致")
     run(["cargo", "test", "-p", "setup-core", "--offline"], check=False)
     # first build may need network for crates; retry without --offline
     run(["cargo", "test", "-p", "setup-core"])

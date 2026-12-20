@@ -73,6 +73,16 @@ def main() -> int:
             if cid == "core":
                 missing_required.append(name)
             continue
+        if cid in ("echo", "hitinf"):
+            pins = json.loads((Path(__file__).resolve().parent / "companion-sources.json").read_text(encoding="utf-8"))
+            spec = pins[cid]
+            digest = sha256_file(found)
+            if found.stat().st_size == spec["rejected_main_size"] or digest == spec["rejected_main_sha256"]:
+                print(
+                    f"{spec['file']} 仍是 {spec['repo']} main 分支旧构建，已拒绝打包。",
+                    file=sys.stderr,
+                )
+                return 2
         if cid in ("harmony", "newtonsoft"):
             relative = f"dependencies/{name}"
         else:

@@ -18,6 +18,7 @@ installer/payload/
 installer/target/
 installer/dist/
 installer/local-dlls/
+installer/.companion-src/
 
 # Python 字节码缓存（CI 范围判定脚本自测产生）
 __pycache__/

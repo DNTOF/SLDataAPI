@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
 PAYLOAD = ROOT / "payload"
+COMPANION_SOURCES = ROOT / "companion-sources.json"
 
 # 旧正式发布核心，禁止当作当前精简构建打进离线包。
 REJECTED_CORE_SIZES = {973312}
@@ -55,6 +56,52 @@ NEWTONSOFT_DLL_SHA256 = "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b4
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def load_companion_sources() -> dict:
+    return json.loads(COMPANION_SOURCES.read_text(encoding="utf-8"))
+
+
+def find_used_companion_sources(roots: list[Path]) -> dict | None:
+    candidates = [ROOT / "local-dlls" / "companion-sources.used.json"]
+    for folder in roots:
+        candidates.append(folder / "companion-sources.used.json")
+        candidates.append(folder.parent / "companion-sources.used.json")
+    seen: set[Path] = set()
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        return json.loads(resolved.read_text(encoding="utf-8"))
+    return None
+
+
+def require_companion_revision(cid: str, data: bytes, digest: str, used: dict | None, pins: dict) -> dict:
+    spec = pins[cid]
+    if len(data) == spec["rejected_main_size"] or digest == spec["rejected_main_sha256"]:
+        raise SystemExit(
+            f"{spec['file']} 仍是 {spec['repo']} main 分支旧构建，已拒绝打包。"
+            f"请改用 {spec['branch']} @ {spec['commit']}。"
+        )
+    if not used or cid not in used:
+        raise SystemExit(
+            f"缺少 {spec['file']} 的来源记录。请先运行 python3 installer/prepare_companions.py。"
+        )
+    record = used[cid]
+    if record.get("commit") != spec["commit"] or record.get("branch") != spec["branch"]:
+        raise SystemExit(
+            f"{spec['file']} 来源不是固定修订 {spec['branch']} @ {spec['commit']}。"
+        )
+    if record.get("sha256") != digest:
+        raise SystemExit(f"{spec['file']} 与来源记录中的 SHA-256 不一致，已拒绝打包。")
+    return {
+        "repo": spec["repo"],
+        "branch": spec["branch"],
+        "commit": spec["commit"],
+        "sha256": digest,
+        "size": len(data),
+    }
 
 
 def default_search_roots() -> list[Path]:
@@ -150,7 +197,7 @@ def main() -> int:
         print("离线载荷缺少当前构建文件，已拒绝打包：", file=sys.stderr)
         for name in missing:
             print(f"  - {name}", file=sys.stderr)
-        print("请先从当前源码构建核心、仓内模块、EchoExpress 与 HitINF，并准备 0Harmony.dll 与 Newtonsoft.Json.dll，再重新打包。", file=sys.stderr)
+        print("请先从当前源码构建核心与仓内模块，并用 python3 installer/prepare_companions.py 按固定修订构建 EchoExpress 与 HitINF，再准备 0Harmony.dll 与 Newtonsoft.Json.dll 后重新打包。", file=sys.stderr)
         print("不会下载旧正式发布的 SLDataAPI.dll。", file=sys.stderr)
         return 2
 
@@ -159,6 +206,9 @@ def main() -> int:
     PAYLOAD.mkdir(parents=True)
 
     files = []
+    companion_pins = load_companion_sources()
+    used_companions = find_used_companion_sources(roots)
+    recorded_companions = {}
     for cid, name, is_module, path in found:
         data = path.read_bytes()
         if data[:2] != b"MZ":
@@ -167,6 +217,10 @@ def main() -> int:
         if cid == "core" and (len(data) in REJECTED_CORE_SIZES or digest in REJECTED_CORE_SHA256):
             raise SystemExit(
                 "找到的 SLDataAPI.dll 是旧正式发布核心，不是当前精简构建，已拒绝打包。"
+            )
+        if cid in companion_pins:
+            recorded_companions[cid] = require_companion_revision(
+                cid, data, digest, used_companions, companion_pins
             )
         relative = f"modules/{name}" if is_module else name
         dest = PAYLOAD / relative
@@ -184,7 +238,8 @@ def main() -> int:
         files.append({"id": cid, "file": relative, "sha256": sha256_bytes(data), "size": len(data)})
 
     (PAYLOAD / "manifest.json").write_text(
-        json.dumps({"files": files}, indent=2) + "\n", encoding="utf-8"
+        json.dumps({"files": files, "companions": recorded_companions}, indent=2) + "\n",
+        encoding="utf-8",
     )
     zip_path = PAYLOAD / "payload.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -194,6 +249,8 @@ def main() -> int:
     print(f"packed {len(files)} files into {PAYLOAD}")
     for item in files:
         print(f"  {item['file']}  {item['size']}  {item['sha256']}")
+    for cid, record in recorded_companions.items():
+        print(f"  {cid}  {record['repo']}  {record['branch']}  {record['commit']}")
     return 0
 
 

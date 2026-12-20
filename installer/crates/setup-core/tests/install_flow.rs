@@ -198,11 +198,9 @@ fn offline_checksum_mismatch_does_not_write() {
     assert!(!labapi.join("plugins/global/SLDataAPI.dll").is_file());
 }
 
+#[cfg(unix)]
 #[test]
 fn symlink_plugin_dir_is_rejected() {
-    if cfg!(windows) {
-        return;
-    }
     let tmp = tempfile::tempdir().unwrap();
     let labapi = tmp.path().join("LabAPI-link");
     fs::create_dir_all(labapi.join("configs/global")).unwrap();

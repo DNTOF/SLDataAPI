@@ -230,7 +230,7 @@ impl OnlinePayloadSource {
         let local = if let Some(dir) = local_payload {
             Some(OfflinePayloadSource::from_directory(dir)?)
         } else {
-            try_local_sidecar()
+            None
         };
         Ok(Self {
             http,
@@ -244,16 +244,6 @@ impl OnlinePayloadSource {
     }
 }
 
-fn try_local_sidecar() -> Option<OfflinePayloadSource> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let beside = dir.join("payload");
-    if beside.is_dir() {
-        return OfflinePayloadSource::from_directory(&beside).ok();
-    }
-    None
-}
-
 impl PayloadSource for OnlinePayloadSource {
     fn get(&mut self, component: &Component, prefer15: bool) -> Result<VerifiedPayload> {
         if let Some(local) = self.local.as_mut() {
@@ -264,8 +254,10 @@ impl PayloadSource for OnlinePayloadSource {
         match self.fetch_remote(component, prefer15) {
             Ok(payload) => Ok(payload),
             Err(remote_err) => Err(Error::new(format!(
-                "{} 没有可用的当前构建资源。公开 GitHub 发布目前不能提供精简核心、仓内模块、EchoExpress 或 HitINF。请把完整且已校验的 payload 放在安装器旁，或改用离线安装器。{}",
+                "{} 的公开下载源缺失：仓库 {} 没有可校验的当前构建 {}。{}",
                 component.display_zh,
+                component.repo,
+                component.file_name,
                 remote_err.message()
             ))),
         }
@@ -290,11 +282,21 @@ impl OnlinePayloadSource {
         }
         if component.kind == ComponentKind::Core && is_legacy_published_core(&bytes) {
             return Err(Error::new(
-                "发布页上的 SLDataAPI.dll 是旧正式发布核心，不是当前精简构建，已拒绝安装。",
+                "发布页上的核心 DLL 不是当前精简构建，已拒绝安装。",
             ));
         }
         let expected = self.resolve_expected_sha256(&release, asset)?;
         let sha = checksum::require_match(&bytes, &expected, component.file_name)?;
+        if http::test_api_base().is_none() {
+            if let Some(wanted) = expected_current_sha256(component.id) {
+                if sha != wanted {
+                    return Err(Error::new(format!(
+                        "发布页上的 {} 不是当前构建，已拒绝安装。",
+                        component.file_name
+                    )));
+                }
+            }
+        }
         Ok(VerifiedPayload {
             source_name: asset.name.clone(),
             bytes,
@@ -309,12 +311,16 @@ impl OnlinePayloadSource {
         if !is_valid_repo(repo) {
             return Err(Error::new("仓库标识不合法。"));
         }
-        let url = match &self.tag {
-            Some(tag) => format!("{}/repos/{repo}/releases/tags/{tag}", self.api_base.trim_end_matches('/')),
-            None => format!("{}/repos/{repo}/releases/latest", self.api_base.trim_end_matches('/')),
+        let release = if let Some(tag) = &self.tag {
+            let url = format!(
+                "{}/repos/{repo}/releases/tags/{tag}",
+                self.api_base.trim_end_matches('/')
+            );
+            let json = self.http.download(&url, http::MAX_JSON_BYTES)?;
+            serde_json::from_slice::<GithubRelease>(&json)?
+        } else {
+            self.find_release_with_assets(repo)?
         };
-        let json = self.http.download(&url, http::MAX_JSON_BYTES)?;
-        let release: GithubRelease = serde_json::from_slice(&json)?;
         if release.tag_name.trim().is_empty() {
             return Err(Error::new(format!("仓库 {repo} 没有可用发布。")));
         }
@@ -364,7 +370,7 @@ fn select_asset<'a>(assets: &'a [GithubAsset], component: &Component, prefer15: 
     best.map(|(a, _)| a)
 }
 
-fn score_asset(lower: &str, component: &Component, prefer15: bool) -> i32 {
+fn score_asset(lower: &str, component: &Component, _prefer15: bool) -> i32 {
     if component.kind == ComponentKind::Core {
         if lower.starts_with("sldataapi.module.") {
             return -1;
@@ -384,19 +390,6 @@ fn score_asset(lower: &str, component: &Component, prefer15: bool) -> i32 {
         }
     }
     let mut score = 10;
-    let has15 = lower.contains("15.0") || lower.contains("sl15") || lower.contains("-15.") || lower.contains("_15");
-    let has14 = lower.contains("14.") || lower.contains("14x") || lower.contains("sl14");
-    if prefer15 {
-        if has15 && !has14 {
-            score += 50;
-        } else if has14 && !has15 {
-            score -= 40;
-        }
-    } else if has14 && !has15 {
-        score += 50;
-    } else if has15 && !has14 {
-        score -= 40;
-    }
     if component.kind == ComponentKind::Core && lower == "sldataapi.dll" {
         score += 20;
     }
@@ -406,9 +399,51 @@ fn score_asset(lower: &str, component: &Component, prefer15: bool) -> i32 {
     score
 }
 
+impl OnlinePayloadSource {
+    fn find_release_with_assets(&self, repo: &str) -> Result<GithubRelease> {
+        let url = format!(
+            "{}/repos/{repo}/releases?per_page=20",
+            self.api_base.trim_end_matches('/')
+        );
+        let json = match self.http.download(&url, http::MAX_JSON_BYTES) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let latest = format!(
+                    "{}/repos/{repo}/releases/latest",
+                    self.api_base.trim_end_matches('/')
+                );
+                let json = self.http.download(&latest, http::MAX_JSON_BYTES)?;
+                return Ok(serde_json::from_slice(&json)?);
+            }
+        };
+        let releases: Vec<GithubRelease> = serde_json::from_slice(&json).unwrap_or_default();
+        if let Some(release) = releases.into_iter().find(|item| !item.assets.is_empty()) {
+            return Ok(release);
+        }
+        Err(Error::new(format!(
+            "仓库 {repo} 没有带 DLL 资产的公开发布。"
+        )))
+    }
+}
+
+fn expected_current_sha256(id: &str) -> Option<&'static str> {
+    let table = option_env!("SLDATAAPI_CURRENT_SHA256")?;
+    for entry in table.split(';') {
+        let mut parts = entry.split('=');
+        if parts.next() == Some(id) {
+            return parts.next();
+        }
+    }
+    None
+}
+
 fn is_legacy_published_core(bytes: &[u8]) -> bool {
     const LEGACY_SHA256: &str = "4beb15fbc4a2eff70e28c0b664b09ad9d33026fc157d414a20ce924c12513c49";
-    bytes.len() == 973312 || checksum::sha256_hex(bytes) == LEGACY_SHA256
+    const PREVIEW_15_SHA256: &str = "819b15beab2c5babbfd9a3791d43e27b9a26a6d2c278f934e0a686eda1b3b005";
+    bytes.len() == 973312
+        || bytes.len() == 1_310_208
+        || checksum::sha256_hex(bytes) == LEGACY_SHA256
+        || checksum::sha256_hex(bytes) == PREVIEW_15_SHA256
 }
 
 fn is_valid_repo(repo: &str) -> bool {

@@ -222,6 +222,18 @@ impl SetupApp {
                     return;
                 }
             };
+            if edition == Edition::Online {
+                let mut missing = Vec::new();
+                for component in &components {
+                    if let Err(err) = source.get(component, prefer15) {
+                        missing.push(err.message().to_string());
+                    }
+                }
+                if !missing.is_empty() {
+                    let _ = tx.send(InstallMsg::Done(Err(missing.join("\n"))));
+                    return;
+                }
+            }
             let tx_progress = tx.clone();
             let result = install::install(
                 source.as_mut(),
@@ -241,24 +253,10 @@ impl SetupApp {
         });
     }
 
-    fn paint_background(&self, ctx: &egui::Context, now: f64) {
+    fn paint_background(&self, ctx: &egui::Context) {
         let rect = ctx.screen_rect();
         let painter = ctx.layer_painter(egui::LayerId::background());
         painter.rect_filled(rect, 0.0, BLACK);
-        let drift = ((now * 8.0) as f32) % 72.0;
-        let mut y = rect.top() - 72.0 + drift;
-        while y < rect.bottom() {
-            painter.line_segment(
-                [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 6)),
-            );
-            y += 72.0;
-        }
-        let sweep = rect.left() + ((now * 46.0) as f32 % (rect.width() + 220.0)) - 110.0;
-        painter.line_segment(
-            [Pos2::new(sweep, rect.top()), Pos2::new(sweep + 48.0, rect.bottom())],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 10)),
-        );
     }
 }
 
@@ -396,11 +394,12 @@ impl eframe::App for SetupApp {
             }
         }
 
-        let fade = ((now - self.step_started) / 0.48).clamp(0.0, 1.0) as f32;
-        let slide = (1.0 - fade) * 22.0;
+        let raw = ((now - self.step_started) / 0.78).clamp(0.0, 1.0) as f32;
+        let fade = 1.0 - (1.0 - raw) * (1.0 - raw);
+        let slide = (1.0 - fade) * 36.0;
         ctx.request_repaint();
         ctx.request_repaint_after(Duration::from_millis(16));
-        self.paint_background(ctx, now);
+        self.paint_background(ctx);
 
         egui::TopBottomPanel::top("top")
             .frame(Frame::none().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::symmetric(48.0, 22.0)))
@@ -524,7 +523,10 @@ impl eframe::App for SetupApp {
             .frame(Frame::none().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::symmetric(48.0, 28.0)))
             .show(ctx, |ui| {
                 ui.add_space(slide);
-                ui.set_opacity(fade);
+                ui.ctx().tessellation_options_mut(|options| {
+                    options.feathering = true;
+                });
+                ui.set_opacity(fade.max(0.08));
                 if let Some(err) = &self.state.error {
                     ui.label(body(err, 15.0, WHITE));
                     ui.add_space(16.0);
@@ -630,15 +632,6 @@ impl eframe::App for SetupApp {
                             }
                         });
                         ui.add_space(18.0);
-                        let prefer = self.state.prefer15;
-                        if check_row(
-                            ui,
-                            prefer,
-                            self.t("按 SCP:SL 15.0 选择资源", "Prefer SCP:SL 15.0 assets"),
-                            self.t("在线安装时使用", "Used by the online edition"),
-                        ) {
-                            self.state.prefer15 = !self.state.prefer15;
-                        }
                         let force = self.state.force;
                         if check_row(
                             ui,

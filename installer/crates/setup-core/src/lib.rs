@@ -13,6 +13,7 @@ pub mod install;
 pub mod locate;
 pub mod path_guard;
 pub mod payload;
+pub mod win_console;
 pub mod wizard;
 
 pub use catalog::{Component, Edition};

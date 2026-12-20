@@ -253,6 +253,18 @@ fn start_install(
                 return;
             }
         };
+        if edition == Edition::Online {
+            let mut missing = Vec::new();
+            for component in &components {
+                if let Err(err) = source.get(component, prefer15) {
+                    missing.push(err.message().to_string());
+                }
+            }
+            if !missing.is_empty() {
+                let _ = tx.send(InstallMsg::Done(Err(missing.join("\n"))));
+                return;
+            }
+        }
         let tx_progress = tx.clone();
         let result = install::install(
             source.as_mut(),

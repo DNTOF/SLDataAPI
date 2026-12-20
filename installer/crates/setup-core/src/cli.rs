@@ -158,6 +158,17 @@ pub fn run_unattended(edition: Edition, options: &CliOptions, embedded_zip: Opti
     let layout = locate::resolve(options.labapi.as_deref(), options.scope.as_deref())?;
     let components = catalog::resolve_selection(&options.components)?;
     let mut source = create_source(edition, options, embedded_zip)?;
+    if edition == Edition::Online {
+        let mut missing = Vec::new();
+        for component in &components {
+            if let Err(err) = source.get(component, options.prefer15) {
+                missing.push(err.message().to_string());
+            }
+        }
+        if !missing.is_empty() {
+            return Err(crate::error::Error::new(missing.join("\n")));
+        }
+    }
     install::install(
         source.as_mut(),
         &InstallRequest {

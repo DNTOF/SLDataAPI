@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Original project: https://github.com/DNTOF/SLDataAPI
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use setup_core::catalog::Edition;
 use setup_core::cli::{self, CliOptions};
 
@@ -19,6 +21,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if options.help || options.yes || cli::prefer_tui(options.ui) {
+        setup_core::win_console::prepare_for_terminal();
+    }
     if options.help {
         cli::print_help(Edition::Offline);
         return;
@@ -41,6 +46,7 @@ fn main() {
         setup_tui::run(Edition::Offline, options, EMBEDDED)
     } else {
         setup_gui::run(Edition::Offline, options.clone(), EMBEDDED).or_else(|_| {
+            setup_core::win_console::prepare_for_terminal();
             setup_tui::run(Edition::Offline, options, EMBEDDED)
         })
     };

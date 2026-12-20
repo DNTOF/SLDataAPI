@@ -20,5 +20,8 @@ ureq = { version = "2.12", default-features = false, features = ["tls"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 getrandom = "0.2"
 
+[build-dependencies]
+serde_json = "1"
+
 [dev-dependencies]
 tempfile = "3"

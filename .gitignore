@@ -12,6 +12,10 @@ key.snk
 
 release_assets/
 
+# 安装器本地载荷与构建输出（源码保留，二进制不入库）
+installer/**/payload/
+installer/dist/
+
 # Python 字节码缓存（CI 范围判定脚本自测产生）
 __pycache__/
 *.pyc

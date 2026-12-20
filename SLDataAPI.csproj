@@ -146,6 +146,9 @@
     <Compile Remove="isolated\**\*.cs" />
     <None Remove="isolated\**\*" />
     <EmbeddedResource Remove="isolated\**\*" />
+    <Compile Remove="installer\**\*" />
+    <None Remove="installer\**\*" />
+    <EmbeddedResource Remove="installer\**\*" />
   </ItemGroup>
 
 

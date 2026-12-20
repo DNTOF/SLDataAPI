@@ -129,7 +129,17 @@ def main() -> int:
             raise SystemExit(f"离线载荷未记录 {spec['file']} 的固定修订")
         if record.get("sha256") != digest:
             raise SystemExit(f"离线载荷中的 {spec['file']} 与记录的 SHA-256 不一致")
-    os.environ["SLDATAAPI_ALLOW_CI_STUB"] = os.environ.get("SLDATAAPI_ALLOW_CI_STUB", "1")
+    manifest_path = INSTALLER / "payload" / "manifest.json"
+    payload_is_stub = False
+    if manifest_path.is_file():
+        try:
+            payload_is_stub = bool(json.loads(manifest_path.read_text(encoding="utf-8")).get("ci_stub"))
+        except json.JSONDecodeError:
+            payload_is_stub = False
+    if payload_is_stub:
+        os.environ["SLDATAAPI_ALLOW_CI_STUB"] = "1"
+    elif os.environ.get("SLDATAAPI_ALLOW_CI_STUB") == "1":
+        os.environ.pop("SLDATAAPI_ALLOW_CI_STUB", None)
     run(["cargo", "test", "-p", "setup-core", "--offline"], check=False)
     # first build may need network for crates; retry without --offline
     run(["cargo", "test", "-p", "setup-core"])

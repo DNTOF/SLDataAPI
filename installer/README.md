@@ -48,7 +48,7 @@ python3 installer/prepare_payload.py
 cargo build --release --manifest-path installer/Cargo.toml -p setup-offline
 ```
 
-GitHub Actions 在缺少游戏程序集、无法重编插件 DLL 时，会运行 `python3 installer/prepare_ci_payload.py` 生成仅供编译和安装流程测试的占位载荷，并继续记录 `companion-sources.json` 中的固定修订。占位载荷不能当作正式发布包。正式离线安装包必须使用真实插件 DLL；构建脚本默认拒绝 `ci_stub` 占位载荷。
+GitHub Actions 会下载 SCP:SL 专用服务器 `public-beta` 的 Managed 程序集，仅作编译引用，不入库、不打进安装包。随后用当前源码和 `companion-sources.json` 中的固定修订编译真实插件 DLL，并打包正式离线载荷。`prepare_ci_payload.py` 只留给本地缺少游戏程序集时的编译测试，CI 保留的安装器不再使用占位载荷。正式离线安装包必须使用真实插件 DLL；构建脚本默认拒绝 `ci_stub` 占位载荷。没有合适的 Authenticode 证书时跳过签名，文件保持未签名。
 
 `prepare_companions.py` 按 `companion-sources.json` 检出固定修订并构建伴随插件：EchoExpress 使用 `DNTOF/EchoExpress` 的 `cursor/fix-voicebridge-usage-race-088a` @ `c057b4a24ab7c189c9c2660378bd237e134762ea81f8ba6934f35f344cef2670`，HitINF 使用 `DNTOF/HitINF` 的 `wip/full-test-security-20261220` @ `872a04bbe2e55751db0ef752d9f13796401b30cda6a1683bd19ed14fd9785e14`。构建结果和实际使用的修订写入 `local-dlls/`。
 

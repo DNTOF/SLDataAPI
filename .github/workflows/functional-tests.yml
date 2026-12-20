@@ -3,11 +3,13 @@
 # ci-gate 作业汇总所有结果：任一作业失败或被取消即失败，按文档过滤有意跳过的测试视为通过。
 # 分支保护的必需检查请只勾选“CI 汇总门禁”。
 # 不构建或发布 SLDataAPI.dll。
-# 不下载游戏程序集、LabAPI、Unity，不使用签名密钥或真实 token。
+# installer 作业会下载 SCP:SL 专用服务器 public-beta 的 Managed 程序集，仅作编译引用，不入库、不打进安装包。
+# 不使用签名密钥或真实 token。没有合适的 Authenticode 证书时跳过签名，并明确报告未签名。
 # 本仓库的 Actions 策略只允许 DNTOF 拥有的 action，因此这里不用 actions/*。
 # 可下载的 TRX 制品要等所有者允许官方 artifact action 之后才能保留。
 # installer 与 config-studio 作业编译并测试后，用本仓库本地 action 保留安装器和配置助手文件。
-# 这些文件是工作流制品，不是 GitHub Release 附件。CI 安装器使用占位载荷，不能当作正式离线包。
+# 这些文件是工作流制品，不是 GitHub Release 附件。安装器使用当前源码编译的真实插件 DLL，不再使用占位载荷。
+# preview-release-assets 作业只整理未来 preview 可附加的资产，不创建 tag，也不发布 GitHub Release。
 name: 功能逻辑测试
 
 on:
@@ -368,7 +370,7 @@ jobs:
   installer:
     name: 安装器
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: 检出源码
         env:
@@ -396,6 +398,15 @@ jobs:
       - name: 安装 Rust 与 Windows 交叉编译工具
         run: bash .github/scripts/ci_install_rust.sh
 
+      - name: 下载 SCP:SL 专用服务器程序集
+        run: bash .github/scripts/ci_fetch_scpsl_managed.sh
+
+      - name: 编译真实插件并打包正式离线载荷
+        run: |
+          set -euo pipefail
+          bash .github/scripts/ci_build_plugin_payload.sh
+          python3 installer/check_formal_payload.py
+
       - name: 准备离线载荷并测试安装器
         env:
           AUTHENTICODE_PFX_PATH: ${{ secrets.AUTHENTICODE_PFX_PATH }}
@@ -404,8 +415,7 @@ jobs:
         run: |
           set -euo pipefail
           source "${HOME}/.cargo/env"
-          export SLDATAAPI_ALLOW_CI_STUB=1
-          python3 installer/prepare_ci_payload.py
+          python3 installer/check_formal_payload.py
           python3 installer/verify.py
           cargo test --manifest-path installer/Cargo.toml -p setup-core --target x86_64-pc-windows-gnu --locked --offline --no-run || cargo test --manifest-path installer/Cargo.toml -p setup-core --target x86_64-pc-windows-gnu --locked --no-run
           cargo build --release --manifest-path installer/Cargo.toml -p setup-offline --target x86_64-pc-windows-gnu --locked
@@ -423,16 +433,20 @@ jobs:
           wrestool -l installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe
           python3 .github/scripts/sign_authenticode.py installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe
           python3 - << 'PY'
-          import os
           from pathlib import Path
           manifest = Path("installer/payload/manifest.json").read_text(encoding="utf-8")
-          if '"ci_stub": true' in manifest:
-              print("当前 CI 使用占位载荷，只用于编译和测试，不能当作正式离线安装包。")
+          if '"ci_stub": true' in manifest or '"stub": true' in manifest:
+              raise SystemExit("当前载荷仍是占位文件，不能当作正式离线安装包。")
+          print("正式离线载荷已确认：使用真实插件 DLL。")
           PY
           mkdir -p "${RUNNER_TEMP}/installer-assets"
           cp installer/target/release/SLDataAPI-Setup-Offline "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline"
           cp installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline.exe"
           chmod 0755 "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline"
+          (
+            cd "${RUNNER_TEMP}/installer-assets"
+            sha256sum SLDataAPI-Setup-Offline SLDataAPI-Setup-Offline.exe | tee SHA256SUMS.txt
+          )
 
       - name: 保留安装器制品
         uses: ./.github/actions/retain-workflow-files
@@ -441,6 +455,7 @@ jobs:
           files: |
             ${{ runner.temp }}/installer-assets/SLDataAPI-Setup-Offline
             ${{ runner.temp }}/installer-assets/SLDataAPI-Setup-Offline.exe
+            ${{ runner.temp }}/installer-assets/SHA256SUMS.txt
 
   config-studio:
     name: 配置助手
@@ -508,9 +523,60 @@ jobs:
             ${{ runner.temp }}/setting-preview/Setting.exe
             ${{ runner.temp }}/setting-preview/SHA256SUMS.txt
 
+  preview-release-assets:
+    name: 整理未来 preview 资产
+    needs: [installer, config-studio]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: 检出源码
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git fetch --depth 1 origin "refs/pull/${PR_NUMBER}/merge"; then
+              :
+            else
+              echo "PR merge 引用不可用，改用 head ${PR_HEAD_SHA}"
+              git fetch --depth 1 origin "${PR_HEAD_SHA}"
+            fi
+          else
+            git fetch --depth 1 origin "${REF}"
+          fi
+          git checkout --detach FETCH_HEAD
+
+      - name: 下载并整理未来 preview 资产
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/download_workflow_files.py --name installer-assets --dest "${RUNNER_TEMP}/installer-assets"
+          python3 .github/scripts/download_workflow_files.py --name setting-assets --dest "${RUNNER_TEMP}/setting-assets"
+          python3 .github/scripts/stage_preview_release_assets.py \
+            --installer-dir "${RUNNER_TEMP}/installer-assets" \
+            --setting-dir "${RUNNER_TEMP}/setting-assets" \
+            --dest "${RUNNER_TEMP}/preview-release-assets"
+          echo "这些文件已整理为未来 preview 发布资产。本作业不创建 tag，也不发布 GitHub Release。"
+
+      - name: 保留未来 preview 资产
+        uses: ./.github/actions/retain-workflow-files
+        with:
+          name: preview-release-assets
+          files: |
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI-Setup-Offline
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI-Setup-Offline.exe
+            ${{ runner.temp }}/preview-release-assets/Setting
+            ${{ runner.temp }}/preview-release-assets/Setting.exe
+            ${{ runner.temp }}/preview-release-assets/SHA256SUMS.txt
+
   ci-gate:
     name: CI 汇总门禁
-    needs: [detect, test, metadata, installer, config-studio]
+    needs: [detect, test, metadata, installer, config-studio, preview-release-assets]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -522,17 +588,19 @@ jobs:
           METADATA_RESULT: ${{ needs.metadata.result }}
           INSTALLER_RESULT: ${{ needs.installer.result }}
           CONFIG_STUDIO_RESULT: ${{ needs.config-studio.result }}
+          PREVIEW_ASSETS_RESULT: ${{ needs.preview-release-assets.result }}
           RUN_TESTS: ${{ needs.detect.outputs.run_tests }}
           REASON: ${{ needs.detect.outputs.reason }}
         run: |
           set -euo pipefail
-          echo "detect=${DETECT_RESULT} test=${TEST_RESULT} metadata=${METADATA_RESULT} installer=${INSTALLER_RESULT} config-studio=${CONFIG_STUDIO_RESULT} run_tests=${RUN_TESTS}"
+          echo "detect=${DETECT_RESULT} test=${TEST_RESULT} metadata=${METADATA_RESULT} installer=${INSTALLER_RESULT} config-studio=${CONFIG_STUDIO_RESULT} preview-release-assets=${PREVIEW_ASSETS_RESULT} run_tests=${RUN_TESTS}"
           echo "范围: ${REASON}"
           fail=0
           if [ "${DETECT_RESULT}" != "success" ]; then echo "::error::判定测试范围作业结果为 ${DETECT_RESULT}"; fail=1; fi
           if [ "${METADATA_RESULT}" != "success" ]; then echo "::error::版本与文档作业结果为 ${METADATA_RESULT}"; fail=1; fi
           if [ "${INSTALLER_RESULT}" != "success" ]; then echo "::error::安装器作业结果为 ${INSTALLER_RESULT}"; fail=1; fi
           if [ "${CONFIG_STUDIO_RESULT}" != "success" ]; then echo "::error::配置助手作业结果为 ${CONFIG_STUDIO_RESULT}"; fail=1; fi
+          if [ "${PREVIEW_ASSETS_RESULT}" != "success" ]; then echo "::error::整理未来 preview 资产作业结果为 ${PREVIEW_ASSETS_RESULT}"; fail=1; fi
           if [ "${RUN_TESTS}" = "true" ]; then
             if [ "${TEST_RESULT}" != "success" ]; then echo "::error::单元测试结果为 ${TEST_RESULT}"; fail=1; fi
           elif [ "${DETECT_RESULT}" = "success" ]; then

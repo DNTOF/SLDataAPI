@@ -19,6 +19,9 @@ const ALLOWED_HOSTS: &[&str] = &[
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
+    "api.nuget.org",
+    "www.nuget.org",
+    "globalcdn.nuget.org",
 ];
 
 #[derive(Clone)]
@@ -64,7 +67,7 @@ impl SafeHttp {
         if ALLOWED_HOSTS.iter().any(|h| *h == host) || host.ends_with(".githubusercontent.com") {
             return Ok(());
         }
-        Err(Error::new("主机名不在 GitHub Releases 白名单内"))
+        Err(Error::new("主机名不在允许的下载白名单内"))
     }
 
     pub fn download(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>> {

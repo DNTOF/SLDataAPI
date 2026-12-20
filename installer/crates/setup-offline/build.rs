@@ -33,6 +33,8 @@ fn main() {
         "modules/SLDataAPI.Module.WebDav.dll",
         "EchoExpress.dll",
         "HitINF.dll",
+        "dependencies/0Harmony.dll",
+        "dependencies/Newtonsoft.Json.dll",
         "manifest.json",
     ];
     for name in required {

@@ -157,13 +157,12 @@ impl SetupApp {
         let mut state = WizardState::new(edition);
         state.lang = options.lang;
         if let Some(path) = &options.labapi {
-            state.labapi_input = path.display().to_string();
+            state.apply_cli_labapi(path);
         }
         if let Some(scope) = &options.scope {
             state.scope = scope.clone();
         }
         state.selected = options.components.clone();
-        state.prefer15 = options.prefer15;
         state.force = options.force;
         Self {
             state,
@@ -226,6 +225,15 @@ impl SetupApp {
                 let mut missing = Vec::new();
                 for component in &components {
                     if let Err(err) = source.get(component, prefer15) {
+                        missing.push(err.message().to_string());
+                    }
+                }
+                for dependency in catalog::DEPENDENCIES {
+                    let dest = layout.dependencies_dir.join(dependency.file_name);
+                    if dest.is_file() && !force {
+                        continue;
+                    }
+                    if let Err(err) = source.get_dependency(dependency) {
                         missing.push(err.message().to_string());
                     }
                 }
@@ -432,17 +440,11 @@ impl eframe::App for SetupApp {
                 }
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
-                    let labels = [
-                        self.t("开始", "START"),
-                        self.t("定位", "LOCATE"),
-                        self.t("作用域", "SCOPE"),
-                        self.t("组件", "COMPONENTS"),
-                        self.t("确认", "REVIEW"),
-                        self.t("安装", "INSTALL"),
-                        self.t("完成", "DONE"),
-                    ];
-                    for (i, label) in labels.iter().enumerate() {
-                        let active = self.state.step.index() == i;
+                    let steps = self.state.visible_steps();
+                    let current = self.state.visible_index();
+                    for (i, step) in steps.iter().enumerate() {
+                        let label = step_label(*step, self.state.lang);
+                        let active = current == i;
                         let text = if self.state.lang == Lang::En {
                             track(&format!("{:02}  {label}", i + 1))
                         } else {
@@ -454,7 +456,7 @@ impl eframe::App for SetupApp {
                                 .size(16.0)
                                 .color(if active { WHITE } else { MUTED }),
                         );
-                        if i + 1 != labels.len() {
+                        if i + 1 != steps.len() {
                             ui.add_space(18.0);
                         }
                     }
@@ -482,7 +484,7 @@ impl eframe::App for SetupApp {
                         && self.state.step != Step::Done
                     {
                         if ghost_button(ui, self.t("上一步", "BACK"), Vec2::new(140.0, 44.0)).clicked() {
-                            self.state.step = self.state.step.prev();
+                            self.state.retreat();
                             self.step_started = ctx.input(|i| i.time);
                         }
                     }
@@ -504,13 +506,13 @@ impl eframe::App for SetupApp {
                             _ => {
                                 if ghost_button(ui, self.t("下一步", "NEXT"), Vec2::new(140.0, 44.0)).clicked() {
                                     if self.state.step == Step::Locate {
-                                        if let Err(e) = self.state.layout() {
+                                        if let Err(e) = self.state.confirm_locate() {
                                             self.state.error = Some(e.to_string());
                                             return;
                                         }
                                     }
                                     self.state.error = None;
-                                    self.state.step = self.state.step.next();
+                                    self.state.advance();
                                     self.step_started = ctx.input(|i| i.time);
                                 }
                             }
@@ -547,18 +549,21 @@ impl eframe::App for SetupApp {
                             MUTED,
                         ));
                         ui.add_space(42.0);
-                        let steps = [
-                            ("01", self.t("定位 LabAPI 目录", "LOCATE THE LABAPI DIRECTORY")),
-                            ("02", self.t("选择 GLOBAL 或端口作用域", "CHOOSE GLOBAL OR A PORT SCOPE")),
-                            ("03", self.t("选择模块与伴随插件", "SELECT MODULES AND COMPANIONS")),
-                            ("04", self.t("校验后写入文件", "VERIFY, THEN WRITE FILES")),
-                            ("05", self.t("重启后按清单检查", "CHECK THE LIST AFTER RESTART")),
-                        ];
-                        for (num, label) in steps {
+                        let mut steps: Vec<&str> = Vec::new();
+                        if !self.state.skip_locate {
+                            steps.push(self.t("定位 LabAPI 目录", "LOCATE THE LABAPI DIRECTORY"));
+                        }
+                        steps.extend([
+                            self.t("选择 GLOBAL 或端口作用域", "CHOOSE GLOBAL OR A PORT SCOPE"),
+                            self.t("选择模块与伴随插件", "SELECT MODULES AND COMPANIONS"),
+                            self.t("校验后写入文件和依赖", "VERIFY, THEN WRITE FILES AND DEPENDENCIES"),
+                            self.t("重启后按清单检查", "CHECK THE LIST AFTER RESTART"),
+                        ]);
+                        for (index, label) in steps.iter().enumerate() {
                             ui.horizontal(|ui| {
-                                ui.label(heading(num, 22.0));
+                                ui.label(heading(&format!("{:02}", index + 1), 22.0));
                                 ui.add_space(22.0);
-                                ui.label(body(label, 18.0, WHITE));
+                                ui.label(body(*label, 18.0, WHITE));
                             });
                             ui.add_space(16.0);
                         }
@@ -568,7 +573,10 @@ impl eframe::App for SetupApp {
                             cols[0].label(heading(self.t("定位目录", "LOCATE"), 48.0));
                             cols[0].add_space(12.0);
                             cols[0].label(body(
-                                self.t("填写 LabAPI 根目录。", "Enter the LabAPI root directory."),
+                                self.t(
+                                    "没有在默认位置找到 LabAPI。请填写绝对路径，相对路径不会继续。",
+                                    "LabAPI was not found in the default location. Enter an absolute path. Relative paths will not continue.",
+                                ),
                                 17.0,
                                 MUTED,
                             ));
@@ -582,6 +590,8 @@ impl eframe::App for SetupApp {
                                     self.t("plugins/<scope>/SLDataAPI.dll", "plugins/<scope>/SLDataAPI.dll"),
                                     self.t("plugins/<scope>/modules/", "plugins/<scope>/modules/"),
                                     self.t("configs/<scope>/SLDataAPI/config.yml", "configs/<scope>/SLDataAPI/config.yml"),
+                                    self.t("dependencies/global/0Harmony.dll", "dependencies/global/0Harmony.dll"),
+                                    self.t("dependencies/global/Newtonsoft.Json.dll", "dependencies/global/Newtonsoft.Json.dll"),
                                 ],
                             );
                         });
@@ -614,33 +624,48 @@ impl eframe::App for SetupApp {
                         ui.add_space(10.0);
                         ui.label(body(
                             self.t(
-                                "核心始终安装。勾选需要的模块和伴随插件。",
-                                "The core is always installed. Select the modules and companion plugins you need.",
+                                "核心始终安装，不用勾选。下面每一项都是额外能力：看说明后再决定要不要。不勾选的模块和伴随插件不会写入。",
+                                "The core is always installed and does not need a checkbox. Each item below is an extra feature. Read the note, then decide. Unchecked modules and companion plugins are not written.",
                             ),
                             16.0,
                             MUTED,
                         ));
-                        ui.add_space(24.0);
-                        ui.columns(2, |cols| {
-                            for (i, component) in catalog::ALL.iter().skip(1).enumerate() {
-                                let col = &mut cols[i % 2];
+                        ui.add_space(8.0);
+                        ui.label(body(component_detail(&catalog::ALL[0], self.state.lang), 15.0, WHITE));
+                        ui.add_space(8.0);
+                        ui.label(body(
+                            self.t(
+                                "如果目标位置已经有同名插件，默认不会覆盖，安装会停下来。勾选“覆盖已存在的 DLL”后，才会在核对 SHA-256 之后替换插件。依赖文件若已存在，默认保留原文件；只有勾选覆盖时才会替换依赖。",
+                                "If a plugin file already exists, the installer stops and does not overwrite it. Check “Overwrite existing DLLs” to replace plugins after the SHA-256 check. Existing dependency files are kept unless overwrite is selected.",
+                            ),
+                            15.0,
+                            MUTED,
+                        ));
+                        ui.add_space(16.0);
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for component in catalog::ALL.iter().skip(1) {
                                 let selected = self.state.selected.iter().any(|s| s == component.id);
                                 let title = component_title(component, self.state.lang);
-                                if check_row(col, selected, title, component.file_name) {
+                                let detail = component_detail(component, self.state.lang);
+                                if component_card(ui, selected, title, component.file_name, detail) {
                                     self.state.toggle_component(component.id);
                                 }
+                                ui.add_space(10.0);
+                            }
+                            ui.add_space(8.0);
+                            let force = self.state.force;
+                            if check_row(
+                                ui,
+                                force,
+                                self.t("覆盖已存在的 DLL", "Overwrite existing DLLs"),
+                                self.t(
+                                    "不勾选：已有插件会让安装停下，已有依赖保持不动。勾选后才会替换。",
+                                    "Unchecked: an existing plugin stops the install, and existing dependencies stay. Check this to replace them.",
+                                ),
+                            ) {
+                                self.state.force = !self.state.force;
                             }
                         });
-                        ui.add_space(18.0);
-                        let force = self.state.force;
-                        if check_row(
-                            ui,
-                            force,
-                            self.t("覆盖已存在的 DLL", "Overwrite existing DLLs"),
-                            self.t("默认保留已有文件", "Existing files are kept by default"),
-                        ) {
-                            self.state.force = !self.state.force;
-                        }
                     }
                     Step::Review => {
                         ui.label(heading(self.t("确认安装", "REVIEW"), 48.0));
@@ -659,6 +684,13 @@ impl eframe::App for SetupApp {
                             cols[1].add_space(8.0);
                             for file in files {
                                 cols[1].label(body(file, 16.0, WHITE));
+                                cols[1].add_space(6.0);
+                            }
+                            cols[1].add_space(8.0);
+                            cols[1].label(body(self.t("依赖目录", "DEPENDENCIES"), 13.0, MUTED));
+                            cols[1].add_space(6.0);
+                            for dependency in catalog::DEPENDENCIES {
+                                cols[1].label(body(dependency.file_name, 16.0, WHITE));
                                 cols[1].add_space(6.0);
                             }
                         });
@@ -738,6 +770,70 @@ fn component_title(component: &Component, lang: Lang) -> &'static str {
     } else {
         component.display_en
     }
+}
+
+fn component_detail(component: &Component, lang: Lang) -> &'static str {
+    if lang == Lang::Zh {
+        component.detail_zh
+    } else {
+        component.detail_en
+    }
+}
+
+fn step_label(step: Step, lang: Lang) -> &'static str {
+    match step {
+        Step::Welcome => lang.t("开始", "START"),
+        Step::Locate => lang.t("定位", "LOCATE"),
+        Step::Scope => lang.t("作用域", "SCOPE"),
+        Step::Components => lang.t("组件", "COMPONENTS"),
+        Step::Review => lang.t("确认", "REVIEW"),
+        Step::Install => lang.t("安装", "INSTALL"),
+        Step::Done => lang.t("完成", "DONE"),
+    }
+}
+
+fn component_card(ui: &mut egui::Ui, selected: bool, title: &str, file: &str, detail: &str) -> bool {
+    let width = ui.available_width();
+    let galley = ui.painter().layout(
+        detail.to_string(),
+        FontId::new(14.0, FontFamily::Proportional),
+        MUTED,
+        (width - 48.0).max(240.0),
+    );
+    let height = 62.0 + galley.size().y;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(16, 16, 16));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let box_rect = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 16.0), Vec2::splat(18.0));
+    if selected {
+        ui.painter().rect_filled(box_rect, 0.0, WHITE);
+    } else {
+        ui.painter()
+            .rect_stroke(box_rect, 0.0, Stroke::new(1.0_f32, WHITE));
+    }
+    ui.painter().text(
+        Pos2::new(rect.left() + 34.0, rect.top() + 12.0),
+        Align2::LEFT_TOP,
+        title,
+        FontId::new(18.0, FontFamily::Proportional),
+        WHITE,
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 34.0, rect.top() + 34.0),
+        Align2::LEFT_TOP,
+        file,
+        FontId::new(13.0, FontFamily::Proportional),
+        MUTED,
+    );
+    ui.painter().galley(
+        Pos2::new(rect.left() + 34.0, rect.top() + 54.0),
+        galley,
+        MUTED,
+    );
+    response.clicked()
 }
 
 fn review_line(ui: &mut egui::Ui, label: &str, value: &str) {

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::catalog::{self, Component, Edition};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::i18n::Lang;
 use crate::install::InstallResult;
 use crate::locate::{self, LabApiLayout};
@@ -25,30 +25,6 @@ impl Step {
     pub fn index(self) -> usize {
         self as usize
     }
-
-    pub fn next(self) -> Self {
-        match self {
-            Step::Welcome => Step::Locate,
-            Step::Locate => Step::Scope,
-            Step::Scope => Step::Components,
-            Step::Components => Step::Review,
-            Step::Review => Step::Install,
-            Step::Install => Step::Done,
-            Step::Done => Step::Done,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        match self {
-            Step::Welcome => Step::Welcome,
-            Step::Locate => Step::Welcome,
-            Step::Scope => Step::Locate,
-            Step::Components => Step::Scope,
-            Step::Review => Step::Components,
-            Step::Install => Step::Review,
-            Step::Done => Step::Done,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +34,7 @@ pub struct WizardState {
     pub step: Step,
     pub labapi_input: String,
     pub detected_labapi: Option<PathBuf>,
+    pub skip_locate: bool,
     pub scope: String,
     pub selected: Vec<String>,
     pub prefer15: bool,
@@ -70,9 +47,7 @@ pub struct WizardState {
 
 impl WizardState {
     pub fn new(edition: Edition) -> Self {
-        let detected = locate::platform_default_roots()
-            .into_iter()
-            .find(|p| p.is_dir() && locate::looks_like_labapi(p));
+        let detected = locate::detect_platform_labapi();
         Self {
             edition,
             lang: Lang::Zh,
@@ -81,6 +56,7 @@ impl WizardState {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            skip_locate: detected.is_some(),
             detected_labapi: detected,
             scope: "global".into(),
             selected: Vec::new(),
@@ -93,6 +69,59 @@ impl WizardState {
         }
     }
 
+    pub fn apply_cli_labapi(&mut self, path: &std::path::Path) {
+        self.labapi_input = path.display().to_string();
+        self.skip_locate = true;
+    }
+
+    pub fn visible_steps(&self) -> Vec<Step> {
+        let mut steps = vec![Step::Welcome];
+        if !self.skip_locate {
+            steps.push(Step::Locate);
+        }
+        steps.extend([
+            Step::Scope,
+            Step::Components,
+            Step::Review,
+            Step::Install,
+            Step::Done,
+        ]);
+        steps
+    }
+
+    pub fn visible_index(&self) -> usize {
+        self.visible_steps()
+            .iter()
+            .position(|step| *step == self.step)
+            .unwrap_or(0)
+    }
+
+    pub fn advance(&mut self) {
+        self.step = match self.step {
+            Step::Welcome if self.skip_locate => Step::Scope,
+            Step::Welcome => Step::Locate,
+            Step::Locate => Step::Scope,
+            Step::Scope => Step::Components,
+            Step::Components => Step::Review,
+            Step::Review => Step::Install,
+            Step::Install => Step::Done,
+            Step::Done => Step::Done,
+        };
+    }
+
+    pub fn retreat(&mut self) {
+        self.step = match self.step {
+            Step::Welcome => Step::Welcome,
+            Step::Locate => Step::Welcome,
+            Step::Scope if self.skip_locate => Step::Welcome,
+            Step::Scope => Step::Locate,
+            Step::Components => Step::Scope,
+            Step::Review => Step::Components,
+            Step::Install => Step::Review,
+            Step::Done => Step::Done,
+        };
+    }
+
     pub fn toggle_lang(&mut self) {
         self.lang = if self.lang == Lang::Zh { Lang::En } else { Lang::Zh };
     }
@@ -103,6 +132,25 @@ impl WizardState {
         } else {
             self.selected.push(id.to_string());
         }
+    }
+
+    pub fn confirm_locate(&self) -> Result<()> {
+        let trimmed = self.labapi_input.trim();
+        if trimmed.is_empty() {
+            return Err(Error::new(self.lang.t(
+                "请填写 LabAPI 的绝对路径。",
+                "Enter the absolute LabAPI path.",
+            )));
+        }
+        let path = PathBuf::from(trimmed);
+        if !path.is_absolute() {
+            return Err(Error::new(self.lang.t(
+                "请填写绝对路径，例如 C:\\Users\\用户名\\AppData\\Roaming\\SCP Secret Laboratory\\LabAPI。相对路径不会被接受。",
+                "Enter an absolute path, for example C:\\Users\\name\\AppData\\Roaming\\SCP Secret Laboratory\\LabAPI. Relative paths are rejected.",
+            )));
+        }
+        self.layout()?;
+        Ok(())
     }
 
     pub fn layout(&self) -> Result<LabApiLayout> {

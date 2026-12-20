@@ -17,7 +17,7 @@ use setup_core::i18n::Lang;
 use setup_core::install::{self, InstallRequest};
 use setup_core::locate;
 use setup_core::path_guard;
-use setup_core::payload::{OfflinePayloadSource, OnlinePayloadSource};
+use setup_core::payload::{OfflinePayloadSource, OnlinePayloadSource, PayloadSource};
 
 fn fake_dll(marker: u8) -> Vec<u8> {
     let mut bytes = vec![0u8; 128];
@@ -53,6 +53,8 @@ fn complete_stub_files() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("webdav", "modules/SLDataAPI.Module.WebDav.dll", fake_dll(8)),
         ("echo", "EchoExpress.dll", fake_dll(9)),
         ("hitinf", "HitINF.dll", fake_dll(10)),
+        ("harmony", "dependencies/0Harmony.dll", fake_dll(11)),
+        ("newtonsoft", "dependencies/Newtonsoft.Json.dll", fake_dll(12)),
     ]
 }
 
@@ -135,6 +137,8 @@ fn offline_installs_core_module_and_hides_token() {
         .join("plugins/7777/modules/SLDataAPI.Module.DangerZone.dll")
         .is_file());
     assert!(labapi.join("plugins/7777/EchoExpress.dll").is_file());
+    assert!(labapi.join("dependencies/global/0Harmony.dll").is_file());
+    assert!(labapi.join("dependencies/global/Newtonsoft.Json.dll").is_file());
     let yaml = fs::read_to_string(&result.config.config_path).unwrap();
     assert!(yaml.contains("verify_token:"));
     assert!(!yaml.contains("your_secret_token"));
@@ -224,9 +228,13 @@ fn start_loopback(core: Vec<u8>, danger: Vec<u8>, mismatch: bool, omit_digest: b
         checksum::sha256_hex(&core)
     };
     let danger_hash = checksum::sha256_hex(&danger);
+    let harmony = fake_dll(51);
+    let newtonsoft = fake_dll(52);
+    let harmony_hash = checksum::sha256_hex(&harmony);
+    let newtonsoft_hash = checksum::sha256_hex(&newtonsoft);
     let base_clone = base.clone();
     let handle = thread::spawn(move || {
-        for stream in listener.incoming().take(16) {
+        for stream in listener.incoming().take(48) {
             let mut stream = stream.unwrap();
             let mut buf = [0u8; 2048];
             let n = stream.read(&mut buf).unwrap_or(0);
@@ -248,6 +256,14 @@ fn start_loopback(core: Vec<u8>, danger: Vec<u8>, mismatch: bool, omit_digest: b
                 ("200 OK", "application/octet-stream", core.clone())
             } else if path == "/files/SLDataAPI.Module.DangerZone.dll" {
                 ("200 OK", "application/octet-stream", danger.clone())
+            } else if path == "/files/0Harmony.dll" {
+                ("200 OK", "application/octet-stream", harmony.clone())
+            } else if path == "/files/0Harmony.dll.sha256" {
+                ("200 OK", "text/plain", harmony_hash.clone().into_bytes())
+            } else if path == "/files/Newtonsoft.Json.dll" {
+                ("200 OK", "application/octet-stream", newtonsoft.clone())
+            } else if path == "/files/Newtonsoft.Json.dll.sha256" {
+                ("200 OK", "text/plain", newtonsoft_hash.clone().into_bytes())
             } else {
                 ("404 Not Found", "text/plain", b"missing".to_vec())
             };
@@ -293,6 +309,8 @@ fn online_verifies_then_installs() {
         fs::read(labapi.join("plugins/7777/SLDataAPI.dll")).unwrap(),
         core
     );
+    assert!(labapi.join("dependencies/global/0Harmony.dll").is_file());
+    assert!(labapi.join("dependencies/global/Newtonsoft.Json.dll").is_file());
     std::env::remove_var("SLDATAAPI_SETUP_TEST_API_BASE");
 }
 
@@ -375,6 +393,62 @@ fn symlink_plugin_dir_is_rejected() {
     );
     assert!(err.is_err());
     assert!(fs::read_dir(&outside).unwrap().next().is_none());
+}
+
+#[test]
+fn relative_labapi_path_is_rejected() {
+    let err = locate::resolve(Some(Path::new("LabAPI")), Some("global")).unwrap_err();
+    assert!(err.message().contains("绝对路径"));
+}
+
+#[test]
+fn existing_dependency_is_kept_unless_overwrite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let labapi = create_labapi(tmp.path(), "global");
+    let existing = fake_dll(77);
+    fs::write(labapi.join("dependencies/global/0Harmony.dll"), &existing).unwrap();
+    let payload = tmp.path().join("payload");
+    write_payload(&payload, &[("core", "SLDataAPI.dll", fake_dll(1))]);
+    let layout = locate::resolve(Some(&labapi), Some("global")).unwrap();
+    let mut source = OfflinePayloadSource::load(Some(&payload), None).unwrap();
+    install::install(
+        &mut source,
+        &InstallRequest {
+            layout,
+            components: catalog::resolve_selection(&[]).unwrap(),
+            prefer15: true,
+            force_overwrite: false,
+            overwrite_config: false,
+            lang: Lang::Zh,
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(labapi.join("dependencies/global/0Harmony.dll")).unwrap(),
+        existing
+    );
+    assert_eq!(
+        fs::read(labapi.join("dependencies/global/Newtonsoft.Json.dll")).unwrap(),
+        fake_dll(12)
+    );
+}
+
+#[test]
+#[ignore]
+fn online_fetches_pinned_dependencies() {
+    let http = SafeHttp::new(false);
+    let mut source = OnlinePayloadSource::new(http, None, None, None).unwrap();
+    let harmony = source.get_dependency(&catalog::DEPENDENCIES[0]).unwrap();
+    let newtonsoft = source.get_dependency(&catalog::DEPENDENCIES[1]).unwrap();
+    assert_eq!(
+        harmony.sha256,
+        "c2a8340bb738ee91125763c208d84995ee291dc22465b90a70e20d83ded71e15"
+    );
+    assert_eq!(
+        newtonsoft.sha256,
+        "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b472044fa9d"
+    );
 }
 
 #[allow(dead_code)]

@@ -25,6 +25,8 @@ COMPONENTS = (
     ("webdav", "SLDataAPI.Module.WebDav.dll", True),
     ("echo", "EchoExpress.dll", False),
     ("hitinf", "HitINF.dll", False),
+    ("harmony", "0Harmony.dll", False),
+    ("newtonsoft", "Newtonsoft.Json.dll", False),
 )
 
 
@@ -44,6 +46,9 @@ def find_dll(search_roots: list[Path], file_name: str) -> Path | None:
         nested = root / "modules" / file_name
         if nested.is_file():
             return nested
+        dep = root / "dependencies" / file_name
+        if dep.is_file():
+            return dep
     return None
 
 
@@ -68,7 +73,10 @@ def main() -> int:
             if cid == "core":
                 missing_required.append(name)
             continue
-        relative = f"modules/{name}" if is_module else name
+        if cid in ("harmony", "newtonsoft"):
+            relative = f"dependencies/{name}"
+        else:
+            relative = f"modules/{name}" if is_module else name
         dest = out / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(found, dest)

@@ -25,7 +25,6 @@ pub struct CliOptions {
     pub yes: bool,
     pub force: bool,
     pub overwrite_config: bool,
-    pub prefer15: bool,
     pub labapi: Option<PathBuf>,
     pub scope: Option<String>,
     pub payload: Option<PathBuf>,
@@ -41,7 +40,6 @@ impl CliOptions {
         let mut yes = false;
         let mut force = false;
         let mut overwrite = false;
-        let mut prefer15 = true;
         let mut labapi = None;
         let mut scope = None;
         let mut payload = None;
@@ -64,7 +62,11 @@ impl CliOptions {
                 "--force" => force = true,
                 "--overwrite-config" => overwrite = true,
                 "--all" => components.push("all".into()),
-                "--labapi" => labapi = Some(PathBuf::from(need(&mut i)?)),
+                "--labapi" => {
+                    let path = PathBuf::from(need(&mut i)?);
+                    locate::require_absolute_path(&path)?;
+                    labapi = Some(path);
+                }
                 "--scope" => scope = Some(need(&mut i)?),
                 "--payload" => payload = Some(PathBuf::from(need(&mut i)?)),
                 "--tag" => tag = Some(need(&mut i)?),
@@ -75,10 +77,6 @@ impl CliOptions {
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty()),
                     );
-                }
-                "--game" => {
-                    let g = need(&mut i)?;
-                    prefer15 = !g.starts_with("14");
                 }
                 "--ui" => {
                     ui = match need(&mut i)?.as_str() {
@@ -97,7 +95,6 @@ impl CliOptions {
             yes,
             force,
             overwrite_config: overwrite,
-            prefer15,
             labapi,
             scope,
             payload,
@@ -115,7 +112,8 @@ pub fn print_help(edition: Edition) {
         Edition::Online => println!("SLDataAPI-Setup-Online — 下载并校验资源后完成初始安装"),
     }
     println!("  --labapi <dir>  --scope <global|port>  --modules <ids>  --companions <ids>");
-    println!("  --all  --game 15|14  --force  --overwrite-config  --yes  --ui gui|tui|auto  --lang zh|en");
+    println!("  --all  --force  --overwrite-config  --yes  --ui gui|tui|auto  --lang zh|en");
+    println!("  --labapi 必须是绝对路径。");
     if edition == Edition::Offline {
         println!("  --payload <dir>");
     } else {
@@ -161,7 +159,16 @@ pub fn run_unattended(edition: Edition, options: &CliOptions, embedded_zip: Opti
     if edition == Edition::Online {
         let mut missing = Vec::new();
         for component in &components {
-            if let Err(err) = source.get(component, options.prefer15) {
+            if let Err(err) = source.get(component, true) {
+                missing.push(err.message().to_string());
+            }
+        }
+        for dependency in catalog::DEPENDENCIES {
+            let dest = layout.dependencies_dir.join(dependency.file_name);
+            if dest.is_file() && !options.force {
+                continue;
+            }
+            if let Err(err) = source.get_dependency(dependency) {
                 missing.push(err.message().to_string());
             }
         }
@@ -174,7 +181,7 @@ pub fn run_unattended(edition: Edition, options: &CliOptions, embedded_zip: Opti
         &InstallRequest {
             layout,
             components,
-            prefer15: options.prefer15,
+            prefer15: true,
             force_overwrite: options.force,
             overwrite_config: options.overwrite_config,
             lang: options.lang,

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::catalog::{self, Component, ComponentKind};
+use crate::catalog::{self, Component, ComponentKind, Dependency};
 use crate::checksum;
 use crate::error::{Error, Result};
 use crate::http::{self, SafeHttp};
@@ -24,6 +24,7 @@ pub struct VerifiedPayload {
 
 pub trait PayloadSource {
     fn get(&mut self, component: &Component, prefer15: bool) -> Result<VerifiedPayload>;
+    fn get_dependency(&mut self, dependency: &Dependency) -> Result<VerifiedPayload>;
 }
 
 pub struct OfflinePayloadSource {
@@ -152,6 +153,14 @@ impl OfflinePayloadSource {
                 )));
             }
         }
+        for dependency in catalog::DEPENDENCIES {
+            if !entries.contains_key(dependency.id) {
+                return Err(Error::new(format!(
+                    "离线载荷缺少依赖：{}（{}）",
+                    dependency.display_zh, dependency.file_name
+                )));
+            }
+        }
         Ok(Self { entries, files })
     }
 }
@@ -171,6 +180,27 @@ impl PayloadSource for OfflinePayloadSource {
             return Err(Error::new(format!("离线载荷不是有效的 DLL：{}", component.file_name)));
         }
         let sha = checksum::require_match(&bytes, &entry.sha256, component.file_name)?;
+        Ok(VerifiedPayload {
+            source_name: entry.file.clone(),
+            bytes,
+            sha256: sha,
+        })
+    }
+
+    fn get_dependency(&mut self, dependency: &Dependency) -> Result<VerifiedPayload> {
+        let entry = self
+            .entries
+            .get(&dependency.id.to_ascii_lowercase())
+            .ok_or_else(|| Error::new(format!("离线载荷缺少依赖：{}", dependency.display_zh)))?;
+        let bytes = self
+            .files
+            .get(&entry.file)
+            .cloned()
+            .ok_or_else(|| Error::new(format!("离线载荷文件缺失：{}", entry.file)))?;
+        if !catalog::looks_like_pe_dll(&bytes) {
+            return Err(Error::new(format!("离线载荷不是有效的 DLL：{}", dependency.file_name)));
+        }
+        let sha = checksum::require_match(&bytes, &entry.sha256, dependency.file_name)?;
         Ok(VerifiedPayload {
             source_name: entry.file.clone(),
             bytes,
@@ -262,6 +292,23 @@ impl PayloadSource for OnlinePayloadSource {
             ))),
         }
     }
+
+    fn get_dependency(&mut self, dependency: &Dependency) -> Result<VerifiedPayload> {
+        if let Some(local) = self.local.as_mut() {
+            if let Ok(payload) = local.get_dependency(dependency) {
+                return Ok(payload);
+            }
+        }
+        match self.fetch_dependency(dependency) {
+            Ok(payload) => Ok(payload),
+            Err(remote_err) => Err(Error::new(format!(
+                "{} 的公开下载源缺失：没有可校验的 {}。{}",
+                dependency.display_zh,
+                dependency.file_name,
+                remote_err.message()
+            ))),
+        }
+    }
 }
 
 impl OnlinePayloadSource {
@@ -299,6 +346,96 @@ impl OnlinePayloadSource {
         }
         Ok(VerifiedPayload {
             source_name: asset.name.clone(),
+            bytes,
+            sha256: sha,
+        })
+    }
+
+    fn fetch_dependency(&mut self, dependency: &Dependency) -> Result<VerifiedPayload> {
+        if let Some(base) = http::test_api_base() {
+            let url = format!("{}/files/{}", base.trim_end_matches('/'), dependency.file_name);
+            let bytes = self.http.download(&url, http::MAX_ASSET_BYTES)?;
+            if !catalog::looks_like_pe_dll(&bytes) {
+                return Err(Error::new(format!("下载的 {} 不是有效的 DLL。", dependency.file_name)));
+            }
+            let sidecar = format!("{url}.sha256");
+            let text = String::from_utf8(self.http.download(&sidecar, http::MAX_CHECKSUM_BYTES)?)
+                .map_err(|_| Error::new("校验文件不是有效 UTF-8。"))?;
+            let expected = checksum::parse_sha256(&text)
+                .ok_or_else(|| Error::new(format!("缺少 {} 的 SHA-256，已拒绝安装。", dependency.file_name)))?;
+            let sha = checksum::require_match(&bytes, &expected, dependency.file_name)?;
+            return Ok(VerifiedPayload {
+                source_name: dependency.file_name.to_string(),
+                bytes,
+                sha256: sha,
+            });
+        }
+        match dependency.id {
+            "harmony" => self.fetch_harmony(),
+            "newtonsoft" => self.fetch_newtonsoft(),
+            _ => Err(Error::new(format!("未知依赖：{}", dependency.file_name))),
+        }
+    }
+
+    fn fetch_harmony(&mut self) -> Result<VerifiedPayload> {
+        const TAG: &str = "v2.4.3";
+        const ASSET: &str = "Harmony-Thin.2.4.3.0.zip";
+        const ZIP_SHA256: &str = "4ab9e3b66586db1ca365c84eaba672b1ae2ae8aa8ff060d9aee939a0a1441f2f";
+        const DLL_SHA256: &str = "c2a8340bb738ee91125763c208d84995ee291dc22465b90a70e20d83ded71e15";
+        let url = format!(
+            "{}/repos/pardeike/Harmony/releases/tags/{TAG}",
+            self.api_base.trim_end_matches('/')
+        );
+        let json = self.http.download(&url, http::MAX_JSON_BYTES)?;
+        let release: GithubRelease = serde_json::from_slice(&json)?;
+        let asset = release
+            .assets
+            .iter()
+            .find(|item| item.name == ASSET)
+            .ok_or_else(|| Error::new(format!("Harmony 发布 {TAG} 没有 {ASSET}。")))?;
+        if !catalog::is_safe_asset_file_name(&asset.name) {
+            return Err(Error::new("远端资产文件名不合法。"));
+        }
+        let zip_bytes = self.http.download(&asset.browser_download_url, http::MAX_ASSET_BYTES)?;
+        let zip_sha = checksum::sha256_hex(&zip_bytes);
+        if zip_sha != ZIP_SHA256 {
+            return Err(Error::new("Harmony 压缩包 SHA-256 不匹配，已拒绝安装。"));
+        }
+        if let Some(digest) = &asset.digest {
+            if let Some(hex) = checksum::parse_sha256(digest) {
+                if hex != ZIP_SHA256 {
+                    return Err(Error::new("Harmony 发布摘要与固定校验值不一致，已拒绝安装。"));
+                }
+            }
+        }
+        let bytes = extract_zip_entry(&zip_bytes, "net472/0Harmony.dll")?;
+        if !catalog::looks_like_pe_dll(&bytes) {
+            return Err(Error::new("下载的 0Harmony.dll 不是有效的 DLL。"));
+        }
+        let sha = checksum::require_match(&bytes, DLL_SHA256, "0Harmony.dll")?;
+        Ok(VerifiedPayload {
+            source_name: ASSET.to_string(),
+            bytes,
+            sha256: sha,
+        })
+    }
+
+    fn fetch_newtonsoft(&mut self) -> Result<VerifiedPayload> {
+        const URL: &str =
+            "https://api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg";
+        const NUPKG_SHA256: &str = "872fc189e638ab1056555b03aaa38f68bcb54286e221aa646eb1129babf63c77";
+        const DLL_SHA256: &str = "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b472044fa9d";
+        let package = self.http.download(URL, http::MAX_ASSET_BYTES)?;
+        if checksum::sha256_hex(&package) != NUPKG_SHA256 {
+            return Err(Error::new("Newtonsoft.Json 软件包 SHA-256 不匹配，已拒绝安装。"));
+        }
+        let bytes = extract_zip_entry(&package, "lib/net45/Newtonsoft.Json.dll")?;
+        if !catalog::looks_like_pe_dll(&bytes) {
+            return Err(Error::new("下载的 Newtonsoft.Json.dll 不是有效的 DLL。"));
+        }
+        let sha = checksum::require_match(&bytes, DLL_SHA256, "Newtonsoft.Json.dll")?;
+        Ok(VerifiedPayload {
+            source_name: "newtonsoft.json.13.0.3.nupkg".into(),
             bytes,
             sha256: sha,
         })
@@ -424,6 +561,28 @@ impl OnlinePayloadSource {
             "仓库 {repo} 没有带 DLL 资产的公开发布。"
         )))
     }
+}
+
+fn extract_zip_entry(bytes: &[u8], wanted: &str) -> Result<Vec<u8>> {
+    let cursor = std::io::Cursor::new(bytes);
+    let mut zip = zip::ZipArchive::new(cursor).map_err(|e| Error::new(format!("无法打开依赖压缩包：{e}")))?;
+    for i in 0..zip.len() {
+        let mut entry = zip
+            .by_index(i)
+            .map_err(|e| Error::new(format!("无法读取依赖压缩包：{e}")))?;
+        let name = entry.name().replace('\\', "/");
+        if name.contains("..") || name.starts_with('/') || name.contains(':') {
+            return Err(Error::new("依赖压缩包包含非法路径。"));
+        }
+        if name == wanted {
+            let mut data = Vec::new();
+            entry
+                .read_to_end(&mut data)
+                .map_err(|e| Error::new(format!("无法读取依赖文件：{e}")))?;
+            return Ok(data);
+        }
+    }
+    Err(Error::new(format!("依赖压缩包缺少 {wanted}。")))
 }
 
 fn expected_current_sha256(id: &str) -> Option<&'static str> {

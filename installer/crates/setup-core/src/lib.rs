@@ -16,7 +16,7 @@ pub mod payload;
 pub mod win_console;
 pub mod wizard;
 
-pub use catalog::{Component, Edition};
+pub use catalog::{Component, Dependency, Edition};
 pub use error::{Error, Result};
 pub use i18n::Lang;
 pub use install::{InstallRequest, InstallResult};

@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::catalog::{Component, Destination};
+use crate::catalog::{self, Component, Destination};
 use crate::checksum;
 use crate::config::{self, ConfigBootstrapResult};
 use crate::error::{Error, Result};
@@ -64,7 +64,7 @@ where
     }
 
     let mut installed = Vec::new();
-    let total = request.components.len();
+    let total = request.components.len() + catalog::DEPENDENCIES.len();
     for (index, component) in request.components.iter().enumerate() {
         on_progress(InstallProgress {
             current: index,
@@ -89,10 +89,53 @@ where
         });
     }
 
+    fs::create_dir_all(&layout.dependencies_dir)?;
+    path_guard::ensure_no_reparse_points(&layout.labapi_root, &layout.dependencies_dir)?;
+    let mut kept_dependencies = Vec::new();
+    for (offset, dependency) in catalog::DEPENDENCIES.iter().enumerate() {
+        let index = request.components.len() + offset;
+        on_progress(InstallProgress {
+            current: index,
+            total,
+            label: dependency.file_name.to_string(),
+        });
+        path_guard::ensure_safe_file_name(dependency.file_name)?;
+        let dest = layout.dependencies_dir.join(dependency.file_name);
+        path_guard::ensure_under_root(&layout.labapi_root, &dest, dependency.file_name)?;
+        if dest.exists() && !request.force_overwrite {
+            if path_guard::is_reparse_point(&dest) {
+                return Err(Error::new("目标依赖文件是符号链接，已拒绝覆盖。"));
+            }
+            kept_dependencies.push(dependency.file_name);
+        } else {
+            let payload = source.get_dependency(dependency)?;
+            write_plugin_file(layout, &dest, &payload.bytes, request.force_overwrite)?;
+            installed.push(dest);
+        }
+        on_progress(InstallProgress {
+            current: index + 1,
+            total,
+            label: dependency.file_name.to_string(),
+        });
+    }
+
     let mut warnings = Vec::new();
     check_dependencies(layout, &mut warnings);
     let config = config::prepare(layout, request.overwrite_config)?;
-    let checklist = build_checklist(layout, &request.components, &config, &warnings, request.lang);
+    let mut checklist = build_checklist(layout, &request.components, &config, &warnings, request.lang);
+    if !kept_dependencies.is_empty() {
+        checklist.push(if request.lang == Lang::Zh {
+            format!(
+                "已保留现有依赖文件，未覆盖：{}。",
+                kept_dependencies.join("、")
+            )
+        } else {
+            format!(
+                "Existing dependency files were kept and not overwritten: {}.",
+                kept_dependencies.join(", ")
+            )
+        });
+    }
     Ok(InstallResult {
         layout: layout.clone(),
         installed_files: installed,
@@ -181,9 +224,9 @@ pub fn build_checklist(
     }
     if components.iter().any(|c| c.id == "hitinf") {
         lines.push(if zh {
-            "9. 已安装 HitINF。确认 LabAPI 依赖目录中有 0Harmony.dll。".into()
+            "9. 已安装 HitINF。安装器会把 0Harmony.dll 写入依赖目录；若该文件原先已存在且未选择覆盖，则保留原文件。".into()
         } else {
-            "9. HitINF was installed. Confirm 0Harmony.dll is in the LabAPI dependencies directory.".into()
+            "9. HitINF was installed. The installer writes 0Harmony.dll into the dependencies directory, or keeps the existing file unless overwrite was selected.".into()
         });
     }
     for warning in warnings {
@@ -197,6 +240,7 @@ fn ensure_layout_safe(layout: &LabApiLayout) -> Result<()> {
     path_guard::ensure_under_root(&layout.labapi_root, &layout.plugins_dir, "插件目录")?;
     path_guard::ensure_under_root(&layout.labapi_root, &layout.modules_dir, "模块目录")?;
     path_guard::ensure_under_root(&layout.labapi_root, &layout.plugin_config_dir, "配置目录")?;
+    path_guard::ensure_under_root(&layout.labapi_root, &layout.dependencies_dir, "依赖目录")?;
     Ok(())
 }
 

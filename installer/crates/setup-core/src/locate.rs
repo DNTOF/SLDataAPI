@@ -38,6 +38,25 @@ pub fn platform_default_roots() -> Vec<PathBuf> {
     roots
 }
 
+pub fn detect_platform_labapi() -> Option<PathBuf> {
+    platform_default_roots()
+        .into_iter()
+        .find(|p| p.is_dir() && looks_like_labapi(p))
+        .and_then(|p| path_guard::full_path(&p).ok())
+}
+
+pub fn require_absolute_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(Error::new("请填写 LabAPI 的绝对路径。"));
+    }
+    if !path.is_absolute() {
+        return Err(Error::new(
+            "请填写绝对路径，例如 Windows 上的 C:\\Users\\用户名\\AppData\\Roaming\\SCP Secret Laboratory\\LabAPI。相对路径不会被接受。",
+        ));
+    }
+    Ok(())
+}
+
 pub fn looks_like_labapi(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
@@ -57,6 +76,7 @@ pub fn resolve(labapi_or_child: Option<&Path>, scope_override: Option<&str>) -> 
     let mut root = None;
     let mut inferred = None;
     if let Some(input) = labapi_or_child {
+        require_absolute_path(input)?;
         let located = locate_labapi(input).ok_or_else(|| Error::new("指定目录不是可识别的 LabAPI 结构。"))?;
         root = Some(located.0);
         inferred = located.1;

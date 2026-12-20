@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import shutil
 import sys
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -37,6 +39,18 @@ COMPONENTS = (
     ("hitinf", "HitINF.dll", False),
 )
 
+DEPENDENCIES = (
+    ("harmony", "0Harmony.dll"),
+    ("newtonsoft", "Newtonsoft.Json.dll"),
+)
+
+HARMONY_ZIP_URL = "https://github.com/pardeike/Harmony/releases/download/v2.4.3/Harmony-Thin.2.4.3.0.zip"
+HARMONY_ZIP_SHA256 = "4ab9e3b66586db1ca365c84eaba672b1ae2ae8aa8ff060d9aee939a0a1441f2f"
+HARMONY_DLL_SHA256 = "c2a8340bb738ee91125763c208d84995ee291dc22465b90a70e20d83ded71e15"
+NEWTONSOFT_NUPKG_URL = "https://api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg"
+NEWTONSOFT_NUPKG_SHA256 = "872fc189e638ab1056555b03aaa38f68bcb54286e221aa646eb1129babf63c77"
+NEWTONSOFT_DLL_SHA256 = "e1e27af7b07eeedf5ce71a9255f0422816a6fc5849a483c6714e1b472044fa9d"
+
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -58,15 +72,48 @@ def default_search_roots() -> list[Path]:
         "WebDav",
     ):
         roots.append(REPO / "modules" / f"SLDataAPI.Module.{module}" / "bin" / "Release" / "net48")
+    roots.extend(
+        [
+            ROOT / "local-dlls" / "dependencies",
+            Path("/tmp/labapi/dependencies/global"),
+            Path.home() / ".nuget" / "packages" / "newtonsoft.json" / "13.0.3" / "lib" / "net45",
+        ]
+    )
     return roots
 
 
 def find_local(name: str, roots: list[Path]) -> Path | None:
     for folder in roots:
-        for candidate in (folder / name, folder / "modules" / name):
+        for candidate in (folder / name, folder / "modules" / name, folder / "dependencies" / name):
             if candidate.is_file():
                 return candidate
     return None
+
+
+def download(url: str) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "SLDataAPI-Setup"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read()
+
+
+def fetch_dependency(cid: str, name: str) -> bytes:
+    if cid == "harmony":
+        blob = download(HARMONY_ZIP_URL)
+        if sha256_bytes(blob) != HARMONY_ZIP_SHA256:
+            raise SystemExit("Harmony 压缩包 SHA-256 不匹配，已拒绝打包。")
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            data = zf.read("net472/0Harmony.dll")
+        if sha256_bytes(data) != HARMONY_DLL_SHA256:
+            raise SystemExit("0Harmony.dll SHA-256 不匹配，已拒绝打包。")
+        return data
+    blob = download(NEWTONSOFT_NUPKG_URL)
+    if sha256_bytes(blob) != NEWTONSOFT_NUPKG_SHA256:
+        raise SystemExit("Newtonsoft.Json 软件包 SHA-256 不匹配，已拒绝打包。")
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        data = zf.read("lib/net45/Newtonsoft.Json.dll")
+    if sha256_bytes(data) != NEWTONSOFT_DLL_SHA256:
+        raise SystemExit("Newtonsoft.Json.dll SHA-256 不匹配，已拒绝打包。")
+    return data
 
 
 def main() -> int:
@@ -84,11 +131,27 @@ def main() -> int:
         else:
             found.append((cid, name, is_module, path))
 
+    dep_bytes: list[tuple[str, str, bytes]] = []
+    for cid, name in DEPENDENCIES:
+        path = find_local(name, roots)
+        if path is not None:
+            data = path.read_bytes()
+        else:
+            try:
+                data = fetch_dependency(cid, name)
+            except Exception as exc:  # noqa: BLE001
+                missing.append(f"{name}（{exc}）")
+                continue
+        expected = HARMONY_DLL_SHA256 if cid == "harmony" else NEWTONSOFT_DLL_SHA256
+        if sha256_bytes(data) != expected:
+            raise SystemExit(f"{name} 不是已固定校验的依赖文件，已拒绝打包。")
+        dep_bytes.append((cid, name, data))
+
     if missing:
         print("离线载荷缺少当前构建文件，已拒绝打包：", file=sys.stderr)
         for name in missing:
             print(f"  - {name}", file=sys.stderr)
-        print("请先从当前源码构建核心、仓内模块、EchoExpress 与 HitINF，再重新打包。", file=sys.stderr)
+        print("请先从当前源码构建核心、仓内模块、EchoExpress 与 HitINF，并准备 0Harmony.dll 与 Newtonsoft.Json.dll，再重新打包。", file=sys.stderr)
         print("不会下载旧正式发布的 SLDataAPI.dll。", file=sys.stderr)
         return 2
 
@@ -111,6 +174,15 @@ def main() -> int:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         files.append({"id": cid, "file": relative, "sha256": digest, "size": len(data)})
+
+    for cid, name, data in dep_bytes:
+        if data[:2] != b"MZ":
+            raise SystemExit(f"{name} 不是有效 DLL")
+        relative = f"dependencies/{name}"
+        dest = PAYLOAD / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        files.append({"id": cid, "file": relative, "sha256": sha256_bytes(data), "size": len(data)})
 
     (PAYLOAD / "manifest.json").write_text(
         json.dumps({"files": files}, indent=2) + "\n", encoding="utf-8"

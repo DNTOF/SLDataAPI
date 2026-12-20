@@ -58,7 +58,7 @@ fn run_loop(
     let mut state = WizardState::new(edition);
     state.lang = options.lang;
     if let Some(path) = &options.labapi {
-        state.labapi_input = path.display().to_string();
+        state.apply_cli_labapi(path);
     }
     if let Some(scope) = &options.scope {
         state.scope = scope.clone();
@@ -159,14 +159,26 @@ fn run_loop(
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc if state.step != Step::Install => break,
                     KeyCode::Char('l') => state.toggle_lang(),
-                    KeyCode::Left | KeyCode::Backspace
+                    KeyCode::Left
                         if state.step != Step::Install && state.step != Step::Done =>
                     {
-                        state.step = state.step.prev();
+                        state.retreat();
+                        anim = 0.0;
+                    }
+                    KeyCode::Backspace
+                        if state.step != Step::Locate
+                            && state.step != Step::Scope
+                            && state.step != Step::Install
+                            && state.step != Step::Done =>
+                    {
+                        state.retreat();
                         anim = 0.0;
                     }
                     KeyCode::Up => cursor = cursor.saturating_sub(1),
                     KeyCode::Down => cursor = cursor.saturating_add(1),
+                    KeyCode::Char('f') | KeyCode::Char('F') if state.step == Step::Components => {
+                        state.force = !state.force;
+                    }
                     KeyCode::Char(' ') if state.step == Step::Components => {
                         if let Some(component) = catalog::ALL.get(cursor + 1) {
                             state.toggle_component(component.id);
@@ -195,16 +207,16 @@ fn run_loop(
                         Step::Done => break,
                         Step::Install => {}
                         Step::Locate => {
-                            if let Err(e) = state.layout() {
+                            if let Err(e) = state.confirm_locate() {
                                 state.error = Some(e.to_string());
                             } else {
                                 state.error = None;
-                                state.step = state.step.next();
+                                state.advance();
                                 anim = 0.0;
                             }
                         }
                         _ => {
-                            state.step = state.step.next();
+                            state.advance();
                             anim = 0.0;
                         }
                     },
@@ -257,6 +269,15 @@ fn start_install(
             let mut missing = Vec::new();
             for component in &components {
                 if let Err(err) = source.get(component, prefer15) {
+                    missing.push(err.message().to_string());
+                }
+            }
+            for dependency in catalog::DEPENDENCIES {
+                let dest = layout.dependencies_dir.join(dependency.file_name);
+                if dest.is_file() && !force {
+                    continue;
+                }
+                if let Err(err) = source.get_dependency(dependency) {
                     missing.push(err.message().to_string());
                 }
             }
@@ -317,21 +338,28 @@ fn draw_header(frame: &mut ratatui::Frame, area: Rect, state: &WizardState) {
         Edition::Offline => state.lang.t("离线安装", "OFFLINE SETUP"),
         Edition::Online => state.lang.t("在线安装", "ONLINE SETUP"),
     };
-    let steps = [
-        state.lang.t("开始", "START"),
-        state.lang.t("定位", "LOCATE"),
-        state.lang.t("作用域", "SCOPE"),
-        state.lang.t("组件", "COMPONENTS"),
-        state.lang.t("确认", "REVIEW"),
-        state.lang.t("安装", "INSTALL"),
-        state.lang.t("完成", "DONE"),
-    ];
-    let mut rail = String::new();
-    for (i, label) in steps.iter().enumerate() {
+    let steps = state.visible_steps();
+    let current = state.visible_index();
+    let mut rail = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
         if i > 0 {
-            rail.push_str("   ");
+            rail.push(Span::raw("   "));
         }
-        rail.push_str(&format!("{:02} {label}", i + 1));
+        let label = match step {
+            setup_core::wizard::Step::Welcome => state.lang.t("开始", "START"),
+            setup_core::wizard::Step::Locate => state.lang.t("定位", "LOCATE"),
+            setup_core::wizard::Step::Scope => state.lang.t("作用域", "SCOPE"),
+            setup_core::wizard::Step::Components => state.lang.t("组件", "COMPONENTS"),
+            setup_core::wizard::Step::Review => state.lang.t("确认", "REVIEW"),
+            setup_core::wizard::Step::Install => state.lang.t("安装", "INSTALL"),
+            setup_core::wizard::Step::Done => state.lang.t("完成", "DONE"),
+        };
+        let style = if i == current {
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        rail.push(Span::styled(format!("{:02} {label}", i + 1), style));
     }
     let lines = vec![
         Line::from(vec![
@@ -343,10 +371,11 @@ fn draw_header(frame: &mut ratatui::Frame, area: Rect, state: &WizardState) {
             Span::styled(edition, Style::default().fg(Color::Gray)),
         ]),
         Line::from(""),
-        Line::from(Span::styled(
-            format!("  {rail}"),
-            Style::default().fg(Color::White),
-        )),
+        {
+            let mut line = vec![Span::raw("  ")];
+            line.extend(rail);
+            Line::from(line)
+        },
     ];
     frame.render_widget(
         Paragraph::new(lines).block(
@@ -398,14 +427,18 @@ fn draw_body(
                 Style::default().fg(Color::Gray),
             )));
             lines.push(Line::from(""));
-            for text in [
-                state.lang.t("01   定位 LabAPI 目录", "01   LOCATE THE LABAPI DIRECTORY"),
-                state.lang.t("02   选择作用域", "02   CHOOSE SCOPE"),
-                state.lang.t("03   选择模块与伴随插件", "03   SELECT MODULES AND COMPANIONS"),
-                state.lang.t("04   校验后写入", "04   VERIFY, THEN WRITE"),
-                state.lang.t("05   重启后检查", "05   CHECK AFTER RESTART"),
-            ] {
-                lines.push(Line::from(format!("{pad}{text}")));
+            let mut texts: Vec<&str> = Vec::new();
+            if !state.skip_locate {
+                texts.push(state.lang.t("定位 LabAPI 目录", "LOCATE THE LABAPI DIRECTORY"));
+            }
+            texts.extend([
+                state.lang.t("选择作用域", "CHOOSE SCOPE"),
+                state.lang.t("选择模块与伴随插件", "SELECT MODULES AND COMPANIONS"),
+                state.lang.t("校验后写入文件和依赖", "VERIFY, THEN WRITE FILES AND DEPENDENCIES"),
+                state.lang.t("重启后检查", "CHECK AFTER RESTART"),
+            ]);
+            for (index, text) in texts.iter().enumerate() {
+                lines.push(Line::from(format!("{pad}{:02}   {text}", index + 1)));
                 lines.push(Line::from(""));
             }
         }
@@ -416,7 +449,13 @@ fn draw_body(
             )));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                format!("{pad}{}", state.lang.t("填写 LabAPI 根目录。", "Enter the LabAPI root directory.")),
+                format!(
+                    "{pad}{}",
+                    state.lang.t(
+                        "没有在默认位置找到 LabAPI。请填写绝对路径，相对路径不会继续。",
+                        "LabAPI was not found in the default location. Enter an absolute path. Relative paths will not continue."
+                    )
+                ),
                 Style::default().fg(Color::Gray),
             )));
             lines.push(Line::from(""));
@@ -447,9 +486,43 @@ fn draw_body(
             lines.push(Line::from(Span::styled(
                 format!(
                     "{pad}{}",
-                    state.lang.t("空格选择，回车继续。核心始终安装。", "Space to toggle, Enter to continue. The core is always installed.")
+                    state.lang.t(
+                        "空格选择，上下键查看说明，回车继续。核心始终安装。",
+                        "Space toggles, Up/Down shows the note, Enter continues. The core is always installed."
+                    )
                 ),
                 Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{pad}{}",
+                    if state.lang == Lang::Zh {
+                        catalog::ALL[0].detail_zh
+                    } else {
+                        catalog::ALL[0].detail_en
+                    }
+                ),
+                Style::default().fg(Color::White),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{pad}{}",
+                    state.lang.t(
+                        "已有同名插件时，默认不覆盖，安装会停下。已有依赖默认保留。要替换请在确认前留意覆盖选项：终端里按 F 切换覆盖。",
+                        "If a plugin file already exists, the install stops unless overwrite is on. Existing dependencies are kept. Press F to toggle overwrite."
+                    )
+                ),
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(format!(
+                "{pad}{}",
+                if state.force {
+                    state.lang.t("覆盖：开", "OVERWRITE: ON")
+                } else {
+                    state.lang.t("覆盖：关", "OVERWRITE: OFF")
+                }
             )));
             lines.push(Line::from(""));
             for (i, component) in catalog::ALL.iter().skip(1).enumerate() {
@@ -468,6 +541,18 @@ fn draw_body(
                 lines.push(Line::from(Span::styled(
                     format!("{pad}{mark}  {name}    {}", component.file_name),
                     style,
+                )));
+            }
+            lines.push(Line::from(""));
+            if let Some(component) = catalog::ALL.get(cursor + 1) {
+                let detail = if state.lang == Lang::Zh {
+                    component.detail_zh
+                } else {
+                    component.detail_en
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("{pad}{detail}"),
+                    Style::default().fg(Color::White),
                 )));
             }
         }

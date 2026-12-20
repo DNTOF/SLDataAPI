@@ -75,6 +75,8 @@ def write_payload(payload: Path) -> None:
         "webdav": ("modules/SLDataAPI.Module.WebDav.dll", fake_dll(9)),
         "echo": ("EchoExpress.dll", fake_dll(3)),
         "hitinf": ("HitINF.dll", fake_dll(10)),
+        "harmony": ("dependencies/0Harmony.dll", fake_dll(13)),
+        "newtonsoft": ("dependencies/Newtonsoft.Json.dll", fake_dll(14)),
     }
     for cid, (rel, data) in mapping.items():
         dest = payload / rel
@@ -87,6 +89,8 @@ def write_payload(payload: Path) -> None:
 class ReleaseHandler(BaseHTTPRequestHandler):
     core = fake_dll(11)
     danger = fake_dll(12)
+    harmony = fake_dll(15)
+    newtonsoft = fake_dll(16)
     mismatch = False
 
     def log_message(self, format: str, *args) -> None:  # noqa: A003
@@ -124,6 +128,14 @@ class ReleaseHandler(BaseHTTPRequestHandler):
             data = self.core
         elif self.path == "/files/SLDataAPI.Module.DangerZone.dll":
             data = self.danger
+        elif self.path == "/files/0Harmony.dll":
+            data = self.harmony
+        elif self.path == "/files/0Harmony.dll.sha256":
+            data = sha256_hex(self.harmony).encode("utf-8")
+        elif self.path == "/files/Newtonsoft.Json.dll":
+            data = self.newtonsoft
+        elif self.path == "/files/Newtonsoft.Json.dll.sha256":
+            data = sha256_hex(self.newtonsoft).encode("utf-8")
         else:
             self.send_error(404)
             return
@@ -163,6 +175,8 @@ def main() -> int:
         "modules/SLDataAPI.Module.WebDav.dll",
         "EchoExpress.dll",
         "HitINF.dll",
+        "dependencies/0Harmony.dll",
+        "dependencies/Newtonsoft.Json.dll",
         "manifest.json",
     }
     missing_names = sorted(required - names)
@@ -214,6 +228,22 @@ def main() -> int:
             raise SystemExit("安装器输出中出现了口令")
         assert (lab_off / "plugins/7777/SLDataAPI.dll").is_file()
         assert (lab_off / "plugins/7777/modules/SLDataAPI.Module.DangerZone.dll").is_file()
+        assert (lab_off / "dependencies/global/0Harmony.dll").read_bytes() == fake_dll(13)
+        assert (lab_off / "dependencies/global/Newtonsoft.Json.dll").read_bytes() == fake_dll(14)
+
+        relative = run(
+            [str(offline), "--yes", "--labapi", "LabAPI", "--scope", "global", "--payload", str(payload)],
+            check=False,
+        )
+        if relative.returncode == 0 or "绝对路径" not in (relative.stdout + relative.stderr):
+            raise SystemExit("相对路径 --labapi 未被拒绝")
+
+        kept = write_labapi(work / "offline-keep-dep", "global")
+        existing = fake_dll(77)
+        (kept / "dependencies/global/0Harmony.dll").write_bytes(existing)
+        run([str(offline), "--yes", "--labapi", str(kept), "--scope", "global", "--payload", str(payload)])
+        if (kept / "dependencies/global/0Harmony.dll").read_bytes() != existing:
+            raise SystemExit("已有依赖文件被覆盖")
 
         # 默认嵌入载荷：不传 --payload 也应能装核心
         lab_embed = write_labapi(work / "offline-embed", "global")
@@ -245,6 +275,8 @@ def main() -> int:
             if token in (proc.stdout + proc.stderr):
                 raise SystemExit("在线安装器输出中出现了口令")
             assert (lab_on / "plugins/7777/SLDataAPI.dll").read_bytes() == ReleaseHandler.core
+            assert (lab_on / "dependencies/global/0Harmony.dll").read_bytes() == ReleaseHandler.harmony
+            assert (lab_on / "dependencies/global/Newtonsoft.Json.dll").read_bytes() == ReleaseHandler.newtonsoft
         finally:
             server.shutdown()
 

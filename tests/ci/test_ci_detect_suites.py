@@ -35,7 +35,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_linked_sources_resolve_to_repo_paths(self):
         suites = detect.discover_suites(REPO)
-        self.assertIn("Services/WebDavUploader.cs", suites["WebDav"])
+        self.assertIn("modules/SLDataAPI.Module.WebDav/WebDavUploader.cs", suites["WebDav"])
         self.assertIn("Services/TlsCertificateService.cs", suites["Tls"])
         self.assertIn("Integrations/PluginEndpointRegistry.cs", suites["Integrations"])
         for linked in suites.values():
@@ -54,7 +54,7 @@ class DocsOnlyTests(unittest.TestCase):
         self.assertFalse(r["run_tests"])
 
     def test_docs_plus_code_is_not_docs_only(self):
-        r = run(["README.md", "Services/WebDavUploader.cs"])
+        r = run(["README.md", "modules/SLDataAPI.Module.WebDav/WebDavUploader.cs"])
         self.assertEqual(["WebDav"], r["suites"])
         self.assertTrue(r["run_tests"])
 
@@ -64,7 +64,7 @@ class ModuleScopedTests(unittest.TestCase):
         self.assertEqual(["WebDav"], run(["tests/SLDataAPI.WebDav.Tests/WebDavUploaderTests.cs"])["suites"])
 
     def test_webdav_source_only(self):
-        self.assertEqual(["WebDav"], run(["Services/WebDavUploader.cs"])["suites"])
+        self.assertEqual(["WebDav"], run(["modules/SLDataAPI.Module.WebDav/WebDavUploader.cs"])["suites"])
 
     def test_update_only(self):
         r = run(["tests/SLDataAPI.Update.Tests/UpdateCheckLogicTests.cs"])
@@ -110,7 +110,7 @@ class FullRunTests(unittest.TestCase):
 
     def test_unlinked_game_side_source_runs_everything(self):
         self.assertFull(run(["Control/ControlController.cs"]))
-        self.assertFull(run(["Replay/ReplayRecorder.cs", "Services/WebDavUploader.cs"]))
+        self.assertFull(run(["modules/SLDataAPI.Module.Replay/ReplayRecorder.cs", "modules/SLDataAPI.Module.WebDav/WebDavUploader.cs"]))
 
     def test_unknown_suite_dir_runs_everything(self):
         self.assertFull(run(["tests/SLDataAPI.Ghost.Tests/X.cs"]))

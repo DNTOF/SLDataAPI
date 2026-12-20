@@ -167,14 +167,26 @@ public static class UpdateCheckLogic
     {
         if (string.IsNullOrWhiteSpace(path))
             return false;
-        string tmp = path + ".tmp";
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
+            if (IsReparsePointOrSymlink(path))
+                return false;
             string? dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
             string stamp = utc.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
-            File.WriteAllText(tmp, "{\"last_check_utc\":\"" + stamp + "\"}", Utf8NoBom);
+            byte[] payload = Utf8NoBom.GetBytes("{\"last_check_utc\":\"" + stamp + "\"}");
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(payload, 0, payload.Length);
+                fs.Flush(true);
+            }
+            if (IsReparsePointOrSymlink(path))
+            {
+                SafeDeleteFile(tmp);
+                return false;
+            }
             if (File.Exists(path))
             {
                 try { File.Replace(tmp, path, null); }
@@ -478,6 +490,12 @@ public static class UpdateCheckLogic
             return false;
         }
 
+        if (!uri.IsDefaultPort)
+        {
+            reason = $"下载地址仅允许默认 HTTPS 端口 443（实际为 {uri.Port}）";
+            return false;
+        }
+
         if (!string.IsNullOrEmpty(uri.UserInfo))
         {
             reason = "下载地址不允许包含凭据信息";
@@ -552,24 +570,21 @@ public static class UpdateCheckLogic
     }
 
     /// <summary>
-    /// 解析 GitHub Release 资产的可选 <c>digest</c>（形如 <c>sha256:&lt;64位十六进制&gt;</c>）：
-    /// 未提供或 null 返回 true 且 <paramref name="expectedSha256Hex"/> 为空串；
-    /// 提供了但格式非法返回 false（调用方应 fail-closed 拒绝安装）。
+    /// 强制解析 GitHub Release 资产的 <c>digest</c>（形如 <c>sha256:&lt;64位十六进制&gt;</c>）：
+    /// 缺失、null、空串或格式非法一律返回 false（fail-closed 拒绝安装）。
     /// </summary>
     public static bool TryExtractAssetSha256(JObject? asset, out string expectedSha256Hex)
     {
         expectedSha256Hex = "";
         if (asset == null)
-            return true;
+            return false;
         JToken? token = asset["digest"];
-        if (token == null || token.Type == JTokenType.Null)
-            return true;
-        if (token.Type != JTokenType.String)
+        if (token == null || token.Type != JTokenType.String)
             return false;
 
         string raw = (token.Value<string>() ?? "").Trim();
         if (raw.Length == 0)
-            return true;
+            return false;
 
         const string prefix = "sha256:";
         if (!raw.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -596,12 +611,12 @@ public static class UpdateCheckLogic
         return sb.ToString();
     }
 
-    /// <summary>校验字节数组是否匹配期望的 64 位 SHA-256 十六进制摘要（空期望视为未提供摘要直接放行）。</summary>
+    /// <summary>校验字节数组是否匹配期望的 64 位 SHA-256 十六进制摘要（缺失或格式非法一律 fail-closed 拒绝）。</summary>
     public static bool VerifySha256IfExpected(byte[] data, string? expectedSha256Hex, out string actualSha256Hex)
     {
         actualSha256Hex = data == null ? "" : ComputeSha256Hex(data);
-        if (string.IsNullOrWhiteSpace(expectedSha256Hex))
-            return true;
+        if (data == null || string.IsNullOrWhiteSpace(expectedSha256Hex))
+            return false;
         string expected = expectedSha256Hex!.Trim();
         if (!IsValidSha256Hex(expected))
             return false;
@@ -706,6 +721,11 @@ public static class UpdateCheckLogic
                 logWarn("[SLDataAPI] 下载文件为空，放弃自动更新。");
                 return null;
             }
+            if (contentLen.HasValue && total != contentLen.Value)
+            {
+                logWarn($"[SLDataAPI] 下载不完整或被中断（预期 {contentLen.Value} 字节，实际 {total} 字节），放弃自动更新。");
+                return null;
+            }
             return data;
         }
     }
@@ -764,16 +784,33 @@ public static class UpdateCheckLogic
             return PluginDllInstallStatus.Failed;
         }
 
-        if (!VerifySha256IfExpected(data, expectedSha256Hex, out string actualSha))
+        if (IsReparsePointOrSymlink(safeTargetPath))
         {
-            logWarn($"[SLDataAPI] 下载文件 SHA-256 校验失败（expected={expectedSha256Hex}, actual={actualSha}），放弃自动更新。");
+            logWarn("[SLDataAPI] 目标插件路径为符号链接或重解析点，拒绝自动更新。");
             return PluginDllInstallStatus.Failed;
         }
 
-        string tmp = safeTargetPath + ".tmp";
+        if (!VerifySha256IfExpected(data, expectedSha256Hex, out string actualSha))
+        {
+            logWarn($"[SLDataAPI] 下载文件 SHA-256 校验缺失或失败（expected={expectedSha256Hex ?? "<missing>"}, actual={actualSha}），放弃自动更新。");
+            return PluginDllInstallStatus.Failed;
+        }
+
+        string? targetDir = Path.GetDirectoryName(safeTargetPath);
+        if (string.IsNullOrEmpty(targetDir) || IsReparsePointOrSymlink(targetDir!))
+        {
+            logWarn("[SLDataAPI] 插件目录不可用或为符号链接，放弃自动更新。");
+            return PluginDllInstallStatus.Failed;
+        }
+
+        string tmp = Path.Combine(targetDir!, $".{Path.GetFileName(safeTargetPath)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllBytes(tmp, data);
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(data, 0, data.Length);
+                fs.Flush(true);
+            }
         }
         catch (Exception ex)
         {
@@ -816,8 +853,22 @@ public static class UpdateCheckLogic
             return PluginDllInstallStatus.Failed;
         }
 
+        // 替换前再次校验临时文件未被篡改/替换为符号链接，防 TOCTOU
+        if (IsReparsePointOrSymlink(tmp) || !VerifyTempFileSha256(tmp, actualSha))
+        {
+            logWarn("[SLDataAPI] 临时文件在安装前校验不一致或被替换，已删除并放弃自动更新。");
+            SafeDeleteFile(tmp);
+            return PluginDllInstallStatus.Failed;
+        }
+
         // 原子替换（LabAPI 从字节加载插件，文件通常不占用；旧版备份为 .bak；回退复制失败时尽量从 .bak 回滚）
         string bakPath = safeTargetPath + ".bak";
+        if (IsReparsePointOrSymlink(bakPath) || IsReparsePointOrSymlink(safeTargetPath))
+        {
+            logWarn("[SLDataAPI] 目标或备份路径为符号链接，已删除临时文件并放弃自动更新。");
+            SafeDeleteFile(tmp);
+            return PluginDllInstallStatus.Failed;
+        }
         try
         {
             if (File.Exists(safeTargetPath))
@@ -876,6 +927,55 @@ public static class UpdateCheckLogic
             _ =>
                 "[SLDataAPI] 签名校验未通过，拒绝自动替换。",
         };
+
+    private static bool VerifyTempFileSha256(string filePath, string expectedLowerHex)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            byte[] hash = sha.ComputeHash(fs);
+            var sb = new StringBuilder(hash.Length * 2);
+            for (int i = 0; i < hash.Length; i++)
+                sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+            return string.Equals(sb.ToString(), expectedLowerHex, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsReparsePointOrSymlink(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        try
+        {
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                try
+                {
+                    FileAttributes dangling = File.GetAttributes(path!);
+                    return (dangling & FileAttributes.ReparsePoint) != 0;
+                }
+                catch (FileNotFoundException) { return false; }
+                catch (DirectoryNotFoundException) { return false; }
+            }
+            FileAttributes attrs = File.GetAttributes(path!);
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+                return true;
+#if NET6_0_OR_GREATER
+            if (!string.IsNullOrEmpty(new FileInfo(path!).LinkTarget))
+                return true;
+#endif
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
 
     private static void SafeDeleteFile(string path)
     {

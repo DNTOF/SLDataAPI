@@ -201,6 +201,11 @@ public static class SettingToolFetcher
             reason = $"仅允许 HTTPS 协议（实际为 {uri.Scheme}）";
             return false;
         }
+        if (!uri.IsDefaultPort)
+        {
+            reason = $"仅允许默认 HTTPS 端口 443（实际为 {uri.Port}）";
+            return false;
+        }
 
         string host = (uri.DnsSafeHost ?? "").Trim().TrimEnd('.').ToLowerInvariant();
         if (host.Length == 0)
@@ -326,10 +331,14 @@ public static class SettingToolFetcher
 
             string dir = Path.GetFullPath(configDir!.Trim());
             targetPath = Path.Combine(dir, target.FileName);
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(dir))
+                return Fail(warnLog, effPlatform, targetPath, "", "", "", $"拉取 Setting 配置助手失败：配置目录为符号链接或重解析点 ({dir})，已拒绝。");
             if (File.Exists(dir))
                 return Fail(warnLog, effPlatform, targetPath, "", "", "", $"拉取 Setting 配置助手失败：配置目录路径已被同名文件占用 ({dir})，已跳过。");
 
             Directory.CreateDirectory(dir);
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(targetPath))
+                return Fail(warnLog, effPlatform, targetPath, "", "", "", $"拉取 Setting 配置助手失败：目标路径为符号链接或重解析点 ({targetPath})，已拒绝。");
             if (Directory.Exists(targetPath))
                 return Fail(warnLog, effPlatform, targetPath, "", "", "", $"拉取 Setting 配置助手失败：目标路径已被同名目录占用 ({targetPath})，已跳过。");
 
@@ -366,19 +375,18 @@ public static class SettingToolFetcher
                 return Fail(warnLog, effPlatform, targetPath, downloadUrl, "", "", $"拉取 Setting 配置助手失败（保留本地现有文件）: {sum.Error}");
 
             expected = sum.Sha256;
+            if (expected.Length == 0)
+                return Fail(warnLog, effPlatform, targetPath, downloadUrl, "", "", "拉取 Setting 配置助手失败（保留本地现有文件）: Release 缺失有效的 SHA-256 校验和，拒绝安装未经校验的可执行文件。");
 
             if (existed)
             {
                 actual = ComputeFileSha256Hex(targetPath);
-                bool upToDate = expected.Length > 0
-                    ? string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)
-                    : !force;
-                if (upToDate)
+                if (!force && string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
                 {
-                    bool execApplied = needChmod && TryEnsureLinuxExecutablePermission(targetPath, warnLog);
-                    string msg = expected.Length > 0
-                        ? $"Setting 配置助手已是最新，跳过下载: {targetPath} (sha256={expected})"
-                        : $"云端未提供 Setting 校验和且本地已存在文件，跳过重复下载: {targetPath}（如需重下请使用 force）";
+                    bool execApplied = needChmod &&
+                                       !PathPermissionHardener.IsSymbolicLinkOrReparsePoint(targetPath) &&
+                                       TryEnsureLinuxExecutablePermission(targetPath, warnLog);
+                    string msg = $"Setting 配置助手已是最新，跳过下载: {targetPath} (sha256={expected})";
                     SafeLog(debugLog, msg);
                     return Result(SettingToolFetchStatus.UpToDate, effPlatform, targetPath, downloadUrl, expected, actual, 0, execApplied, msg);
                 }
@@ -393,7 +401,7 @@ public static class SettingToolFetcher
                 return Fail(warnLog, effPlatform, targetPath, downloadUrl, expected, "", "拉取 Setting 配置助手失败（保留本地现有文件）: 下载内容为空。");
 
             actual = ComputeSha256Hex(asset.Data);
-            if (expected.Length > 0 && !string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
             {
                 string mismatch = $"Setting 配置助手 SHA-256 校验失败，已拒绝替换并保留原文件: {targetPath} (expected={expected}, actual={actual})";
                 SafeLog(warnLog, mismatch);
@@ -409,13 +417,19 @@ public static class SettingToolFetcher
                     fs.Write(asset.Data, 0, asset.Data.Length);
                     fs.Flush(true);
                 }
-                if (needChmod) TryEnsureLinuxExecutablePermission(tempPath, warnLog);
+                if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(tempPath) ||
+                    !string.Equals(ComputeFileSha256Hex(tempPath), expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return Fail(warnLog, effPlatform, targetPath, downloadUrl, expected, actual, "拉取 Setting 配置助手失败（保留本地现有文件）: 临时文件在安装前被替换或校验不一致。");
+                }
+                if (needChmod) finalExec = TryEnsureLinuxExecutablePermission(tempPath, warnLog);
+                if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(targetPath))
+                    return Fail(warnLog, effPlatform, targetPath, downloadUrl, expected, actual, "拉取 Setting 配置助手失败（保留本地现有文件）: 目标路径变为符号链接，已拒绝覆盖。");
                 ReplaceFileAtomically(tempPath, targetPath);
-                if (needChmod) finalExec = TryEnsureLinuxExecutablePermission(targetPath, warnLog);
             }
             finally
             {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                try { if (!PathPermissionHardener.IsSymbolicLinkOrReparsePoint(tempPath) && File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
 
             SettingToolFetchStatus status = existed ? SettingToolFetchStatus.Updated : SettingToolFetchStatus.Downloaded;
@@ -501,6 +515,8 @@ public static class SettingToolFetcher
                     return (false, Array.Empty<byte>(), "", $"下载大小超过上限 {maxBytes} 字节（已读取 {total} 字节）");
                 ms.Write(buf, 0, read);
             }
+            if (contentLen.HasValue && total != contentLen.Value)
+                return (false, Array.Empty<byte>(), "", $"下载中断或不完整（预期 {contentLen.Value} 字节，实际 {total} 字节）");
             return (true, ms.ToArray(), uri.AbsoluteUri, "");
         }
     }
@@ -508,8 +524,13 @@ public static class SettingToolFetcher
     private static async Task<(bool Failed, string Sha256, string Error)> ResolveExpectedSha256Async(
         HttpClient client, JObject releaseObj, JObject targetAsset, string targetFileName, CancellationToken ct)
     {
-        if (TryParseSha256Digest(targetAsset["digest"]?.ToString(), out string fromDigest))
+        JToken? digestToken = targetAsset["digest"];
+        if (digestToken != null && digestToken.Type != JTokenType.Null)
+        {
+            if (digestToken.Type != JTokenType.String || !TryParseSha256Digest(digestToken.Value<string>(), out string fromDigest))
+                return (true, "", $"资产 {targetFileName} 的 digest 字段格式非法");
             return (false, fromDigest, "");
+        }
 
         JObject? sidecar = FindAsset(releaseObj, targetFileName + ".sha256");
         if (sidecar != null)
@@ -518,6 +539,7 @@ public static class SettingToolFetcher
             if (r.Failed) return (true, "", r.Error);
             if (TryParseSidecarSha256(r.Text, targetFileName, out string hash))
                 return (false, hash, "");
+            return (true, "", $"校验和资产 {targetFileName}.sha256 解析失败或格式非法");
         }
 
         JObject? sums = FindAsset(releaseObj, "SHA256SUMS.txt") ?? FindAsset(releaseObj, "SHA256SUMS");
@@ -528,6 +550,7 @@ public static class SettingToolFetcher
             if (r.Failed) return (true, "", r.Error);
             if (TryParseSha256Sums(r.Text, targetFileName, out string hash))
                 return (false, hash, "");
+            return (true, "", $"校验和资产 {label} 中未找到 {targetFileName} 的有效 SHA-256 条目");
         }
 
         return (false, "", "");

@@ -194,8 +194,8 @@ public static class DataCollector
             // Discovery lists ALL registrations — no third-party allowlist.
             fresh.adapted_plugins = PluginEndpointRegistry.CollectStatusesOnMainThread();
 
-            // 命中部位精简汇总（只读统计服务锁，零游戏对象访问）
-            fresh.hitbox_summary = null;
+            // 命中部位精简汇总（若 HitINF 已注册 summary 桥接路由则在主线程安全采集，未加载或异常时静默置 null）
+            fresh.hitbox_summary = TryCollectHitboxSummaryOnMainThread();
 
             CachedData = fresh; // ★ F-01：快照构建完毕，原子替换发布（volatile 保证可见性）——缺失会导致 /get_sl_data 永远空数据
         }
@@ -413,6 +413,29 @@ public static class DataCollector
         }
 
         return false;
+    }
+
+    private static readonly string[] HitInfCandidateIds = { "hitinf", "dntof.hitinf", "dntof.hitbox11" };
+
+    private static Newtonsoft.Json.Linq.JObject? TryCollectHitboxSummaryOnMainThread()
+    {
+        try
+        {
+            for (int i = 0; i < HitInfCandidateIds.Length; i++)
+            {
+                string id = HitInfCandidateIds[i];
+                if (!PluginEndpointRegistry.TryGet(id, out _))
+                    continue;
+                var (status, json) = PluginEndpointRegistry.HandleRouteOnMainThread(id, "summary");
+                if (status == 200 && !string.IsNullOrWhiteSpace(json))
+                {
+                    if (Newtonsoft.Json.Linq.JToken.Parse(json) is Newtonsoft.Json.Linq.JObject obj)
+                        return obj;
+                }
+            }
+        }
+        catch { /* HitINF 未加载或返回异常结构时静默降级为 null */ }
+        return null;
     }
 
 }

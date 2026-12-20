@@ -28,6 +28,17 @@ public static class SLDataApiModuleHost
     public const string WhoAmIPath = "/control/whoami";
     public const string FilesPrefixPath = "/control/files/";
 
+    private static readonly HashSet<string> OfficialModuleAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SLDataAPI.Module.DangerZone",
+        "SLDataAPI.Module.Replay",
+        "SLDataAPI.Module.Map",
+        "SLDataAPI.Module.DisplayKit",
+        "SLDataAPI.Module.Reports",
+        "SLDataAPI.Module.SlPlayer",
+        "SLDataAPI.Module.WebDav",
+    };
+
     private static readonly object Gate = new();
     private static readonly object DiscoveryLock = new();
     private static readonly Dictionary<string, ISLDataApiModule> ModulesById =
@@ -35,6 +46,8 @@ public static class SLDataApiModuleHost
     private static readonly HashSet<string> InitializingIds =
         new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<ISLDataApiModule> InitializedModules = new();
+    private static readonly HashSet<string> LoadedModuleDllPaths =
+        new(PathPermissionHardener.IsWindowsPlatform() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private static long _hostGeneration;
 
     private static volatile IDangerZoneModule? _dangerZone;
@@ -233,31 +246,37 @@ public static class SLDataApiModuleHost
                 }
             }
 
-            // 1. 扫描磁盘上的 SLDataAPI.Module.*.dll（同目录及 modules 子目录）
+            // 1. 扫描磁盘上的官方仓内模块 SLDataAPI.Module.*.dll（仅受信任同目录及非符号链接 modules 子目录）
             var searchDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(baseDirectory) && Directory.Exists(baseDirectory))
+            void AddTrustedSearchRoot(string? rootDir)
             {
-                searchDirs.Add(baseDirectory!);
-                string sub = Path.Combine(baseDirectory!, "modules");
-                if (Directory.Exists(sub)) searchDirs.Add(sub);
+                if (string.IsNullOrWhiteSpace(rootDir))
+                    return;
+                string fullRoot;
+                try { fullRoot = Path.GetFullPath(rootDir!.Trim()); }
+                catch { return; }
+                if (!Directory.Exists(fullRoot) || PathPermissionHardener.IsSymbolicLinkOrReparsePoint(fullRoot))
+                    return;
+                searchDirs.Add(fullRoot);
+                string sub = Path.Combine(fullRoot, "modules");
+                if (Directory.Exists(sub) && !PathPermissionHardener.IsSymbolicLinkOrReparsePoint(sub))
+                    searchDirs.Add(sub);
             }
+
+            AddTrustedSearchRoot(baseDirectory);
 
             try
             {
                 string? asmLoc = typeof(SLDataApiModuleHost).Assembly.Location;
                 string? asmDir = string.IsNullOrWhiteSpace(asmLoc) ? null : Path.GetDirectoryName(asmLoc);
-                if (!string.IsNullOrWhiteSpace(asmDir) && Directory.Exists(asmDir))
-                {
-                    searchDirs.Add(asmDir!);
-                    string sub = Path.Combine(asmDir!, "modules");
-                    if (Directory.Exists(sub)) searchDirs.Add(sub);
-                }
+                AddTrustedSearchRoot(asmDir);
             }
             catch { /* 忽略程序集路径读取异常 */ }
 
             var loadedNames = new HashSet<string>(
                 AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetName().Name ?? ""),
                 StringComparer.OrdinalIgnoreCase);
+            byte[]? coreToken = typeof(SLDataApiModuleHost).Assembly.GetName().GetPublicKeyToken();
 
             foreach (string dir in searchDirs)
             {
@@ -269,13 +288,18 @@ public static class SLDataApiModuleHost
 
                 foreach (string dll in dlls)
                 {
-                    string fileNoExt = Path.GetFileNameWithoutExtension(dll);
+                    if (!ValidateCandidateModuleDll(dir, dll, coreToken, out string fileNoExt, out string rejectReason))
+                    {
+                        Log.Warn($"[SLDataAPI][ModuleHost] 已拒绝加载模块程序集 ({Path.GetFileName(dll)}): {rejectReason}");
+                        continue;
+                    }
                     if (loadedNames.Contains(fileNoExt))
                         continue;
                     try
                     {
                         Assembly.LoadFrom(dll);
                         loadedNames.Add(fileNoExt);
+                        lock (Gate) LoadedModuleDllPaths.Add(Path.GetFullPath(dll));
                     }
                     catch (Exception ex)
                     {
@@ -284,12 +308,12 @@ public static class SLDataApiModuleHost
                 }
             }
 
-            // 2. 扫描 AppDomain 中所有实现 ISLDataApiModule 的类型并实例化注册
+            // 2. 扫描 AppDomain 中属于官方白名单模块且实现 ISLDataApiModule 的类型并实例化注册
             var moduleInterface = typeof(ISLDataApiModule);
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
                 string asmName = asm.GetName().Name ?? "";
-                if (!asmName.StartsWith("SLDataAPI.Module.", StringComparison.OrdinalIgnoreCase))
+                if (!OfficialModuleAssemblyNames.Contains(asmName))
                     continue;
 
                 Type[] types;
@@ -386,6 +410,7 @@ public static class SLDataApiModuleHost
             snapshot = ModulesById.Values.ToList();
             ModulesById.Clear();
             InitializedModules.Clear();
+            LoadedModuleDllPaths.Clear();
             _dangerZone = null;
             _replay = null;
             _displayKit = null;
@@ -422,6 +447,109 @@ public static class SLDataApiModuleHost
         {
             return ModulesById.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
         }
+    }
+
+    /// <summary>返回已从磁盘加载的仓内模块 DLL 绝对路径（供 AuditFileGuard 受保护路径注册）。</summary>
+    public static IReadOnlyList<string> GetLoadedModuleAssemblyPaths()
+    {
+        lock (Gate)
+        {
+            return LoadedModuleDllPaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+    }
+
+    /// <summary>
+    /// 校验磁盘候选模块 DLL 合法性：必须在白名单内、位于预期目录且非符号链接/重解析点；
+    /// 若当前核心已强签名，则强制校验模块程序集公钥令牌一致且通过强名称验签（fail-closed）。
+    /// </summary>
+    internal static bool ValidateCandidateModuleDll(
+        string expectedDirectory,
+        string candidateDllPath,
+        byte[]? corePublicKeyToken,
+        out string assemblyShortName,
+        out string rejectReason)
+    {
+        assemblyShortName = "";
+        rejectReason = "";
+
+        if (string.IsNullOrWhiteSpace(expectedDirectory) || string.IsNullOrWhiteSpace(candidateDllPath))
+        {
+            rejectReason = "路径为空";
+            return false;
+        }
+
+        string fullDir;
+        string fullDll;
+        try
+        {
+            fullDir = Path.GetFullPath(expectedDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            fullDll = Path.GetFullPath(candidateDllPath);
+        }
+        catch
+        {
+            rejectReason = "路径规范化失败";
+            return false;
+        }
+
+        StringComparison cmp = PathPermissionHardener.IsWindowsPlatform()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        string? parentDir = Path.GetDirectoryName(fullDll)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(parentDir) || !string.Equals(parentDir, fullDir, cmp))
+        {
+            rejectReason = "DLL 不在允许的模块目录内";
+            return false;
+        }
+
+        if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(fullDir) ||
+            PathPermissionHardener.IsSymbolicLinkOrReparsePoint(fullDll))
+        {
+            rejectReason = "拒绝加载符号链接或重解析点模块";
+            return false;
+        }
+
+        string fileNoExt = Path.GetFileNameWithoutExtension(fullDll);
+        if (!OfficialModuleAssemblyNames.Contains(fileNoExt))
+        {
+            rejectReason = $"模块不在官方仓内白名单内 ({fileNoExt})";
+            return false;
+        }
+
+        AssemblyName asmName;
+        try
+        {
+            asmName = AssemblyName.GetAssemblyName(fullDll);
+        }
+        catch
+        {
+            rejectReason = "不是有效的 .NET 程序集";
+            return false;
+        }
+
+        if (!string.Equals(asmName.Name, fileNoExt, StringComparison.OrdinalIgnoreCase))
+        {
+            rejectReason = $"程序集名 ({asmName.Name}) 与文件名 ({fileNoExt}) 不一致";
+            return false;
+        }
+
+        if (UpdateCheckLogic.IsSignedPublicKeyToken(corePublicKeyToken))
+        {
+            byte[]? modToken = asmName.GetPublicKeyToken();
+            if (!UpdateCheckLogic.PublicKeyTokensMatch(corePublicKeyToken, modToken))
+            {
+                rejectReason = "模块公钥令牌与核心 SLDataAPI 不一致";
+                return false;
+            }
+            StrongNameVerifyStatus snStatus = StrongNameVerifier.VerifyFile(fullDll);
+            if (snStatus != StrongNameVerifyStatus.Verified)
+            {
+                rejectReason = $"模块强名称验签未通过 ({snStatus})";
+                return false;
+            }
+        }
+
+        assemblyShortName = fileNoExt;
+        return true;
     }
 
     public static object GetStatusSnapshot()
@@ -472,7 +600,7 @@ public static class SLDataApiModuleHost
         return path!.Trim().StartsWith(FilesPrefixPath, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>委托 DangerZone 模块评估危险区门控；模块未加载时 fail-closed 返回 503 module_not_loaded。</summary>
+    /// <summary>委托 DangerZone 模块评估危险区门控；模块未加载返回 503 module_not_loaded，模块异常时 fail-closed 返回 500。</summary>
     public static DangerGateResult EvaluateDangerGate(
         string path,
         Config? config,
@@ -488,7 +616,55 @@ public static class SLDataApiModuleHost
             return new DangerGateResult(false, 503, CodeModuleNotLoaded, msg);
         }
 
-        return dz.EvaluateGate(path, config, authenticated, isNativeTls, isRoot);
+        try
+        {
+            return dz.EvaluateGate(path, config, authenticated, isNativeTls, isRoot);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[SLDataAPI][ModuleHost] DangerZone EvaluateGate 异常（已 fail-closed 隔离）: {ex.Message}");
+            return new DangerGateResult(false, 500, Localization.CodeInternalError, Localization.InternalError);
+        }
+    }
+
+    public static bool IsLargeBodyDangerPathSafe(string? path)
+    {
+        var dz = _dangerZone;
+        if (dz == null) return false;
+        try { return dz.IsLargeBodyDangerPath(path); }
+        catch (Exception ex)
+        {
+            Log.Warn($"[SLDataAPI][ModuleHost] DangerZone IsLargeBodyDangerPath 异常: {ex.Message}");
+            return false;
+        }
+    }
+
+    public static void TryRecordDangerAudit(
+        string? actor,
+        string? remoteIp,
+        string path,
+        string body,
+        bool success,
+        int status,
+        string message)
+    {
+        var dz = _dangerZone;
+        if (dz == null) return;
+        try { dz.RecordAudit(actor, remoteIp, path, body, success, status, message); }
+        catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] DangerZone RecordAudit 异常（已隔离）: {ex.Message}"); }
+    }
+
+    public static void TryRecordDangerGateDenial(
+        DangerGateResult gate,
+        string? actor,
+        string? remoteIp,
+        string path,
+        string body)
+    {
+        var dz = _dangerZone;
+        if (dz == null) return;
+        try { dz.RecordGateDenial(gate, actor, remoteIp, path, body); }
+        catch (Exception ex) { Log.Warn($"[SLDataAPI][ModuleHost] DangerZone RecordGateDenial 异常（已隔离）: {ex.Message}"); }
     }
 
     /// <summary>
@@ -518,6 +694,18 @@ public static class SLDataApiModuleHost
         string[] candidatePluginIds,
         string routePath,
         out int status,
+        out string json) =>
+        TryBridgeExternalRoute(candidatePluginIds, routePath, query: null, out status, out json);
+
+    /// <summary>
+    /// 尝试将带查询串的只读查询通过 PluginEndpointRegistry 桥接转发到独立插件路由；
+    /// 已注册但缺少目标路由时继续探测下一候选 ID，主线程超时返回 504 而非误报 module_not_loaded。
+    /// </summary>
+    public static bool TryBridgeExternalRoute(
+        string[] candidatePluginIds,
+        string routePath,
+        string? query,
+        out int status,
         out string json)
     {
         status = 0;
@@ -532,15 +720,69 @@ public static class SLDataApiModuleHost
             if (!PluginEndpointRegistry.TryGet(pluginId, out _))
                 continue;
 
-            var dispatched = MainThreadExecutor.RunOnMainThread(() =>
-                PluginEndpointRegistry.HandleRouteOnMainThread(pluginId, routePath), out _);
+            var dispatched = MainThreadExecutor.RunOnMainThread(
+                () => PluginEndpointRegistry.HandleRouteOnMainThread(pluginId, routePath, query),
+                out Exception? dispatchEx,
+                timeoutMs: PluginEndpointRegistry.RouteTimeoutMs);
+
+            if (dispatchEx != null)
+            {
+                Log.Warn($"[SLDataAPI] 外部插件路由桥接超时或异常 {pluginId}/{routePath}: {dispatchEx.Message}");
+                status = 504;
+                json = JsonConvert.SerializeObject(new ControlResponse
+                {
+                    success = false,
+                    message = Localization.B(40),
+                    code = Localization.CodeTimeout,
+                });
+                return true;
+            }
+
+            if (dispatched.status == 404)
+                continue;
+
+            if (dispatched.status == 204)
+            {
+                status = 200;
+                json = "{\"lang\":\"" + Localization.Language + "\"}";
+                return true;
+            }
+
             if (dispatched.status > 0)
             {
-                status = dispatched.status;
-                json = dispatched.json ?? "{}";
+                string body = string.IsNullOrEmpty(dispatched.json) ? "{}" : dispatched.json;
+                status = ResolveBridgedRouteStatus(dispatched.status, body);
+                json = body;
                 return true;
             }
         }
         return false;
+    }
+
+    internal static int ResolveBridgedRouteStatus(int rawStatus, string? body)
+    {
+        if (rawStatus != 200 || string.IsNullOrWhiteSpace(body))
+            return rawStatus;
+
+        try
+        {
+            var token = Newtonsoft.Json.Linq.JToken.Parse(body!);
+            if (token is Newtonsoft.Json.Linq.JObject obj &&
+                obj["success"] is Newtonsoft.Json.Linq.JValue sv &&
+                sv.Value is bool ok && !ok)
+            {
+                string code = obj["code"] is Newtonsoft.Json.Linq.JValue cv && cv.Value is string s ? s : "";
+                if (string.Equals(code, Localization.CodeInvalidArgument, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(code, Localization.CodeBadRequest, StringComparison.OrdinalIgnoreCase))
+                    return 400;
+                if (string.Equals(code, Localization.CodeNotFound, StringComparison.OrdinalIgnoreCase))
+                    return 404;
+                if (string.Equals(code, Localization.CodeForbidden, StringComparison.OrdinalIgnoreCase))
+                    return 403;
+            }
+        }
+        catch { }
+
+        return rawStatus;
     }
 }

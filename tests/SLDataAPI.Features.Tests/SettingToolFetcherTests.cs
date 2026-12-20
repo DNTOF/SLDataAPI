@@ -627,6 +627,7 @@ public sealed class SettingToolFetcherTests : IDisposable
     [InlineData("https://user:pass@github.com/DNTOF/SLDataAPI/releases/download/v1/Setting", false)]
     [InlineData("https://foo..githubusercontent.com/a/b", false)]
     [InlineData("https://.githubusercontent.com/a/b", false)]
+    [InlineData("https://github.com:8443/DNTOF/SLDataAPI/releases/download/v2.6.5/Setting", false)]
     [InlineData("https://api.github.com/repos/DNTOF/SLDataAPI/releases/latest", true)]
     [InlineData("https://github.com/DNTOF/SLDataAPI/releases/download/v2.6.5/Setting", true)]
     [InlineData("https://raw.githubusercontent.com/DNTOF/SLDataAPI/main/Setting", true)]
@@ -728,7 +729,7 @@ public sealed class SettingToolFetcherTests : IDisposable
     }
 
     [Fact]
-    public async Task FetchAsync_NoChecksumInRelease_SkipsWhenNotForcedAndRedownloadsWhenForced()
+    public async Task FetchAsync_NoChecksumInRelease_FailsClosedEvenWhenForcedAndPreservesLocalFile()
     {
         byte[] existingPayload = Encoding.UTF8.GetBytes("EXISTING-NO-HASH");
         byte[] cloudPayload = Encoding.UTF8.GetBytes("CLOUD-NO-HASH-NEW");
@@ -737,47 +738,128 @@ public sealed class SettingToolFetcherTests : IDisposable
 
         string releaseJson = BuildReleaseJson(Asset("Setting", LinuxAssetUrl));
 
-        // force = false：跳过下载，保留本地文件
-        var skipHandler = new StubHttpMessageHandler((req, _) =>
+        // force = false 与 force = true 在缺失 SHA-256 时均必须 fail-closed 拒绝下载并保留本地文件
+        foreach (bool forceFlag in new[] { false, true })
         {
-            string url = req.RequestUri!.AbsoluteUri;
-            if (url == ApiUrl) return Task.FromResult(JsonResponse(releaseJson));
-            if (url == LinuxAssetUrl) throw new InvalidOperationException("Should not download when no checksum and force=false");
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-        });
+            var handler = new StubHttpMessageHandler((req, _) =>
+            {
+                string url = req.RequestUri!.AbsoluteUri;
+                if (url == ApiUrl) return Task.FromResult(JsonResponse(releaseJson));
+                if (url == LinuxAssetUrl) return Task.FromResult(BinaryResponse(cloudPayload));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            });
 
-        SettingToolFetchResult skipRes = await SettingToolFetcher.FetchAsync(
+            var warns = new List<string>();
+            SettingToolFetchResult res = await SettingToolFetcher.FetchAsync(
+                _tempRoot,
+                platform: SettingToolPlatform.Linux,
+                releasesApiUrl: ApiUrl,
+                httpMessageHandler: handler,
+                force: forceFlag,
+                warnLog: warns.Add);
+
+            Assert.False(res.Succeeded);
+            Assert.Equal(SettingToolFetchStatus.Failed, res.Status);
+            Assert.Equal(0, handler.CountRequests(LinuxAssetUrl));
+            Assert.Single(warns);
+            Assert.Equal(existingPayload, File.ReadAllBytes(targetPath));
+        }
+
+        // 畸形 digest 同样 fail-closed 拒绝
+        string badDigestRelease = BuildReleaseJson(Asset("Setting", LinuxAssetUrl, digest: "md5:123456"));
+        var badDigestHandler = new StubHttpMessageHandler((req, _) =>
+            req.RequestUri!.AbsoluteUri == ApiUrl
+                ? Task.FromResult(JsonResponse(badDigestRelease))
+                : Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
+        SettingToolFetchResult badRes = await SettingToolFetcher.FetchAsync(
             _tempRoot,
             platform: SettingToolPlatform.Linux,
             releasesApiUrl: ApiUrl,
-            httpMessageHandler: skipHandler,
-            force: false);
-
-        Assert.True(skipRes.Succeeded);
-        Assert.Equal(SettingToolFetchStatus.UpToDate, skipRes.Status);
-        Assert.Equal(0, skipHandler.CountRequests(LinuxAssetUrl));
+            httpMessageHandler: badDigestHandler);
+        Assert.False(badRes.Succeeded);
+        Assert.Equal(SettingToolFetchStatus.Failed, badRes.Status);
         Assert.Equal(existingPayload, File.ReadAllBytes(targetPath));
+    }
 
-        // force = true：强制重新下载并替换
-        var forceHandler = new StubHttpMessageHandler((req, _) =>
+    private sealed class TruncatedContent : HttpContent
+    {
+        private readonly byte[] _partial;
+        private readonly long _declared;
+
+        public TruncatedContent(byte[] partial, long declared)
+        {
+            _partial = partial;
+            _declared = declared;
+            Headers.ContentLength = declared;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(_partial, 0, _partial.Length);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _declared;
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task FetchAsync_TruncatedDownloadAndSymlinkTarget_AreRejectedSafely()
+    {
+        byte[] payload = Encoding.UTF8.GetBytes("TRUNCATED-TEST-PAYLOAD-1234567890");
+        string expectedHash = SettingToolFetcher.ComputeSha256Hex(payload);
+        string releaseJson = BuildReleaseJson(Asset("Setting", LinuxAssetUrl, digest: "sha256:" + expectedHash));
+
+        // 1. Content-Length 声明长于实际读取字节数 → 判定下载中断并拒绝
+        string truncDir = Path.Combine(_tempRoot, "trunc");
+        var truncHandler = new StubHttpMessageHandler((req, _) =>
         {
             string url = req.RequestUri!.AbsoluteUri;
             if (url == ApiUrl) return Task.FromResult(JsonResponse(releaseJson));
-            if (url == LinuxAssetUrl) return Task.FromResult(BinaryResponse(cloudPayload));
+            if (url == LinuxAssetUrl)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new TruncatedContent(Encoding.UTF8.GetBytes("part"), payload.Length),
+                });
+            }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         });
-
-        SettingToolFetchResult forceRes = await SettingToolFetcher.FetchAsync(
-            _tempRoot,
+        SettingToolFetchResult truncRes = await SettingToolFetcher.FetchAsync(
+            truncDir,
             platform: SettingToolPlatform.Linux,
             releasesApiUrl: ApiUrl,
-            httpMessageHandler: forceHandler,
-            force: true);
+            httpMessageHandler: truncHandler);
+        Assert.False(truncRes.Succeeded);
+        Assert.Equal(SettingToolFetchStatus.Failed, truncRes.Status);
+        Assert.False(File.Exists(Path.Combine(truncDir, "Setting")));
 
-        Assert.True(forceRes.Succeeded);
-        Assert.Equal(SettingToolFetchStatus.Updated, forceRes.Status);
-        Assert.Equal(1, forceHandler.CountRequests(LinuxAssetUrl));
-        Assert.Equal(cloudPayload, File.ReadAllBytes(targetPath));
+        // 2. 目标路径是符号链接 → 拒绝覆盖指向目标
+        if (!OperatingSystem.IsWindows())
+        {
+            string symDir = Path.Combine(_tempRoot, "sym");
+            Directory.CreateDirectory(symDir);
+            string victim = Path.Combine(_tempRoot, "victim.bin");
+            File.WriteAllText(victim, "do-not-touch");
+            File.CreateSymbolicLink(Path.Combine(symDir, "Setting"), victim);
+
+            var okHandler = new StubHttpMessageHandler((req, _) =>
+            {
+                string url = req.RequestUri!.AbsoluteUri;
+                if (url == ApiUrl) return Task.FromResult(JsonResponse(releaseJson));
+                if (url == LinuxAssetUrl) return Task.FromResult(BinaryResponse(payload));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            });
+
+            SettingToolFetchResult symRes = await SettingToolFetcher.FetchAsync(
+                symDir,
+                platform: SettingToolPlatform.Linux,
+                releasesApiUrl: ApiUrl,
+                httpMessageHandler: okHandler);
+            Assert.False(symRes.Succeeded);
+            Assert.Equal(SettingToolFetchStatus.Failed, symRes.Status);
+            Assert.Equal("do-not-touch", File.ReadAllText(victim));
+        }
     }
 
     [Fact]

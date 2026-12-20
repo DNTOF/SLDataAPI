@@ -193,7 +193,7 @@ public static class UpdateChecker
 
         if (!UpdateCheckLogic.TryExtractAssetSha256(asset, out string expectedSha256))
         {
-            Log.Warn($"[SLDataAPI] Release 资产 {dllFile} 的 digest 字段格式非法，放弃自动更新。");
+            Log.Warn($"[SLDataAPI] Release 资产 {dllFile} 缺失或包含非法的 SHA-256 digest 字段，放弃自动更新。");
             return;
         }
 

@@ -21,8 +21,37 @@ internal static class ReplayControlHandlers
     private const int StreamCopyBufferBytes = 65536;
 
     private static readonly object ReplayCatalogLock = new object();
+    private static readonly object StreamAuditLock = new object();
+    private static readonly Dictionary<string, DateTime> StreamAuditSeenUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan StreamAuditWindow = TimeSpan.FromSeconds(60);
     private static ReplayCatalog? _replayCatalog;
     private static string _replayCatalogRawDir = "";
+
+    internal static bool ShouldAuditStreamTransfer(string? keyId, string replayId, string fileKind, bool rangeShouldAudit, DateTime? nowUtcOverride = null)
+    {
+        DateTime nowUtc = nowUtcOverride ?? DateTime.UtcNow;
+        string key = (keyId ?? "") + "|" + replayId + "|" + fileKind;
+        lock (StreamAuditLock)
+        {
+            if (StreamAuditSeenUtc.Count > 256)
+            {
+                var expired = new List<string>();
+                foreach (var kv in StreamAuditSeenUtc)
+                {
+                    if (nowUtc - kv.Value >= StreamAuditWindow)
+                        expired.Add(kv.Key);
+                }
+                for (int i = 0; i < expired.Count; i++)
+                    StreamAuditSeenUtc.Remove(expired[i]);
+            }
+
+            if (StreamAuditSeenUtc.TryGetValue(key, out DateTime lastUtc) && nowUtc - lastUtc < StreamAuditWindow)
+                return rangeShouldAudit;
+
+            StreamAuditSeenUtc[key] = nowUtc;
+            return true;
+        }
+    }
 
     internal static ReplayCatalog GetReplayCatalog()
     {
@@ -338,9 +367,9 @@ internal static class ReplayControlHandlers
                         return true;
                     }
 
-                    if (selection.ShouldAudit)
+                    if (ShouldAuditStreamTransfer(principal.Id, resolved.Id, resolved.FileKind, selection.ShouldAudit))
                     {
-                        SLDataApiModuleHost.DangerZone?.RecordAudit(
+                        SLDataApiModuleHost.TryRecordDangerAudit(
                             principal.Id,
                             remoteIp,
                             ReplayStreamPath,
@@ -424,9 +453,9 @@ internal static class ReplayControlHandlers
                         return true;
                     }
 
-                    if (entrySelection.ShouldAudit)
+                    if (ShouldAuditStreamTransfer(principal.Id, resolved.Id, resolved.FileKind, entrySelection.ShouldAudit))
                     {
-                        SLDataApiModuleHost.DangerZone?.RecordAudit(
+                        SLDataApiModuleHost.TryRecordDangerAudit(
                             principal.Id,
                             remoteIp,
                             ReplayStreamPath,

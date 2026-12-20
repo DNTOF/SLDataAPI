@@ -474,7 +474,8 @@ public static class EndpointAcl
                     return true;
             }
 
-            switch (path)
+            string normalizedPath = path.ToLowerInvariant();
+            switch (normalizedPath)
             {
                 case "/control/map/layout":
                 case "/control/map/export":

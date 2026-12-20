@@ -128,7 +128,9 @@ public class ControlInputBoundaryTests
 
     [Theory]
     [InlineData("/control/adapted/com.example.shop/grant", "/control/adapted/", "com.example.shop", "grant")]
+    [InlineData("/control/Adapted/HitINF/reset", "/control/adapted/", "HitINF", "reset")]
     [InlineData("/plugins/my.plugin/status", "/plugins/", "my.plugin", "status")]
+    [InlineData("/Plugins/EchoExpress/catalog", "/plugins/", "EchoExpress", "catalog")]
     public void TrySplitAdaptedActionPath_ValidTwoSegments(
         string path, string prefix, string expectedPlugin, string expectedAction)
     {

@@ -73,7 +73,8 @@ public sealed class WebDavUploader : IDisposable
 
         int timeoutSec = _opt.TimeoutSeconds > 0 ? _opt.TimeoutSeconds : DefaultTimeoutSeconds;
         bool ownsHandler = handler == null;
-        _http = new HttpClient(handler ?? new HttpClientHandler(), disposeHandler: ownsHandler)
+        HttpMessageHandler effectiveHandler = handler ?? CreateDefaultHandler();
+        _http = new HttpClient(effectiveHandler, disposeHandler: ownsHandler)
         {
             Timeout = TimeSpan.FromSeconds(timeoutSec),
         };
@@ -111,6 +112,12 @@ public sealed class WebDavUploader : IDisposable
             error = uri != null && uri.Scheme == Uri.UriSchemeHttp
                 ? "webdav_url 禁止 http://（密码在 config.yml，明文 WebDAV 会泄露 Basic Auth）。请改用 https://"
                 : "webdav_url 必须是 https:// 绝对地址（或含 {filename} 的模板）";
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            error = "webdav_url 不允许内嵌凭据（userinfo），请改用 webdav_username / webdav_password 配置";
             return false;
         }
 
@@ -295,6 +302,7 @@ public sealed class WebDavUploader : IDisposable
             {
                 try { _wake.Wait(wait, ct); }
                 catch (OperationCanceledException) { break; }
+                catch (ObjectDisposedException) { break; }
                 try { _wake.Reset(); } catch (ObjectDisposedException) { break; }
                 continue;
             }
@@ -316,8 +324,10 @@ public sealed class WebDavUploader : IDisposable
                 lock (_gate)
                 {
                     _busy--;
-                    if (_jobs.Count == 0 && _busy == 0)
-                        _idle.Set();
+                    if (!_disposed && _jobs.Count == 0 && _busy == 0)
+                    {
+                        try { _idle.Set(); } catch (ObjectDisposedException) { /* shutting down */ }
+                    }
                 }
             }
         }
@@ -330,6 +340,12 @@ public sealed class WebDavUploader : IDisposable
         if (!File.Exists(job.LocalPath))
         {
             _log("warn", $"[SLDataAPI] WebDAV 跳过：本地文件已不存在 {fileName}");
+            return;
+        }
+
+        if (IsReparsePointOrSymlink(job.LocalPath))
+        {
+            _log("warn", $"[SLDataAPI] WebDAV 跳过：拒绝上传符号链接或重解析点文件 {fileName}");
             return;
         }
 
@@ -360,9 +376,11 @@ public sealed class WebDavUploader : IDisposable
             job.NextUtc = DateTime.UtcNow + delay;
             lock (_gate)
             {
+                if (_disposed)
+                    return;
                 _jobs.Add(job);
-                _idle.Reset();
-                _wake.Set();
+                try { _idle.Reset(); } catch (ObjectDisposedException) { return; }
+                try { _wake.Set(); } catch (ObjectDisposedException) { return; }
             }
 
             string reason = string.IsNullOrEmpty(outcome.Reason) ? "失败" : outcome.Reason;
@@ -394,8 +412,10 @@ public sealed class WebDavUploader : IDisposable
             using HttpResponseMessage resp = _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct)
                 .GetAwaiter().GetResult();
             int code = (int)resp.StatusCode;
-            if ((int)resp.StatusCode >= 200 && (int)resp.StatusCode <= 299)
+            if (code >= 200 && code <= 299)
                 return UploadOutcome.Ok(code);
+            if (code >= 300 && code <= 399)
+                return UploadOutcome.Fail($"HTTP {code}（已禁用重定向，拒绝跳转）", retryable: false, code);
 
             bool retryable = IsRetryableStatus(resp.StatusCode);
             return UploadOutcome.Fail($"HTTP {code}", retryable, code);
@@ -423,6 +443,32 @@ public sealed class WebDavUploader : IDisposable
         catch (Exception ex)
         {
             return UploadOutcome.Fail(Safe(ex.Message), retryable: false);
+        }
+    }
+
+    internal static HttpClientHandler CreateDefaultHandler() =>
+        new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+        };
+
+    private static bool IsReparsePointOrSymlink(string path)
+    {
+        try
+        {
+            FileAttributes attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+                return true;
+#if NET6_0_OR_GREATER
+            if (!string.IsNullOrEmpty(new FileInfo(path).LinkTarget))
+                return true;
+#endif
+            return false;
+        }
+        catch
+        {
+            return true;
         }
     }
 

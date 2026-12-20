@@ -141,22 +141,44 @@ public static class ApiKeyService
     {
         if (headers == null) return null;
 
-        if (headers.TryGetValue("Authorization", out var auth) ||
-            headers.TryGetValue("authorization", out auth))
+        if (TryGetHeaderValue(headers, "Authorization", out string auth))
         {
-            if (!string.IsNullOrEmpty(auth))
+            const string bearer = "Bearer ";
+            if (auth.StartsWith(bearer, StringComparison.OrdinalIgnoreCase))
             {
-                const string bearer = "Bearer ";
-                if (auth.StartsWith(bearer, StringComparison.OrdinalIgnoreCase))
-                    return auth.Substring(bearer.Length).Trim();
+                string bearerToken = auth.Substring(bearer.Length).Trim();
+                if (bearerToken.Length > 0)
+                    return bearerToken;
             }
         }
 
-        if (headers.TryGetValue("X-SLDataAPI-Key", out var k) ||
-            headers.TryGetValue("x-sldataapi-key", out k))
-            return string.IsNullOrWhiteSpace(k) ? null : k.Trim();
+        if (TryGetHeaderValue(headers, "X-SLDataAPI-Key", out string keyHeader))
+        {
+            string trimmed = keyHeader.Trim();
+            if (trimmed.Length > 0)
+                return trimmed;
+        }
 
         return null;
+    }
+
+    private static bool TryGetHeaderValue(IDictionary<string, string> headers, string name, out string value)
+    {
+        if (headers.TryGetValue(name, out value!) && !string.IsNullOrWhiteSpace(value))
+            return true;
+
+        foreach (var kv in headers)
+        {
+            if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(kv.Value))
+            {
+                value = kv.Value;
+                return true;
+            }
+        }
+
+        value = "";
+        return false;
     }
 
     /// <summary>从原始 HTTP 头文本提取（语音端口用）。</summary>
@@ -175,11 +197,16 @@ public static class ApiKeyService
             if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
             {
                 if (value.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-                    bearer = value.Substring(7).Trim();
+                {
+                    string token = value.Substring(7).Trim();
+                    if (token.Length > 0)
+                        bearer = token;
+                }
             }
             else if (name.Equals("X-SLDataAPI-Key", StringComparison.OrdinalIgnoreCase))
             {
-                alias = value;
+                if (value.Length > 0)
+                    alias = value;
             }
         }
         return !string.IsNullOrEmpty(bearer) ? bearer : alias;

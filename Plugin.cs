@@ -138,7 +138,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
 
         // 自动发现并初始化全部仓内模块（DangerZone / Replay / DisplayKit / WebDav / Map / SlPlayer / Reports）
-        SLDataApiModuleHost.DiscoverAndInitialize(new SLDataApiModuleContext(Config, reportConfigDir, Version.ToString()));
+        string? pluginBaseDir = TryGetDirectoryNameSafe(GetSelfFilePathSafe());
+        SLDataApiModuleHost.DiscoverAndInitialize(new SLDataApiModuleContext(Config, reportConfigDir, Version.ToString()), pluginBaseDir);
 
         // 可信代理集合：先于 IP 封禁服务与 HTTP/语音监听启动，确保首包即按 trusted_proxies 正确识别客户端 IP 并豁免代理自身
         TrustedProxyPolicy.SetRuntimeTrustedProxies(
@@ -325,11 +326,18 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch { /* ignore */ }
 
-        var protectedPaths = new[]
+        string terminalAuditPath = SLDataApiModuleHost.DangerZone?.GetTerminalAuditLogPath(Config, _configDir) ?? "";
+        string dangerAuditPath = SLDataApiModuleHost.DangerZone?.GetDangerAuditLogPath(Config, _configDir) ?? "";
+        if (!string.IsNullOrWhiteSpace(terminalAuditPath))
+            AuditFileGuard.RegisterStickyAuditPath(terminalAuditPath);
+        if (!string.IsNullOrWhiteSpace(dangerAuditPath))
+            AuditFileGuard.RegisterStickyAuditPath(dangerAuditPath);
+
+        var protectedPaths = new System.Collections.Generic.List<string?>
         {
             ControlLogService.FilePath,
-            SLDataApiModuleHost.DangerZone?.GetTerminalAuditLogPath(Config, _configDir) ?? "",
-            SLDataApiModuleHost.DangerZone?.GetDangerAuditLogPath(Config, _configDir) ?? "",
+            terminalAuditPath,
+            dangerAuditPath,
             GetSelfFilePathSafe(),
             selfAssemblyLocation,
             TlsCertificateService.PfxPath,
@@ -338,6 +346,13 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             TryReadOptionalConfigPath(cfg, "TlsKeyPath"),
             IpBanService.FilePath,
         };
+        foreach (string modDll in SLDataApiModuleHost.GetLoadedModuleAssemblyPaths())
+            protectedPaths.Add(modDll);
+
+        string? pluginModulesDir = null;
+        string? selfDir = TryGetDirectoryNameSafe(GetSelfFilePathSafe()) ?? TryGetDirectoryNameSafe(selfAssemblyLocation);
+        if (!string.IsNullOrWhiteSpace(selfDir))
+            pluginModulesDir = Path.Combine(selfDir!, "modules");
 
         var protectedDirs = new[]
         {
@@ -346,6 +361,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ApiKeyService.ConfigDirectory,
             _configDir,
             defaultDataDir,
+            pluginModulesDir,
         };
 
         AuditFileGuard.ReplaceRegistrations(protectedPaths, protectedDirs);
@@ -454,6 +470,11 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
 
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.AdaptedPluginActions;
+
+        if (!after.ControlEnabled)
+        {
+            WsControlService.DisconnectAll(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.B(42));
+        }
 
         SLDataApiModuleHost.NotifyConfigReloaded(before, after, diff.Applied, _configDir);
         RegisterAuditFileGuardPaths(after);

@@ -18,6 +18,13 @@ namespace SLDataAPI.Services;
 /// </summary>
 public static class FileSandbox
 {
+    private static readonly HashSet<string> WindowsReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
     /// <summary>按当前运行时平台选择默认路径比较语义：Windows 忽略大小写，Linux/Unix 严格区分大小写。</summary>
     public static StringComparison DefaultPathComparison =>
         PathPermissionHardener.IsWindowsPlatform()
@@ -61,6 +68,7 @@ public static class FileSandbox
 
         // 统一分隔符后去掉首尾斜杠，避免 ".." 或绝对路径被 Combine 拼接出界
         string rel = rawRel.Replace('\\', '/').Trim('/');
+        ValidateRelativeSegments(rel);
         string full;
         try { full = Path.GetFullPath(Path.Combine(fullRoot, rel)); }
         catch (Exception ex) { throw new ArgumentException(Localization.F("路径非法: {0}", "Invalid path: {0}", ErrorMessageSanitizer.SanitizeException(ex))); }
@@ -161,6 +169,37 @@ public static class FileSandbox
         }
 
         return prefixes;
+    }
+
+    /// <summary>
+    /// 校验相对路径各段不包含 Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9，含扩展名变体）
+    /// 或段尾点号/空格（防 Windows 路径规范化静默裁剪造成后缀或受保护文件名绕过）。
+    /// </summary>
+    public static void ValidateRelativeSegments(string? normalizedRelativePath)
+    {
+        if (string.IsNullOrEmpty(normalizedRelativePath))
+            return;
+
+        string[] segs = normalizedRelativePath!.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < segs.Length; i++)
+        {
+            string seg = segs[i];
+            if (seg == "." || seg == "..")
+                continue;
+
+            char last = seg[seg.Length - 1];
+            if (last == '.' || last == ' ')
+                throw new ArgumentException(Localization.T(
+                    "路径段不得以点号或空格结尾",
+                    "Path segments must not end with a dot or space"));
+
+            int firstDot = seg.IndexOf('.');
+            string stem = firstDot >= 0 ? seg.Substring(0, firstDot) : seg;
+            if (WindowsReservedDeviceNames.Contains(stem))
+                throw new ArgumentException(Localization.T(
+                    "路径不得使用系统保留设备名",
+                    "Path must not use a reserved device name"));
+        }
     }
 
     /// <summary>

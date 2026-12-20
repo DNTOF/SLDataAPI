@@ -432,8 +432,19 @@ public static class PathPermissionHardener
                 if (data.Length > 0) fs.Write(data, 0, data.Length);
                 fs.Flush(true);
             }
-            if (File.Exists(target)) File.Delete(target);
-            File.Move(tmp, target);
+            if (File.Exists(target))
+            {
+                try { File.Replace(tmp, target, destinationBackupFileName: null); }
+                catch (PlatformNotSupportedException)
+                {
+                    File.Delete(target);
+                    File.Move(tmp, target);
+                }
+            }
+            else
+            {
+                File.Move(tmp, target);
+            }
             TryHardenSensitiveFile(target, warnLog);
         }
         catch
@@ -671,11 +682,22 @@ public static class PathPermissionHardener
     }
 
     // Checks from SLDataAPI root segment down to target, avoiding false positives on OS symlinks (e.g. /tmp).
+    // For sensitive files outside a dedicated SLDataAPI folder, still checks direct parent directory symlink.
     private static bool HasSymlinkAtOrUnderDedicatedRoot(string fsPath, bool win, int rootIdx, string[] segs)
     {
         if (IsSymbolicLinkOrReparsePoint(fsPath)) return true;
-        if (rootIdx < 0 || rootIdx >= segs.Length || !TryNormalizePathForSafety(fsPath, win, out _, out string root, out string[] fsSegs))
+        if (!TryNormalizePathForSafety(fsPath, win, out _, out string root, out string[] fsSegs))
             return false;
+        if (rootIdx < 0 || rootIdx >= segs.Length)
+        {
+            if (fsSegs.Length >= 2)
+            {
+                string directParent = BuildPathFromSegments(root, fsSegs, fsSegs.Length - 1, win);
+                if (IsSymbolicLinkOrReparsePoint(directParent))
+                    return true;
+            }
+            return false;
+        }
         for (int i = Math.Min(rootIdx, fsSegs.Length - 1); i < fsSegs.Length; i++)
             if (IsSymbolicLinkOrReparsePoint(BuildPathFromSegments(root, fsSegs, i + 1, win)))
                 return true;

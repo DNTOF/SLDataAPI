@@ -20,17 +20,22 @@ public static class ControlAuditView
     public const string ScopeAll = "all";
     public const string ScopeSelf = "self";
 
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+
     private static readonly Regex ApiKeyBlob = new Regex(
         @"sld_(?:live|duty|root)_[A-Za-z0-9_-]+",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex BearerBlob = new Regex(
         @"(?i)Bearer\s+\S+",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex SecretJsonField = new Regex(
-        @"(?i)(""(?:password|passwd|token|verify_token|api_key|control_token|webdav_password|authorization)""\s*:\s*)""[^""]*""",
-        RegexOptions.Compiled);
+        @"(?i)(""(?:password|passwd|token|verify_token|api_key|control_token|webdav_password|authorization|x-sldataapi-key|access_token|secret|private_key)""\s*:\s*)""(?:\\.|[^""\\])*""",
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     /// <summary>是否具备全量审计查看权限（仅 root；admin 与 duty 均为 self 视图）。</summary>
     public static bool IsPrivilegedViewer(string? template) =>

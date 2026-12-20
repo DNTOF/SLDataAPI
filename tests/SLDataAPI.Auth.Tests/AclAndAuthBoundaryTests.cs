@@ -279,4 +279,43 @@ public class AclAndAuthBoundaryTests
         Assert.False(checkRevoked.IsValid);
         Assert.Equal(ApiKeySessionInvalidReason.RevokedOrDeleted, checkRevoked.Reason);
     }
+
+    [Theory]
+    [InlineData("/control/Map/Layout", "{}", false)]
+    [InlineData("/control/MAP/SEED", "{}", false)]
+    [InlineData("/control/Logs", "{}", false)]
+    [InlineData("/control/Logs/Status", "{}", false)]
+    [InlineData("/control/Admin/Display", "{\"action\":\"list\"}", false)]
+    [InlineData("/control/Admin/Display", "{\"action\":\"show\",\"key\":\"k\",\"text\":\"hi\"}", true)]
+    [InlineData("/control/Plugins/SlPlayer", "{\"action\":\"status\"}", false)]
+    [InlineData("/control/Plugins/SlPlayer", "{\"action\":\"play\"}", true)]
+    [InlineData("/control/Map/Facility", "{\"action\":\"doors\"}", true)]
+    [InlineData("/control/Reports", "{\"action\":\"list\"}", false)]
+    [InlineData("/control/Reports", "{\"action\":\"handle\"}", true)]
+    public void IsWriteOperation_HandlesMixedCasePathsConsistentlyWithAclMatching(
+        string path, string body, bool expectedWrite)
+    {
+        Assert.Equal(expectedWrite, EndpointAcl.IsWriteOperation(path, body, scpsl15: true));
+        Assert.True(EndpointAcl.IsCanonicalAclPath(path));
+
+        var dutyGrants = EndpointAcl.MergeEffective("duty", null, null);
+        if (path.StartsWith("/control/map/", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Equal(!expectedWrite, EndpointAcl.IsAllowed(dutyGrants, path, expectedWrite));
+        }
+    }
+
+    [Theory]
+    [InlineData("sldataapi apikey create test duty", true)]
+    [InlineData(".SLDA apikey list", true)]
+    [InlineData("  \"sldataapi\"  cert show", true)]
+    [InlineData("wrapper_cmd\t/slda\nstatus", true)]
+    [InlineData("broadcast hello world", false)]
+    [InlineData("sldataapi_other status", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void RemoteCommandGuard_BlocksManagementCliVariants(string? command, bool expectedBlocked)
+    {
+        Assert.Equal(expectedBlocked, RemoteCommandGuard.IsManagementCommand(command));
+    }
 }

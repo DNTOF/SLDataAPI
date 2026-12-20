@@ -104,31 +104,29 @@ public static class DntofDetector
 
         var result = new SlPlayerInfo { present = true };
 
-        object? controller = plugin.GetType().GetProperty("Controller")?.GetValue(plugin);
+        object? controller = SafeGetProp(plugin, "Controller");
         if (controller == null) return result;
 
-        Type ctType = controller.GetType();
-
-        object? sourceModeObj = ctType.GetProperty("SourceMode")?.GetValue(controller);
+        object? sourceModeObj = SafeGetProp(controller, "SourceMode");
         string sourceMode = sourceModeObj?.ToString() ?? "";
         if (sourceMode == "Remote")
         {
             result.source_mode = "remote";
-            result.remote_url = ctType.GetProperty("RemoteSourceUrl")?.GetValue(controller) as string;
+            result.remote_url = SanitizeRemoteSourceUrl(SafeGetProp(controller, "RemoteSourceUrl") as string);
         }
         else
         {
             result.source_mode = "local";
         }
 
-        object? currentPlayer = ctType.GetProperty("CurrentPlayer")?.GetValue(controller);
-        int currentIndex = ctType.GetProperty("CurrentIndex")?.GetValue(controller) is int idx ? idx : -1;
-        IList? playlist = ctType.GetProperty("Playlist")?.GetValue(controller) as IList;
+        object? currentPlayer = SafeGetProp(controller, "CurrentPlayer");
+        int currentIndex = SafeGetProp(controller, "CurrentIndex") is int idx ? idx : -1;
+        IList? playlist = SafeGetProp(controller, "Playlist") as IList;
 
         if (currentPlayer != null && currentIndex >= 0 && playlist != null && currentIndex < playlist.Count)
         {
             object? song = playlist[currentIndex];
-            result.now_playing = song?.GetType().GetProperty("DisplayName")?.GetValue(song) as string;
+            result.now_playing = SafeGetProp(song, "DisplayName") as string;
         }
 
         return result;
@@ -142,44 +140,47 @@ public static class DntofDetector
         if (plugin == null) return null;
 
         var result = new OmegaWarheadInfo { present = true };
-        Type pluginType = plugin.GetType();
 
         // ---- 硬币（放射性元素）拾取者 ----
-        object? elementHolders = pluginType.GetProperty("ElementHolders")?.GetValue(plugin);
+        object? elementHolders = SafeGetProp(plugin, "ElementHolders");
         if (elementHolders is IEnumerable holderEnum)
         {
             foreach (object? kv in holderEnum)
             {
-                Type kvType = kv.GetType();
-                object? keyPlayer = kvType.GetProperty("Key")?.GetValue(kv);
-                object? valCount = kvType.GetProperty("Value")?.GetValue(kv);
-                if (keyPlayer == null) continue;
-
-                string? nickname = keyPlayer.GetType().GetProperty("Nickname")?.GetValue(keyPlayer) as string;
-                object? positionObj = keyPlayer.GetType().GetProperty("Position")?.GetValue(keyPlayer);
-
-                result.coin_holders.Add(new CoinHolderInfo
+                if (kv == null) continue;
+                try
                 {
-                    nickname = nickname ?? Localization.B(3),
-                    count = valCount is int c ? c : 0,
-                    position = FormatPosition(positionObj) ?? ""
-                });
+                    object? keyPlayer = SafeGetProp(kv, "Key");
+                    object? valCount = SafeGetProp(kv, "Value");
+                    if (keyPlayer == null) continue;
+
+                    string? nickname = SafeGetProp(keyPlayer, "Nickname") as string;
+                    object? positionObj = SafeGetProp(keyPlayer, "Position");
+
+                    result.coin_holders.Add(new CoinHolderInfo
+                    {
+                        nickname = nickname ?? Localization.B(3),
+                        count = valCount is int c ? c : 0,
+                        position = FormatPosition(positionObj) ?? ""
+                    });
+                }
+                catch { /* 单条目反射失败不中断其余拾取者与倒计时探测 */ }
             }
         }
 
         // ---- 控制器持有人 + 倒计时 ----
-        object? sessionManager = pluginType.GetProperty("SessionManager")?.GetValue(plugin);
-        object? activeSession = sessionManager?.GetType().GetProperty("ActiveSession")?.GetValue(sessionManager);
+        object? sessionManager = SafeGetProp(plugin, "SessionManager");
+        object? activeSession = SafeGetProp(sessionManager, "ActiveSession");
 
         if (activeSession != null)
         {
-            object? operatorPlayer = activeSession.GetType().GetProperty("Operator")?.GetValue(activeSession);
-            object? stateObj = activeSession.GetType().GetProperty("State")?.GetValue(activeSession);
-            object? remainingObj = activeSession.GetType().GetProperty("RemainingTime")?.GetValue(activeSession);
+            object? operatorPlayer = SafeGetProp(activeSession, "Operator");
+            object? stateObj = SafeGetProp(activeSession, "State");
+            object? remainingObj = SafeGetProp(activeSession, "RemainingTime");
 
-            result.controller_holder = operatorPlayer?.GetType().GetProperty("Nickname")?.GetValue(operatorPlayer) as string;
+            result.controller_holder = SafeGetProp(operatorPlayer, "Nickname") as string;
             result.phase = TranslatePhase(stateObj?.ToString());
-            result.countdown = remainingObj is float f ? (int)f : (int?)null;
+            result.countdown = ParseCountdownSeconds(remainingObj);
         }
         else if (result.coin_holders.Count > 0)
         {
@@ -192,6 +193,48 @@ public static class DntofDetector
 
         return result;
     }
+
+    /// <summary>剥离远程媒体 URL 中的凭据（userinfo）与查询参数/片段，防止密钥或签名令牌泄露给数据口客户端。</summary>
+    internal static string? SanitizeRemoteSourceUrl(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl))
+            return rawUrl;
+
+        string trimmed = rawUrl!.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri))
+            return null;
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        string port = uri.IsDefaultPort ? "" : ":" + uri.Port;
+        return uri.Scheme + "://" + uri.Host + port + uri.AbsolutePath;
+    }
+
+    private static object? SafeGetProp(object? target, string propertyName)
+    {
+        if (target == null) return null;
+        try
+        {
+            var prop = target.GetType().GetProperty(propertyName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            if (prop == null || !prop.CanRead || prop.GetIndexParameters().Length != 0)
+                return null;
+            return prop.GetValue(target);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int? ParseCountdownSeconds(object? remainingObj) => remainingObj switch
+    {
+        float f when !float.IsNaN(f) && !float.IsInfinity(f) => (int)f,
+        double d when !double.IsNaN(d) && !double.IsInfinity(d) => (int)d,
+        int i => i,
+        _ => null,
+    };
 
     private static string? FormatPosition(object? positionObj)
     {

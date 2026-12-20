@@ -37,24 +37,67 @@ public static class FileService
     // 写文件互斥，避免并发 POST 写同一文件交错
     private static readonly object WriteLock = new object();
 
+    private static readonly string[] UnixProtectedRoots =
+    {
+        "/etc", "/proc", "/sys", "/dev", "/boot", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/root",
+    };
+
     private static string? windowsDirCache;
 
     /// <summary>Windows 系统目录（C:\Windows）—— 禁止任何写入。</summary>
     private static string WindowsDir()
     {
         if (windowsDirCache != null) return windowsDirCache;
+        if (!PathPermissionHardener.IsWindowsPlatform())
+        {
+            windowsDirCache = "";
+            return windowsDirCache;
+        }
         // SpecialFolder.System = C:\Windows\System32，取其父目录 = C:\Windows
         string sys = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        if (string.IsNullOrWhiteSpace(sys))
+        {
+            windowsDirCache = "";
+            return windowsDirCache;
+        }
         windowsDirCache = Directory.GetParent(sys)?.FullName ?? sys;
         return windowsDirCache;
     }
 
     private static bool IsWindowsDir(string fullPath)
     {
+        if (string.IsNullOrWhiteSpace(fullPath))
+            return false;
+
+        if (!PathPermissionHardener.IsWindowsPlatform())
+            return IsUnixSystemDir(fullPath);
+
         string win = WindowsDir();
+        if (string.IsNullOrEmpty(win))
+            return false;
         string prefix = win.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         return fullPath.Equals(win, StringComparison.OrdinalIgnoreCase) ||
                fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsUnixSystemDir(string fullPath)
+    {
+        string norm = fullPath.TrimEnd('/');
+        string? real = AuditFileGuard.TryResolveRealPath(norm);
+        return MatchesUnixProtectedRoot(norm) ||
+               (!string.IsNullOrEmpty(real) && MatchesUnixProtectedRoot(real!.TrimEnd('/')));
+    }
+
+    private static bool MatchesUnixProtectedRoot(string normPath)
+    {
+        for (int i = 0; i < UnixProtectedRoots.Length; i++)
+        {
+            string r = UnixProtectedRoots[i];
+            if (normPath.Equals(r, StringComparison.Ordinal) ||
+                normPath.StartsWith(r + "/", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     private static string? gameDataDirCache;
@@ -409,12 +452,22 @@ public static class FileService
 
         lock (WriteLock)
         {
-            string tmp = full + ".sldtmp";
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(full))
+                throw new InvalidOperationException(Localization.SymlinkForbidden);
+            string tmp = Path.Combine(
+                dir ?? Path.GetDirectoryName(full) ?? "",
+                "." + Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N") + ".sldtmp");
             if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(tmp))
                 throw new InvalidOperationException(Localization.SymlinkForbidden);
             try
             {
-                File.WriteAllBytes(tmp, bytes);
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
+                }
+                if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(full))
+                    throw new InvalidOperationException(Localization.SymlinkForbidden);
                 if (File.Exists(full))
                     File.Replace(tmp, full, null);
                 else

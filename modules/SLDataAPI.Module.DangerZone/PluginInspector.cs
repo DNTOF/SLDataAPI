@@ -172,6 +172,7 @@ public static class PluginInspector
 
     public const string SelfAssemblyName = "SLDataAPI";
     public const string SelfFileName = "SLDataAPI.dll";
+    public const string SelfModulePrefix = "SLDataAPI.Module.";
     public const string RestartConfirmKeyword = "RESTART";
     public const int RestartDelaySeconds = 5;
     public const string WsEventRestartScheduled = "server.restart_scheduled";
@@ -334,8 +335,8 @@ public static class PluginInspector
     }
 
     /// <summary>
-    /// 判断是否试图覆盖 SLDataAPI 自身：程序集名等于 <c>SLDataAPI</c>（不区分大小写）、
-    /// 目标文件名等于 <c>SLDataAPI.dll</c>（不区分大小写），或目标路径指向当前插件自身路径。
+    /// 判断是否试图覆盖 SLDataAPI 自身或其官方仓内模块：程序集名等于 <c>SLDataAPI</c> 或以 <c>SLDataAPI.Module.</c> 开头，
+    /// 目标文件名等于 <c>SLDataAPI.dll</c> 或匹配 <c>SLDataAPI.Module.*.dll</c>，或目标路径指向当前插件自身路径。
     /// </summary>
     public static bool IsSelfOverwrite(
         string? assemblyName,
@@ -343,23 +344,32 @@ public static class PluginInspector
         string? targetPath = null,
         string? selfPluginPath = null)
     {
-        if (!string.IsNullOrEmpty(assemblyName) &&
-            string.Equals(assemblyName!.Trim(), SelfAssemblyName, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(assemblyName))
         {
-            return true;
+            string asmTrim = assemblyName!.Trim();
+            if (string.Equals(asmTrim, SelfAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+                asmTrim.StartsWith(SelfModulePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
-        if (!string.IsNullOrEmpty(targetFileName) &&
-            string.Equals(targetFileName!.Trim(), SelfFileName, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(targetFileName))
         {
-            return true;
+            string fileTrim = targetFileName!.Trim();
+            if (string.Equals(fileTrim, SelfFileName, StringComparison.OrdinalIgnoreCase) ||
+                fileTrim.StartsWith(SelfModulePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(targetPath))
         {
             string trimmedTarget = targetPath!.Trim();
             string leaf = Path.GetFileName(trimmedTarget);
-            if (string.Equals(leaf, SelfFileName, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(leaf, SelfFileName, StringComparison.OrdinalIgnoreCase) ||
+                leaf.StartsWith(SelfModulePrefix, StringComparison.OrdinalIgnoreCase))
                 return true;
 
             if (!string.IsNullOrWhiteSpace(selfPluginPath))

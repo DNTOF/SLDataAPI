@@ -167,6 +167,13 @@ public class HttpServer
                             int headEnd = -1;
                             while (headLen < headBuf.Length)
                             {
+                                int remainingHeadMs = RequestDeadlineMs - unchecked(Environment.TickCount - startTick);
+                                if (remainingHeadMs <= 0)
+                                {
+                                    SendJsonPublic(stream, 408, ErrPublic(Localization.TimeoutRequestHeaders, Localization.CodeTimeout));
+                                    return;
+                                }
+                                try { client.ReceiveTimeout = Math.Max(100, remainingHeadMs); } catch { /* 忽略已关闭连接 */ }
                                 int n = stream.Read(headBuf, headLen, headBuf.Length - headLen);
                                 if (n <= 0) break;
                                 headLen += n;
@@ -178,6 +185,7 @@ public class HttpServer
                                     return;
                                 }
                             }
+                            try { client.ReceiveTimeout = 30000; } catch { /* 恢复请求体/派发超时 */ }
                         if (headEnd < 0)
                         {
                             if (headLen == 0)
@@ -267,7 +275,7 @@ public class HttpServer
                                 return;
                             }
 
-                            if (!dz.IsLargeBodyDangerPath(path))
+                            if (!SLDataApiModuleHost.IsLargeBodyDangerPathSafe(path))
                             {
                                 SendJsonPublic(stream, 413, ErrPublic(
                                     Localization.PayloadTooLargeWithLimit(StandardHttpBodyLimitBytes),
@@ -279,20 +287,22 @@ public class HttpServer
                             // 仅在危险区文件写入先通过 control_enabled / transport / auth / POST / DangerZoneGate 后才校验大请求体上限（防止未鉴权内存 DoS）
                             if (!TryPrecheckControlGate(stream, remoteIp, method, headers, out var prePrincipal) || prePrincipal == null)
                                 return;
-                            DangerGateResult preGate = dz.EvaluateGate(
+                            DangerGateResult preGate = SLDataApiModuleHost.EvaluateDangerGate(
                                 path, _config, authenticated: true, isNativeTls: isTls, isRoot: prePrincipal.IsRoot);
                             if (!preGate.Allowed)
                             {
-                                dz.RecordGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
+                                SLDataApiModuleHost.TryRecordDangerGateDenial(preGate, prePrincipal.Id, remoteIp, path, "");
                                 LogNoiseService.Warn(remoteIp, "gate:" + preGate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={prePrincipal.Id} template={prePrincipal.Template} tls={isTls} code={preGate.Code} path={path}");
                                 SendJsonPublic(stream, preGate.Status, ErrPublic(preGate.Message, preGate.Code, CodeData(preGate.Code)));
                                 return;
                             }
-                            int maxDangerBody = dz.ClampMaxBodyBytes(_config.DangerMaxBodyBytes);
+                            int maxDangerBody;
+                            try { maxDangerBody = dz.ClampMaxBodyBytes(_config.DangerMaxBodyBytes); }
+                            catch { maxDangerBody = StandardHttpBodyLimitBytes; }
                             if (contentLength > maxDangerBody)
                             {
                                 string tooLargeMsg = Localization.PayloadTooLargeWithLimit(maxDangerBody);
-                                dz.RecordAudit(
+                                SLDataApiModuleHost.TryRecordDangerAudit(
                                     prePrincipal.Id,
                                     remoteIp,
                                     path,
@@ -354,8 +364,17 @@ public class HttpServer
                                 SendJsonPublic(stream, st, body503);
                                 return;
                             }
-                            if (dz.TryHandleHttpUpgrade(client, stream, method, path, query, headers, remoteIp, _config, isTls))
+                            try
+                            {
+                                if (dz.TryHandleHttpUpgrade(client, stream, method, path, query, headers, remoteIp, _config, isTls))
+                                    return;
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Error($"[SLDataAPI][ModuleHost] DangerZone WS 升级异常（已隔离）: {ex.Message}");
+                                try { SendJsonPublic(stream, 500, ErrPublic(Localization.InternalError, Localization.CodeInternalError)); } catch { }
                                 return;
+                            }
                         }
 
                         // ---- 回放流式下载（委托 SLDataAPI.Module.Replay）----
@@ -379,8 +398,17 @@ public class HttpServer
                                 SendJsonPublic(stream, st, body503, omitBody: isHead);
                                 return;
                             }
-                            if (rp.TryHandleHttpStream(stream, method, path, query, headers, remoteIp, _config, isTls))
+                            try
+                            {
+                                if (rp.TryHandleHttpStream(stream, method, path, query, headers, remoteIp, _config, isTls))
+                                    return;
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Error($"[SLDataAPI][ModuleHost] Replay 流式下载异常（已隔离）: {ex.Message}");
+                                try { SendJsonPublic(stream, 500, ErrPublic(Localization.InternalError, Localization.CodeInternalError), omitBody: isHead); } catch { }
                                 return;
+                            }
                         }
 
                         Route(stream, remoteIp, method, path, query, headers, body, isTls);
@@ -421,7 +449,7 @@ public class HttpServer
                 if (!TryAuthorizeDataPlaneGet(stream, remoteIp, method, query, headers, "命中统计接口"))
                     return;
 
-                if (SLDataApiModuleHost.TryBridgeExternalRoute(new[] { "hitinf", "dntof.hitinf", "dntof.hitbox11" }, "stats", out int hbStatus, out string hbJson))
+                if (SLDataApiModuleHost.TryBridgeExternalRoute(new[] { "hitinf", "dntof.hitinf", "dntof.hitbox11" }, "stats", query, out int hbStatus, out string hbJson))
                 {
                     SendJsonPublic(stream, hbStatus, EnsureRootLang(hbJson));
                     return;
@@ -464,7 +492,7 @@ public class HttpServer
                 }
 
                 var (st, routeBody) = MainThreadExecutor.RunOnMainThread(
-                    () => PluginEndpointRegistry.HandleRouteOnMainThread(pluginId, routePath),
+                    () => PluginEndpointRegistry.HandleRouteOnMainThread(pluginId, routePath, query),
                     out var routeEx,
                     timeoutMs: PluginEndpointRegistry.RouteTimeoutMs);
 
@@ -522,7 +550,7 @@ public class HttpServer
                         path, _config, authenticated: principal != null, isNativeTls: isTls, isRoot: principal?.IsRoot == true);
                     if (!gate.Allowed)
                     {
-                        SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, principal?.Id, remoteIp, path, body);
+                        SLDataApiModuleHost.TryRecordDangerGateDenial(gate, principal?.Id, remoteIp, path, body);
                         LogNoiseService.Warn(remoteIp, "gate:" + gate.Code, $"[SLDataAPI][Control] 危险区门控拒绝 key={principal?.Id} template={principal?.Template} tls={isTls} code={gate.Code} path={path}");
                         SendJsonPublic(stream, gate.Status, ErrPublic(gate.Message, gate.Code, CodeData(gate.Code)));
                         return;
@@ -530,7 +558,7 @@ public class HttpServer
 
                     if (!ControlRequestBodyNormalizer.TryNormalizeJsonObjectBody(body, out string normalizedDangerBody, out string dangerBodyErr))
                     {
-                        SLDataApiModuleHost.DangerZone?.RecordAudit(principal?.Id, remoteIp, path, body, success: false, status: 400, message: dangerBodyErr);
+                        SLDataApiModuleHost.TryRecordDangerAudit(principal?.Id, remoteIp, path, body, success: false, status: 400, message: dangerBodyErr);
                         SendJsonPublic(stream, 400, ErrPublic(dangerBodyErr, Localization.CodeBadRequest));
                         return;
                     }

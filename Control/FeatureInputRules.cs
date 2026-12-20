@@ -183,7 +183,7 @@ public static class FeatureInputRules
         actionPath = "";
         invalidSegmentChars = false;
         if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(prefix) ||
-            !path!.StartsWith(prefix, StringComparison.Ordinal))
+            !path!.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             return false;
 
         string rest = path.Substring(prefix.Length);

@@ -127,6 +127,18 @@ public static class TerminalAuditLogger
                     PathPermissionHardener.TryHardenDirectory(dir);
                 }
 
+                if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(fullPath))
+                {
+                    error = "refusing to append to symbolic link audit file";
+                    return false;
+                }
+
+                if (!File.Exists(fullPath))
+                {
+                    try { PathPermissionHardener.CreateHardenedEmptySensitiveFile(fullPath); }
+                    catch { /* 权限收紧尽力而为，不阻断审计落盘 */ }
+                }
+
                 using (var fs = new FileStream(fullPath, FileMode.Append, FileAccess.Write, FileShare.Read))
                 {
                     fs.Write(bytes, 0, bytes.Length);

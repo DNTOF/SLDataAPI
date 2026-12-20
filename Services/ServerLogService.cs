@@ -94,7 +94,7 @@ public static class ServerLogService
             }
             foreach (string f in found)
             {
-                if (AuditFileGuard.IsProtected(f))
+                if (AuditFileGuard.IsProtected(f) || PathPermissionHardener.IsSymbolicLinkOrReparsePoint(f))
                     continue;
                 try
                 {
@@ -157,15 +157,28 @@ public static class ServerLogService
                 !string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException(Localization.BF(102, ext));
 
-            bool inside = GetLogDirs().Any(dir =>
+            string? matchedRoot = null;
+            foreach (string dir in GetLogDirs())
             {
                 string rootTrim;
                 try { rootTrim = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar); }
-                catch { return false; }
-                return IsPathInsideRoot(rootTrim, full);
-            });
-            if (!inside)
+                catch { continue; }
+                if (IsPathInsideRoot(rootTrim, full))
+                {
+                    matchedRoot = rootTrim;
+                    break;
+                }
+            }
+            if (matchedRoot == null)
                 throw new ArgumentException(Localization.B(100));
+
+            string relFromRoot = full.Length > matchedRoot.Length
+                ? full.Substring(matchedRoot.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : "";
+            if (AuditFileGuard.HasWindowsShortNameSegment(relFromRoot))
+                throw new ProtectedAuditFileException(Localization.ProtectedAuditFileForbidden);
+
+            EnsureNoSymlinkSegments(matchedRoot, full);
 
             if (!File.Exists(full))
                 throw new ArgumentException(Localization.BF(103,
@@ -324,7 +337,7 @@ public static class ServerLogService
 
             foreach (string f in files)
             {
-                if (AuditFileGuard.IsProtected(f))
+                if (AuditFileGuard.IsProtected(f) || PathPermissionHardener.IsSymbolicLinkOrReparsePoint(f))
                     continue;
                 try
                 {
@@ -340,6 +353,35 @@ public static class ServerLogService
         }
 
         return latest;
+    }
+
+    /// <summary>逐级校验从日志根目录之下到目标文件不存在任何符号链接或重解析点（防止日志目录内符号链接逃逸读取任意 .log/.txt）。</summary>
+    internal static void EnsureNoSymlinkSegments(string rootNoTrailingSep, string fullPath)
+    {
+        char sep = Path.DirectorySeparatorChar;
+        string normRoot = TrimTrailingSeparatorPreservingRoot(rootNoTrailingSep, sep);
+        string normFull = TrimTrailingSeparatorPreservingRoot(fullPath, sep);
+        if (normFull.Length <= normRoot.Length)
+            return;
+
+        int start = normRoot[normRoot.Length - 1] == sep ? normRoot.Length : normRoot.Length + 1;
+        int idx = start;
+        while (idx < normFull.Length)
+        {
+            while (idx < normFull.Length && normFull[idx] == sep)
+                idx++;
+            if (idx >= normFull.Length)
+                break;
+
+            int nextSep = normFull.IndexOf(sep, idx);
+            string segmentPath = nextSep < 0 ? normFull : normFull.Substring(0, nextSep);
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(segmentPath))
+                throw new InvalidOperationException(Localization.SymlinkForbidden);
+
+            if (nextSep < 0)
+                break;
+            idx = nextSep + 1;
+        }
     }
 
     /// <summary>

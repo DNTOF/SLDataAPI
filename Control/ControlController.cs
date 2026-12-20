@@ -54,6 +54,9 @@ public static partial class ControlController
         bool dangerGatePassed = !isDanger;
         try
         {
+            if (Plugin.Instance?.Config is { ControlEnabled: false })
+                return (404, Json(false, Localization.B(42), code: Localization.CodeNotFound));
+
             // 纵深防御：任何通向危险区路径的调用都再次校验 DangerZoneGate（原生 TLS + danger_zone_enabled + root Key）
             if (isDanger)
             {
@@ -67,7 +70,7 @@ public static partial class ControlController
                     path, Plugin.Instance?.Config, !string.IsNullOrEmpty(actor), isTls, isRoot);
                 if (!gate.Allowed)
                 {
-                    SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, actor, remoteAddress, path, body);
+                    SLDataApiModuleHost.TryRecordDangerGateDenial(gate, actor, remoteAddress, path, body);
                     return ErrCode(gate.Status, gate.Message, gate.Code);
                 }
                 dangerGatePassed = true;
@@ -128,7 +131,7 @@ public static partial class ControlController
                 // 文件管理（含 file_root_ws 分块读写与 stat）：委托 SLDataAPI.Module.DangerZone，未加载返回 503 module_not_loaded
                 _ when SLDataApiModuleHost.IsFileManagementPath(normalizedPath) => DispatchModuleControl("SLDataAPI.Module.DangerZone", SLDataApiModuleHost.DangerZone is { } fileMod ? fileMod.TryHandleControl : null, normalizedPath, path, body, actor, remoteAddress, isTls),
                 // adapted_plugin_actions：适配插件写 / 动作路由
-                _ when path.StartsWith(AdaptedActionPrefix, StringComparison.Ordinal) => AdaptedPluginAction(path, body, actor),
+                _ when normalizedPath.StartsWith(AdaptedActionPrefix, StringComparison.Ordinal) => AdaptedPluginAction(path, body, actor),
                 _ => (404, Json(false, Localization.B(157), code: Localization.CodeNotFound)),
             };
 
@@ -138,7 +141,7 @@ public static partial class ControlController
             {
                 Log.Error($"[SLDataAPI][Control] 端点 {path} 返回了无效结果 (status={status})——内部错误未正确传播，已兜底为 500");
                 if (isDanger && dangerGatePassed)
-                    SLDataApiModuleHost.DangerZone?.RecordAudit(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
+                    SLDataApiModuleHost.TryRecordDangerAudit(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
                 return (500, Json(false, Localization.InternalError, code: Localization.CodeInternalError));
             }
 
@@ -151,7 +154,7 @@ public static partial class ControlController
             if (isDanger)
             {
                 bool ok = status >= 200 && status < 300;
-                SLDataApiModuleHost.DangerZone?.RecordAudit(actor, remoteAddress, path, body, ok, status, TryExtractJsonMessage(json));
+                SLDataApiModuleHost.TryRecordDangerAudit(actor, remoteAddress, path, body, ok, status, TryExtractJsonMessage(json));
             }
             else if (!IsReadOnlyOperation(path, body))
             {
@@ -165,7 +168,7 @@ public static partial class ControlController
         {
             Log.Error($"[SLDataAPI][Control] 顶层异常: {ex}");
             if (isDanger && dangerGatePassed)
-                SLDataApiModuleHost.DangerZone?.RecordAudit(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
+                SLDataApiModuleHost.TryRecordDangerAudit(actor, remoteAddress, path, body, success: false, status: 500, message: Localization.InternalError);
             // 不向客户端回显异常细节（可能含服务器路径等敏感信息），细节只进服务器日志
             return (500, Json(false, Localization.InternalError, code: Localization.CodeInternalError));
         }

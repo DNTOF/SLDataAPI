@@ -145,11 +145,12 @@ public sealed class UpdateBoundaryAndInstallTests : IDisposable
         Assert.True(UpdateCheckLogic.TryExtractAssetSha256(asset, out string extracted));
         Assert.Equal(validHash, extracted);
 
-        // 缺失或 null digest 允许兼容旧 Release
-        Assert.True(UpdateCheckLogic.TryExtractAssetSha256(JObject.Parse("{\"name\":\"a.dll\"}"), out string empty1));
+        // 缺失或 null/空 digest 必须 fail-closed 返回 false
+        Assert.False(UpdateCheckLogic.TryExtractAssetSha256(JObject.Parse("{\"name\":\"a.dll\"}"), out string empty1));
         Assert.Equal("", empty1);
-        Assert.True(UpdateCheckLogic.TryExtractAssetSha256(JObject.Parse("{\"digest\":null}"), out string empty2));
+        Assert.False(UpdateCheckLogic.TryExtractAssetSha256(JObject.Parse("{\"digest\":null}"), out string empty2));
         Assert.Equal("", empty2);
+        Assert.False(UpdateCheckLogic.TryExtractAssetSha256(JObject.Parse("{\"digest\":\"\"}"), out _));
 
         // 非法 digest 必须 fail-closed 返回 false
         Assert.False(UpdateCheckLogic.TryExtractAssetSha256(JObject.Parse("{\"digest\":\"md5:1234\"}"), out _));
@@ -161,7 +162,8 @@ public sealed class UpdateBoundaryAndInstallTests : IDisposable
         string actual = UpdateCheckLogic.ComputeSha256Hex(sample);
         Assert.True(UpdateCheckLogic.VerifySha256IfExpected(sample, actual, out _));
         Assert.True(UpdateCheckLogic.VerifySha256IfExpected(sample, actual.ToUpperInvariant(), out _));
-        Assert.True(UpdateCheckLogic.VerifySha256IfExpected(sample, null, out _));
+        Assert.False(UpdateCheckLogic.VerifySha256IfExpected(sample, null, out _));
+        Assert.False(UpdateCheckLogic.VerifySha256IfExpected(sample, "", out _));
         Assert.False(UpdateCheckLogic.VerifySha256IfExpected(sample, new string('0', 64), out _));
         Assert.False(UpdateCheckLogic.VerifySha256IfExpected(sample, "not-hex", out _));
     }
@@ -176,6 +178,7 @@ public sealed class UpdateBoundaryAndInstallTests : IDisposable
     [InlineData("https://user:pass@github.com/SLDataAPI.dll", false)]
     [InlineData("https://127.0.0.1/SLDataAPI.dll", false)]
     [InlineData("https://[::1]/SLDataAPI.dll", false)]
+    [InlineData("https://github.com:8443/DNTOF/SLDataAPI/releases/download/v2.7.0/SLDataAPI.dll", false)]
     [InlineData("https://github.com/path with space", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
@@ -296,26 +299,31 @@ public sealed class UpdateBoundaryAndInstallTests : IDisposable
             new byte[] { 1, 2, 3 }, targetPath, Path.Combine(_tempDir, "..", "escape.dll"),
             "SLDataAPI", null, logs.Add));
 
-        // 2. SHA-256 不匹配 → 拒绝且不留 .tmp、不改动原文件
+        // 2. SHA-256 缺失或不匹配 → 拒绝且不留 .tmp、不改动原文件
+        Assert.Equal(PluginDllInstallStatus.Failed, UpdateCheckLogic.VerifyAndInstallPluginDll(
+            Encoding.UTF8.GetBytes("missing-sha"), targetPath, targetPath,
+            "SLDataAPI", null, logs.Add, expectedSha256Hex: null));
         Assert.Equal(PluginDllInstallStatus.Failed, UpdateCheckLogic.VerifyAndInstallPluginDll(
             Encoding.UTF8.GetBytes("tampered"), targetPath, targetPath,
             "SLDataAPI", null, logs.Add, expectedSha256Hex: new string('0', 64)));
-        Assert.False(File.Exists(targetPath + ".tmp"));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
         Assert.Equal(originalContent, File.ReadAllBytes(targetPath));
 
-        // 3. 非法 PE 字节 → 拒绝并清理 .tmp
+        // 3. 非法 PE 字节（即使提供正确 SHA-256）→ 拒绝并清理 .tmp
+        byte[] notPe = Encoding.UTF8.GetBytes("not-a-pe-assembly");
         Assert.Equal(PluginDllInstallStatus.Failed, UpdateCheckLogic.VerifyAndInstallPluginDll(
-            Encoding.UTF8.GetBytes("not-a-pe-assembly"), targetPath, targetPath,
-            "SLDataAPI", null, logs.Add));
-        Assert.False(File.Exists(targetPath + ".tmp"));
+            notPe, targetPath, targetPath,
+            "SLDataAPI", null, logs.Add, expectedSha256Hex: UpdateCheckLogic.ComputeSha256Hex(notPe)));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
         Assert.Equal(originalContent, File.ReadAllBytes(targetPath));
 
         // 4. 合法 .NET 程序集但名称不匹配 / 无正式签名令牌 → 拒绝并清理 .tmp
         byte[] realTestDll = File.ReadAllBytes(typeof(UpdateBoundaryAndInstallTests).Assembly.Location);
+        string realTestSha = UpdateCheckLogic.ComputeSha256Hex(realTestDll);
         Assert.Equal(PluginDllInstallStatus.Failed, UpdateCheckLogic.VerifyAndInstallPluginDll(
             realTestDll, targetPath, targetPath,
-            "SLDataAPI", null, logs.Add));
-        Assert.False(File.Exists(targetPath + ".tmp"));
+            "SLDataAPI", null, logs.Add, expectedSha256Hex: realTestSha));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
         Assert.Equal(originalContent, File.ReadAllBytes(targetPath));
 
         // 名称一致但不是正式公钥令牌 → 拒绝并清理 .tmp
@@ -326,13 +334,78 @@ public sealed class UpdateBoundaryAndInstallTests : IDisposable
             StrongNameVerifier.VerifyOverride = _ => StrongNameVerifyStatus.Verified;
             Assert.Equal(PluginDllInstallStatus.Failed, UpdateCheckLogic.VerifyAndInstallPluginDll(
                 realTestDll, targetPath, targetPath,
-                testAsmName, null, logs.Add));
+                testAsmName, null, logs.Add, expectedSha256Hex: realTestSha));
         }
         finally
         {
             StrongNameVerifier.VerifyOverride = prevOverride;
         }
-        Assert.False(File.Exists(targetPath + ".tmp"));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
         Assert.Equal(originalContent, File.ReadAllBytes(targetPath));
+    }
+
+    private sealed class TruncatedLengthContent : HttpContent
+    {
+        private readonly byte[] _actualBytes;
+        private readonly long _declaredLength;
+
+        public TruncatedLengthContent(byte[] actualBytes, long declaredLength)
+        {
+            _actualBytes = actualBytes;
+            _declaredLength = declaredLength;
+            Headers.ContentLength = declaredLength;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(_actualBytes, 0, _actualBytes.Length);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _declaredLength;
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task DownloadDllBoundedAsync_RejectsTruncatedContentLengthStream()
+    {
+        var logs = new List<string>();
+        using var http = new HttpClient(new StubHttpHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new TruncatedLengthContent(Encoding.UTF8.GetBytes("short"), declaredLength: 100),
+            })));
+
+        byte[]? data = await UpdateCheckLogic.DownloadDllBoundedAsync(
+            http, "https://github.com/DNTOF/SLDataAPI/releases/download/v2.7.0/SLDataAPI.dll", 1024, logs.Add);
+        Assert.Null(data);
+        Assert.NotEmpty(logs);
+    }
+
+    [Fact]
+    public void VerifyAndInstallPluginDll_RejectsSymlinkTargetPath()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        string outsideTarget = Path.Combine(_tempDir, "outside.dll");
+        File.WriteAllBytes(outsideTarget, Encoding.UTF8.GetBytes("keep-outside"));
+        string symlinkTarget = Path.Combine(_tempDir, "SLDataAPI.dll");
+        File.CreateSymbolicLink(symlinkTarget, outsideTarget);
+
+        byte[] sample = Encoding.UTF8.GetBytes("payload");
+        var logs = new List<string>();
+        var status = UpdateCheckLogic.VerifyAndInstallPluginDll(
+            sample,
+            outsideTarget,
+            symlinkTarget,
+            "SLDataAPI",
+            null,
+            logs.Add,
+            expectedSha256Hex: UpdateCheckLogic.ComputeSha256Hex(sample));
+
+        Assert.Equal(PluginDllInstallStatus.Failed, status);
+        Assert.Equal("keep-outside", File.ReadAllText(outsideTarget));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
     }
 }

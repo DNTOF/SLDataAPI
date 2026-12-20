@@ -184,6 +184,19 @@ public static class WsTerminalService
         }
     }
 
+    /// <summary>断开全部活跃终端会话（保留清扫器与事件订阅，供配置热重载关闭危险区/终端开关时即时生效）。</summary>
+    public static void DisconnectAll(string reason)
+    {
+        TerminalWsSession[] snapshot;
+        lock (RegistryLock)
+            snapshot = Sessions.ToArray();
+
+        foreach (var s in snapshot)
+        {
+            Task.Run(() => s.EnsureClosed(reason, timedOut: false));
+        }
+    }
+
     /// <summary>插件停用时终止全部活跃终端 WebSocket 会话及其子进程树。</summary>
     public static void ShutdownAll()
     {
@@ -332,9 +345,9 @@ public static class WsTerminalService
             if (_closeTracker.IsClosed)
                 return;
 
-            if (!IsKeyStillValid(nowUtc))
+            if (!IsSessionPolicyStillAllowed(nowUtc))
             {
-                Log.Info($"[SLDataAPI][WsTerminal] 会话 Key 失效，以 1008 断开 session={_sessionId} key={_keyId}");
+                Log.Info($"[SLDataAPI][WsTerminal] 会话 Key 或实时开关/封禁失效，以 1008 断开 session={_sessionId} key={_keyId}");
                 EnsureClosed(TerminalPolicy.ReasonKeyInvalidated, timedOut: false);
                 return;
             }
@@ -357,6 +370,16 @@ public static class WsTerminalService
                 Log.Info($"[SLDataAPI][WsTerminal] 收到 Key 变更通知，Key 已失效并以 1008 断开 session={_sessionId} key={_keyId}");
                 EnsureClosed(TerminalPolicy.ReasonKeyInvalidated, timedOut: false);
             });
+        }
+
+        private bool IsSessionPolicyStillAllowed(DateTime nowUtc)
+        {
+            Config? liveCfg = Plugin.Instance?.Config;
+            if (liveCfg != null && (!liveCfg.ControlEnabled || !liveCfg.DangerZoneEnabled || !liveCfg.DangerTerminalEnabled))
+                return false;
+            if (IpBanService.IsBanned(_remoteIp))
+                return false;
+            return IsKeyStillValid(nowUtc);
         }
 
         private bool IsKeyStillValid(DateTime nowUtc)
@@ -459,16 +482,41 @@ public static class WsTerminalService
 
         private bool HandleClientMessage(string rawJson)
         {
-            if (!IsKeyStillValid(DateTime.UtcNow))
+            if (!IsSessionPolicyStillAllowed(DateTime.UtcNow))
             {
                 EnsureClosed(TerminalPolicy.ReasonKeyInvalidated, timedOut: false);
                 return false;
             }
 
+            if (string.IsNullOrEmpty(rawJson) || rawJson.IndexOf('\0') >= 0)
+            {
+                SendError(Localization.T("消息不是合法 JSON", "Message is not valid JSON"), Localization.CodeBadRequest);
+                return true;
+            }
+
             JObject msg;
             try
             {
-                msg = JObject.Parse(rawJson);
+                using var sr = new StringReader(rawJson);
+                using var jr = new JsonTextReader(sr)
+                {
+                    DateParseHandling = DateParseHandling.None,
+                    MaxDepth = ControlRequestBodyNormalizer.MaxJsonDepth,
+                };
+                if (JToken.Load(jr) is not JObject parsedObj)
+                {
+                    SendError(Localization.T("消息不是合法 JSON", "Message is not valid JSON"), Localization.CodeBadRequest);
+                    return true;
+                }
+                while (jr.Read())
+                {
+                    if (jr.TokenType != JsonToken.Comment)
+                    {
+                        SendError(Localization.T("消息不是合法 JSON", "Message is not valid JSON"), Localization.CodeBadRequest);
+                        return true;
+                    }
+                }
+                msg = parsedObj;
             }
             catch
             {

@@ -30,6 +30,8 @@ public sealed class ModuleHostLifecycleAndRoutingTests : IDisposable
     public void Dispose()
     {
         SLDataApiModuleHost.ShutdownAll();
+        SLDataAPI.Integrations.PluginEndpointRegistry.ResetStubOverrides();
+        MainThreadExecutor.NextErrorFactory = null;
         Localization.SetLanguage("zh-CN");
         Log.Clear();
     }
@@ -547,5 +549,214 @@ public sealed class ModuleHostLifecycleAndRoutingTests : IDisposable
 
         SLDataApiModuleHost.EnqueueWebDavUpload("/tmp/voice_round_100.zip");
         Assert.Equal(new[] { "/tmp/voice_round_100.zip" }, disabledWd.EnqueuedPaths);
+    }
+
+    [Fact]
+    public void TryBridgeExternalRoute_ForwardsQueryMapsInvalidArgument400HandlesTimeout504AndFallsBackCandidates()
+    {
+        string[] candidates = { "hitinf", "dntof.hitinf" };
+
+        // 1. 未加载任何候选插件 -> false (调用方转 503 module_not_loaded)
+        Assert.False(SLDataApiModuleHost.TryBridgeExternalRoute(candidates, "stats", "player_id=10", out _, out _));
+
+        // 2. 第一个候选已注册但无 stats 路由（404），自动回退到第二个候选并透传 query
+        string? seenQuery = null;
+        SLDataAPI.Integrations.PluginEndpointRegistry.TryGetOverride = id => id == "hitinf" || id == "dntof.hitinf";
+        SLDataAPI.Integrations.PluginEndpointRegistry.HandleRouteOverride = (id, route, q) =>
+        {
+            if (id == "hitinf") return (404, "{\"success\":false,\"code\":\"not_found\"}");
+            seenQuery = q;
+            return (200, "{\"success\":true,\"summary\":{\"total_hits\":3}}");
+        };
+
+        Assert.True(SLDataApiModuleHost.TryBridgeExternalRoute(candidates, "stats", "player_id=10&recent=1", out int stOk, out string jsonOk));
+        Assert.Equal(200, stOk);
+        Assert.Equal("player_id=10&recent=1", seenQuery);
+        Assert.Equal(3, JObject.Parse(jsonOk)["summary"]!["total_hits"]!.Value<int>());
+
+        // 3. 插件返回 success=false, code=invalid_argument -> 映射为 HTTP 400
+        SLDataAPI.Integrations.PluginEndpointRegistry.HandleRouteOverride = (_, _, _) =>
+            (200, "{\"success\":false,\"code\":\"invalid_argument\",\"message\":\"bad player_id\"}");
+        Assert.True(SLDataApiModuleHost.TryBridgeExternalRoute(candidates, "stats", "player_id=abc", out int stBad, out string jsonBad));
+        Assert.Equal(400, stBad);
+        Assert.Equal("invalid_argument", JObject.Parse(jsonBad)["code"]!.ToString());
+
+        // 4. 插件路由处理器抛异常 -> 返回 500 不崩溃
+        SLDataAPI.Integrations.PluginEndpointRegistry.HandleRouteOverride = (_, _, _) =>
+            (500, "{\"success\":false,\"code\":\"internal_error\",\"message\":\"route handler error\"}");
+        Assert.True(SLDataApiModuleHost.TryBridgeExternalRoute(candidates, "stats", null, out int stErr, out _));
+        Assert.Equal(500, stErr);
+
+        // 5. 主线程派发超时 -> 返回 504 timeout，不误报 503 module_not_loaded
+        MainThreadExecutor.NextErrorFactory = () => new TimeoutException("main thread timeout");
+        Assert.True(SLDataApiModuleHost.TryBridgeExternalRoute(candidates, "stats", null, out int stTimeout, out string jsonTimeout));
+        Assert.Equal(504, stTimeout);
+        Assert.Equal(Localization.CodeTimeout, JObject.Parse(jsonTimeout)["code"]!.ToString());
+    }
+
+    [Theory]
+    [InlineData("SLDataAPI.Module.DangerZone", "/control/danger/files/list")]
+    [InlineData("SLDataAPI.Module.DangerZone", "/control/danger/status")]
+    [InlineData("SLDataAPI.Module.DangerZone", "/control/files/list")]
+    [InlineData("SLDataAPI.Module.Replay", "/control/danger/replays/list")]
+    [InlineData("SLDataAPI.Module.Replay", "/control/danger/replays/stream")]
+    [InlineData("SLDataAPI.Module.DisplayKit", "/control/admin/display")]
+    [InlineData("SLDataAPI.Module.Map", "/control/map/layout")]
+    [InlineData("SLDataAPI.Module.SlPlayer", "/control/plugins/slplayer")]
+    [InlineData("SLDataAPI.Module.Reports", "/control/reports")]
+    [InlineData("HitINF", "/get_hitbox_stats")]
+    public void BuildModuleNotLoadedResponse_CoversAllDependentModulesAndBilingualMessages(
+        string moduleName, string endpoint)
+    {
+        string prevLang = Localization.Language;
+        try
+        {
+            Localization.SetLanguage("zh-CN");
+            var (stZh, jsonZh) = SLDataApiModuleHost.BuildModuleNotLoadedResponse(moduleName, endpoint);
+            Assert.Equal(503, stZh);
+            var objZh = JObject.Parse(jsonZh);
+            Assert.False(objZh["success"]!.Value<bool>());
+            Assert.Equal(SLDataApiModuleHost.CodeModuleNotLoaded, objZh["code"]!.ToString());
+            Assert.Equal(moduleName, objZh["data"]!["module"]!.ToString());
+            Assert.Equal(endpoint, objZh["data"]!["endpoint"]!.ToString());
+            Assert.Contains(moduleName, objZh["message"]!.ToString());
+
+            Localization.SetLanguage("en");
+            var (stEn, jsonEn) = SLDataApiModuleHost.BuildModuleNotLoadedResponse(moduleName, endpoint);
+            Assert.Equal(503, stEn);
+            var objEn = JObject.Parse(jsonEn);
+            Assert.False(objEn["success"]!.Value<bool>());
+            Assert.Equal(SLDataApiModuleHost.CodeModuleNotLoaded, objEn["code"]!.ToString());
+            Assert.Equal(moduleName, objEn["data"]!["module"]!.ToString());
+            Assert.Equal(endpoint, objEn["data"]!["endpoint"]!.ToString());
+            Assert.Contains(moduleName, objEn["message"]!.ToString());
+            Assert.NotEqual(objZh["message"]!.ToString(), objEn["message"]!.ToString());
+        }
+        finally
+        {
+            Localization.SetLanguage(prevLang);
+        }
+    }
+
+    private sealed class ThrowingGateDangerModule : SLDataApiModuleBase, IDangerZoneModule
+    {
+        public override string Id => "stub.throwing.danger";
+        public override string Name => "Throwing Danger";
+        public bool TryHandleControl(string path, string body, string? actor, string? remoteAddress, bool isTls, out (int status, string json) result) { result = default; return false; }
+        public bool TryHandleHttpUpgrade(TcpClient client, Stream stream, string method, string path, string query, Dictionary<string, string> headers, string remoteIp, Config config, bool isTls) => false;
+        public DangerGateResult EvaluateGate(string path, Config? config, bool authenticated, bool isNativeTls, bool isRoot) => throw new InvalidOperationException("gate boom");
+        public bool IsLargeBodyDangerPath(string? path) => throw new InvalidOperationException("large boom");
+        public int ClampMaxBodyBytes(long configuredBytes) => DangerLimits.ClampBodyBytes(configuredBytes);
+        public void RecordAudit(string? actor, string? remoteIp, string path, string body, bool success, int status, string message) => throw new InvalidOperationException("audit boom");
+        public void RecordGateDenial(DangerGateResult gate, string? actor, string? remoteIp, string path, string body) => throw new InvalidOperationException("denial boom");
+        public void TryProbeAuditRecoveryIfActive() { }
+        public DangerAuditHealthSnapshot GetAuditHealthSnapshot() => DangerAuditHealthSnapshot.Healthy;
+        public string GetTerminalAuditLogPath(Config? config, string configDir) => "";
+        public string GetDangerAuditLogPath(Config? config, string configDir) => "";
+        public string GetDangerUploadIndexPath(string configDir) => "";
+        public string GetPluginStagingDir(string configDir) => "";
+        public DangerZoneBannerInfo GetBannerInfo(Config? config) => new();
+    }
+
+    [Fact]
+    public void ModuleHost_IsolatesThrowingDangerGateAndAudit_AndValidatesCandidateDlls()
+    {
+        Assert.True(SLDataApiModuleHost.Register(new ThrowingGateDangerModule()));
+
+        DangerGateResult gate = SLDataApiModuleHost.EvaluateDangerGate(
+            "/control/danger/files/list", new Config { DangerZoneEnabled = true }, true, true, true);
+        Assert.False(gate.Allowed);
+        Assert.Equal(500, gate.Status);
+        Assert.False(SLDataApiModuleHost.IsLargeBodyDangerPathSafe("/control/danger/files/write"));
+        SLDataApiModuleHost.TryRecordDangerAudit("root", "127.0.0.1", "/control/danger/files/list", "{}", false, 500, "err");
+        SLDataApiModuleHost.TryRecordDangerGateDenial(gate, "root", "127.0.0.1", "/control/danger/files/list", "{}");
+
+        string dir = Path.Combine(Path.GetTempPath(), "sld_modhost_sec_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string rogueDll = Path.Combine(dir, "SLDataAPI.Module.Rogue.dll");
+            File.Copy(typeof(ModuleHostLifecycleAndRoutingTests).Assembly.Location, rogueDll);
+            Assert.False(SLDataApiModuleHost.ValidateCandidateModuleDll(dir, rogueDll, null, out _, out string rogueReason));
+            Assert.Contains("白名单", rogueReason);
+
+            string escapeDll = Path.Combine(dir, "..", "SLDataAPI.Module.Map.dll");
+            Assert.False(SLDataApiModuleHost.ValidateCandidateModuleDll(dir, escapeDll, null, out _, out _));
+
+            if (!OperatingSystem.IsWindows())
+            {
+                string symDll = Path.Combine(dir, "SLDataAPI.Module.Map.dll");
+                File.CreateSymbolicLink(symDll, typeof(ModuleHostLifecycleAndRoutingTests).Assembly.Location);
+                Assert.False(SLDataApiModuleHost.ValidateCandidateModuleDll(dir, symDll, null, out _, out string symReason));
+                Assert.Contains("符号链接", symReason);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void PluginInspector_BlocksOfficialModuleOverwrite_AndTerminalRunnerRejectsNullByte()
+    {
+        Assert.True(PluginInspector.IsSelfOverwrite("SLDataAPI.Module.DangerZone", "SLDataAPI.Module.DangerZone.dll"));
+        Assert.True(PluginInspector.IsSelfOverwrite("OtherName", "SLDataAPI.Module.WebDav.dll"));
+        Assert.True(PluginInspector.IsSelfOverwrite("OtherName", "other.dll", "/plugins/SLDataAPI.Module.Replay.dll"));
+        Assert.False(PluginInspector.IsSelfOverwrite("MyCustomPlugin", "MyCustomPlugin.dll"));
+
+        var settings = new TerminalSettings(
+            enabled: true,
+            shell: "auto",
+            workingDirectory: Path.GetTempPath(),
+            execTimeoutSeconds: 5,
+            idleTimeoutSeconds: 30,
+            maxSessionSeconds: 60,
+            maxSessions: 2,
+            maxOutputBytes: 4096,
+            auditLog: "",
+            defaultConfigDir: null,
+            encoding: "auto");
+
+        bool ok = TerminalRunner.TryExecute(settings, "echo hi\0whoami", 5, out _, out _, out string errCode);
+        Assert.False(ok);
+        Assert.Equal(Localization.CodeInvalidArgument, errCode);
+    }
+
+    [Fact]
+    public void DangerAuditStore_RejectsSymlinkAuditLogTarget()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        string dir = Path.Combine(Path.GetTempPath(), "sld_audit_sym_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string victim = Path.Combine(dir, "victim.txt");
+            File.WriteAllText(victim, "intact");
+            string symAudit = Path.Combine(dir, "danger-audit.log");
+            File.CreateSymbolicLink(symAudit, victim);
+
+            var store = new DangerAuditStore(symAudit, maxRecords: 100);
+            var entry = new DangerAuditEntry
+            {
+                Utc = DateTime.UtcNow,
+                KeyId = "root",
+                Ip = "127.0.0.1",
+                Endpoint = "/control/danger/files/list",
+                Body = "{}",
+                Success = true,
+                Status = 200,
+                Message = "ok",
+            };
+            Assert.False(store.TryAppend(entry, out _));
+            Assert.False(store.TryProbeWritable(out _));
+            Assert.Equal("intact", File.ReadAllText(victim));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 }

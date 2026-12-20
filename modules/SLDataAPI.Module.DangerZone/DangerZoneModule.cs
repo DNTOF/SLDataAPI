@@ -36,6 +36,12 @@ public sealed class DangerZoneModule : SLDataApiModuleBase, IDangerZoneModule
         bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
         TerminalService.Init(after, configDir, announce: !terminalWasOn);
 
+        if (!after.ControlEnabled || !after.DangerZoneEnabled || !after.DangerTerminalEnabled)
+        {
+            WsTerminalService.DisconnectAll(TerminalPolicy.ReasonKeyInvalidated);
+            TerminalRunner.KillAllActiveExecs();
+        }
+
         if (appliedKeys.Contains("danger_zone_enabled") ||
             appliedKeys.Contains("danger_files_enabled") ||
             appliedKeys.Contains("danger_plugins_enabled") ||

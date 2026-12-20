@@ -38,6 +38,9 @@ public sealed class SldataapiParentCommand : ParentCommand
 
     protected override bool ExecuteParent(ArraySegment<string> arguments, ICommandSender sender, out string response)
     {
+        if (SLDataAPI.Auth.RemoteCommandGuard.RejectIfRemote(out response))
+            return false;
+
         response = "用法: sldataapi apikey <create|create-root|revoke|list> … | sldataapi cert <show|regen> | sldataapi ipban <list|unban <ip>|clear> | sldataapi setting [fetch|force]\n" +
                    I18nHint + "\n" + DangerZoneHint;
         return false;

@@ -509,7 +509,7 @@ public static class Localization
         }
     }
 
-    private static PackedData? _packed;
+    private static volatile PackedData? _packed;
     private static readonly object PackedLock = new();
 
     private static string Unesc(string s) => s.Replace('\x01', '\n').Replace('\x02', '\r').Replace('\x03', '\t');

@@ -34,13 +34,21 @@ namespace SLDataAPI
 namespace SLDataAPI.Services
 {
     /// <summary>
-    /// 测试用主线程派发桩：直接同步执行委托。
+    /// 测试用主线程派发桩：直接同步执行委托，并支持按需注入超时/异常用于桥接失败路径单测。
     /// </summary>
     public static class MainThreadExecutor
     {
+        public static Func<Exception?>? NextErrorFactory { get; set; }
+
         public static T RunOnMainThread<T>(Func<T> func, out Exception error, int timeoutMs = 5000)
         {
             _ = timeoutMs;
+            Exception? injected = NextErrorFactory?.Invoke();
+            if (injected != null)
+            {
+                error = injected;
+                return default!;
+            }
             try
             {
                 error = null!;
@@ -62,11 +70,21 @@ namespace SLDataAPI.Integrations
     /// </summary>
     public static class PluginEndpointRegistry
     {
+        public const int RouteTimeoutMs = 3000;
+
+        public static Func<string, bool>? TryGetOverride { get; set; }
+        public static Func<string, string, string?, (int status, string json)>? HandleRouteOverride { get; set; }
+
+        public static void ResetStubOverrides()
+        {
+            TryGetOverride = null;
+            HandleRouteOverride = null;
+        }
+
         public static bool TryGet(string id, out object? info)
         {
-            _ = id;
             info = null;
-            return false;
+            return TryGetOverride != null && TryGetOverride(id);
         }
 
         public static (int status, string? json) HandleActionOnMainThread(
@@ -84,10 +102,10 @@ namespace SLDataAPI.Integrations
             return (0, null);
         }
 
-        public static (int status, string json) HandleRouteOnMainThread(string pluginId, string routePath)
+        public static (int status, string json) HandleRouteOnMainThread(string pluginId, string routePath, string? query = null)
         {
-            _ = pluginId;
-            _ = routePath;
+            if (HandleRouteOverride != null)
+                return HandleRouteOverride(pluginId, routePath, query);
             return (0, "");
         }
     }

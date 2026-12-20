@@ -7,6 +7,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using SLDataAPI.Auth;
 using SLDataAPI.Services;
@@ -193,21 +196,22 @@ public static class ControlAuth
     }
 
     /// <summary>
-    /// 常量时间字符串比较，避免攻击者通过响应耗时差异逐字节猜出 token。
+    /// 常量时间字符串比较：先用 SHA-256 映射为固定 32 字节摘要再做全字节异或累积，
+    /// 同时消除逐字节内容与配置口令长度的时序差异。
     /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
     public static bool SecureEquals(string a, string b)
     {
         a ??= string.Empty;
         b ??= string.Empty;
 
-        int diff = a.Length ^ b.Length;
-        int max = Math.Max(a.Length, b.Length);
-        for (int i = 0; i < max; i++)
-        {
-            char ca = i < a.Length ? a[i] : '\0';
-            char cb = i < b.Length ? b[i] : '\0';
-            diff |= ca ^ cb;
-        }
+        using var sha = SHA256.Create();
+        byte[] ha = sha.ComputeHash(Encoding.UTF8.GetBytes(a));
+        byte[] hb = sha.ComputeHash(Encoding.UTF8.GetBytes(b));
+
+        int diff = ha.Length ^ hb.Length;
+        for (int i = 0; i < ha.Length && i < hb.Length; i++)
+            diff |= ha[i] ^ hb[i];
 
         return diff == 0;
     }

@@ -137,6 +137,13 @@ public static class TerminalRunner
             return false;
         }
 
+        if (command.IndexOf('\0') >= 0)
+        {
+            errorMessage = Localization.T("command 不得包含空字节", "command must not contain null bytes");
+            errorCode = Localization.CodeInvalidArgument;
+            return false;
+        }
+
         if (!TryResolveWorkingDirectory(settings.WorkingDirectory, out string workDir, out errorMessage))
         {
             errorCode = Localization.CodeInvalidArgument;
@@ -426,9 +433,13 @@ public static class TerminalRunner
     {
         try
         {
+            string sysDir = Environment.SystemDirectory;
+            string taskkill = !string.IsNullOrWhiteSpace(sysDir)
+                ? Path.Combine(sysDir, "taskkill.exe")
+                : "taskkill.exe";
             var psi = new ProcessStartInfo
             {
-                FileName = "taskkill.exe",
+                FileName = taskkill,
                 Arguments = "/PID " + pid.ToString(CultureInfo.InvariantCulture) + " /T /F",
                 UseShellExecute = false,
                 CreateNoWindow = true,

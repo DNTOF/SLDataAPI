@@ -299,6 +299,18 @@ public sealed class DangerAuditStore
                     PathPermissionHardener.TryHardenDirectory(dir);
                 }
 
+                if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(_filePath))
+                {
+                    error = "refusing to append to symbolic link audit file";
+                    return false;
+                }
+
+                if (!File.Exists(_filePath))
+                {
+                    try { PathPermissionHardener.CreateHardenedEmptySensitiveFile(_filePath); }
+                    catch { /* 权限收紧尽力而为，不阻断审计落盘 */ }
+                }
+
                 using (var fs = new FileStream(_filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
                 {
                     fs.Write(bytes, 0, bytes.Length);
@@ -346,6 +358,12 @@ public sealed class DangerAuditStore
                     if (!Directory.Exists(dir))
                         Directory.CreateDirectory(dir);
                     PathPermissionHardener.TryHardenDirectory(dir);
+                }
+
+                if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(_filePath))
+                {
+                    error = "refusing to probe symbolic link audit file";
+                    return false;
                 }
 
                 using (var fs = new FileStream(_filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
@@ -416,10 +434,12 @@ public sealed class DangerAuditStore
             }
         }
 
-        string tmpPath = _filePath + ".tmp";
+        string tmpPath = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using (var tmpFs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(_filePath))
+                throw new IOException("refusing to trim symbolic link audit file");
+            using (var tmpFs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var sw = new StreamWriter(tmpFs, Utf8NoBom))
             {
                 sw.NewLine = "\n";
@@ -434,6 +454,8 @@ public sealed class DangerAuditStore
             }
             PathPermissionHardener.TryHardenSensitiveFile(tmpPath);
 
+            if (PathPermissionHardener.IsSymbolicLinkOrReparsePoint(_filePath))
+                throw new IOException("refusing to replace symbolic link audit file");
             if (File.Exists(_filePath))
                 File.Replace(tmpPath, _filePath, destinationBackupFileName: null);
             else
@@ -444,7 +466,7 @@ public sealed class DangerAuditStore
         }
         catch
         {
-            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* ignore */ }
+            try { if (!PathPermissionHardener.IsSymbolicLinkOrReparsePoint(tmpPath) && File.Exists(tmpPath)) File.Delete(tmpPath); } catch { /* ignore */ }
             throw;
         }
     }

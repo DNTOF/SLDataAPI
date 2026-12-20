@@ -268,6 +268,26 @@ public static class WsControlService
             s.PushRootSecurityEvent(IpBanPolicy.WsEventIpBanned, data);
     }
 
+    /// <summary>断开当前全部 /ws/control 会话但不停用清扫器或退订事件（供热重载关闭 control_enabled 使用）。</summary>
+    public static void DisconnectAll(int closeCode, string reason)
+    {
+        foreach (var s in SnapshotSessions())
+            s.CloseWithAsync(closeCode, reason);
+    }
+
+    /// <summary>立即断开指定 IP 的所有已建立 /ws/control 会话（供 IP 自动封禁实时生效）。</summary>
+    public static void DisconnectByIp(string? remoteIp, int closeCode, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(remoteIp))
+            return;
+        string targetKey = TrustedProxyPolicy.NormalizeRateLimitKey(remoteIp);
+        foreach (var s in SnapshotSessions())
+        {
+            if (string.Equals(TrustedProxyPolicy.NormalizeRateLimitKey(s.RemoteIp), targetKey, StringComparison.OrdinalIgnoreCase))
+                s.CloseWithAsync(closeCode, reason);
+        }
+    }
+
     /// <summary>插件停用时由 Plugin.Disable 调用：停清扫器、退订密钥变更事件并断开全部会话。</summary>
     public static void ShutdownAll()
     {
@@ -420,10 +440,20 @@ public static class WsControlService
             });
         }
 
-        /// <summary>在 KeysChanged 或定期巡检时复验 Key 有效性；若已吊销/过期/删除/降权，立即以 1008 异步断开。</summary>
+        /// <summary>在 KeysChanged 或定期巡检时复验 Key 与实时开关/封禁状态；失效立即以 1008 异步断开。</summary>
         public void RevalidateOnKeysChanged()
         {
             if (_closed) return;
+            if (!_config.ControlEnabled || !RuntimeSettings.IsWsTransport)
+            {
+                CloseWithAsync(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.B(42));
+                return;
+            }
+            if (IpBanService.IsBanned(_remoteIp))
+            {
+                CloseWithAsync(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.IpBanned);
+                return;
+            }
             if (!TryRevalidatePrincipal(out _, out string invalidReason))
             {
                 LogNoiseService.Warn(_remoteIp, "ws_key_invalidated",
@@ -699,6 +729,12 @@ public static class WsControlService
 
         private void HandleTextMessage(string text)
         {
+            if (text.IndexOf('\0') >= 0)
+            {
+                SendError(Localization.B(231), Localization.CodeBadRequest);
+                return;
+            }
+
             JObject msg;
             try
             {
@@ -713,11 +749,39 @@ public static class WsControlService
                     SendError(Localization.B(231), Localization.CodeBadRequest);
                     return;
                 }
+                while (jr.Read())
+                {
+                    if (jr.TokenType != JsonToken.Comment)
+                    {
+                        SendError(Localization.B(231), Localization.CodeBadRequest);
+                        return;
+                    }
+                }
+                var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (JProperty prop in obj.Properties())
+                {
+                    if (!seenKeys.Add(prop.Name))
+                    {
+                        SendError(Localization.B(231), Localization.CodeBadRequest);
+                        return;
+                    }
+                }
                 msg = obj;
             }
             catch
             {
                 SendError(Localization.B(231), Localization.CodeBadRequest);
+                return;
+            }
+
+            if (!_config.ControlEnabled || !RuntimeSettings.IsWsTransport)
+            {
+                CloseWithAsync(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.B(42));
+                return;
+            }
+            if (IpBanService.IsBanned(_remoteIp))
+            {
+                CloseWithAsync(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.IpBanned);
                 return;
             }
 
@@ -761,8 +825,34 @@ public static class WsControlService
 
         private void HandleCall(JObject msg)
         {
-            string reqId = msg["reqId"]?.ToString() ?? "";
+            JToken? reqIdToken = msg["reqId"];
+            string reqId = "";
+            if (reqIdToken != null && reqIdToken.Type != JTokenType.Null)
+            {
+                if (reqIdToken.Type != JTokenType.String && reqIdToken.Type != JTokenType.Integer)
+                {
+                    SendResult("", ok: false, status: 400, message: Localization.B(231), code: Localization.CodeBadRequest);
+                    return;
+                }
+                reqId = reqIdToken.ToString();
+                if (reqId.Length > 128)
+                {
+                    SendResult("", ok: false, status: 400, message: Localization.B(231), code: Localization.CodeBadRequest);
+                    return;
+                }
+            }
             string path = msg["path"]?.ToString() ?? "";
+
+            if (!_config.ControlEnabled || !RuntimeSettings.IsWsTransport)
+            {
+                CloseWithAsync(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.B(42));
+                return;
+            }
+            if (IpBanService.IsBanned(_remoteIp))
+            {
+                CloseWithAsync(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.IpBanned);
+                return;
+            }
 
             // 每次 call 入口实时复验 Key 状态（吊销/过期/删除/降权）并使用最新权限，绝不沿用建连时缓存的权限
             if (!TryRevalidatePrincipal(out ApiKeyPrincipal? livePrincipal, out string keyInvalidReason) || livePrincipal == null)
@@ -789,77 +879,83 @@ public static class WsControlService
                 return;
             }
 
-            if (!ControlRequestBodyNormalizer.TryNormalizeWsCallBody(msg["body"], out string bodyJson, out string bodyErr))
+            bool dispatched = false;
+            try
             {
-                WsCallGate.Exit(ref _pendingCalls);
-                SendResult(reqId, ok: false, status: 400, message: bodyErr, code: Localization.CodeBadRequest);
-                return;
-            }
-
-            if (SLDataApiModuleHost.IsAuthOnlyPath(path))
-            {
-                // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控
-            }
-            else if (SLDataApiModuleHost.IsDangerZonePath(path))
-            {
-                if (SLDataApiModuleHost.DangerZone == null)
+                if (!ControlRequestBodyNormalizer.TryNormalizeWsCallBody(msg["body"], out string bodyJson, out string bodyErr))
                 {
-                    var (st503, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
-                    WsCallGate.Exit(ref _pendingCalls);
-                    JObject data503 = JObject.Parse(body503);
-                    SendResult(reqId, ok: false, status: st503, message: data503["message"]?.ToString(), data: data503, code: SLDataApiModuleHost.CodeModuleNotLoaded);
+                    SendResult(reqId, ok: false, status: 400, message: bodyErr, code: Localization.CodeBadRequest);
                     return;
                 }
-                DangerGateResult gate = SLDataApiModuleHost.EvaluateDangerGate(
-                    path, _config, authenticated: true, isNativeTls: _isTls, isRoot: livePrincipal.IsRoot);
-                if (!gate.Allowed)
-                {
-                    SLDataApiModuleHost.DangerZone?.RecordGateDenial(gate, livePrincipal.Id, _remoteIp, path, bodyJson);
-                    WsCallGate.Exit(ref _pendingCalls);
-                    SendResult(reqId, ok: false, status: gate.Status, message: gate.Message, code: gate.Code);
-                    return;
-                }
-            }
-            else
-            {
-                bool wantWrite = EndpointAcl.IsWriteOperation(path, bodyJson);
-                if (!livePrincipal.Allows(path, wantWrite))
-                {
-                    WsCallGate.Exit(ref _pendingCalls);
-                    SendResult(reqId, ok: false, status: 403, message: Localization.Forbidden,
-                        code: Localization.CodeForbidden);
-                    return;
-                }
-            }
 
-            string actorId = livePrincipal.Id;
-            // 分发到线程池：读循环不被慢调用（主线程派发最长 5s）阻塞，可继续处理心跳
-            Task.Run(() =>
-            {
-                try
+                if (SLDataApiModuleHost.IsAuthOnlyPath(path))
                 {
-                    var (status, json) = ControlController.Handle(path, bodyJson, actorId, _remoteIp, _isTls);
-                    JToken data;
-                    try { data = JToken.Parse(json); }
-                    catch { data = new JObject(); } // 解析失败兜底为空对象，绝不能是 JValue（索引会抛 InvalidOperationException）
+                    // /control/danger/status 与 /control/whoami：任意已鉴权 Key 可调用，绕过 ACL 与危险区门控
+                }
+                else if (SLDataApiModuleHost.IsDangerZonePath(path))
+                {
+                    if (SLDataApiModuleHost.DangerZone == null)
+                    {
+                        var (st503, body503) = SLDataApiModuleHost.BuildModuleNotLoadedResponse("SLDataAPI.Module.DangerZone", path);
+                        JObject data503 = JObject.Parse(body503);
+                        SendResult(reqId, ok: false, status: st503, message: data503["message"]?.ToString(), data: data503, code: SLDataApiModuleHost.CodeModuleNotLoaded);
+                        return;
+                    }
+                    DangerGateResult gate = SLDataApiModuleHost.EvaluateDangerGate(
+                        path, _config, authenticated: true, isNativeTls: _isTls, isRoot: livePrincipal.IsRoot);
+                    if (!gate.Allowed)
+                    {
+                        SLDataApiModuleHost.TryRecordDangerGateDenial(gate, livePrincipal.Id, _remoteIp, path, bodyJson);
+                        SendResult(reqId, ok: false, status: gate.Status, message: gate.Message, code: gate.Code);
+                        return;
+                    }
+                }
+                else
+                {
+                    bool wantWrite = EndpointAcl.IsWriteOperation(path, bodyJson);
+                    if (!livePrincipal.Allows(path, wantWrite))
+                    {
+                        SendResult(reqId, ok: false, status: 403, message: Localization.Forbidden,
+                            code: Localization.CodeForbidden);
+                        return;
+                    }
+                }
 
-                    // 只有 JObject 才能安全索引 message（JValue/标量索引会抛 "Cannot access child value"）
-                    string? failMessage = status == 200 ? null
-                        : (data is JObject jobj ? jobj["message"]?.ToString() : null);
-                    string? failCode = status == 200 ? null : (data as JObject)?["code"]?.ToString();
-                    SendResult(reqId, status == 200, status, failMessage, data, failCode);
-                }
-                catch (Exception ex)
+                string actorId = livePrincipal.Id;
+                dispatched = true;
+                // 分发到线程池：读循环不被慢调用（主线程派发最长 5s）阻塞，可继续处理心跳
+                Task.Run(() =>
                 {
-                    Log.Error($"[SLDataAPI][WsControl] call 异常 path={path}: {ex}");
-                    SendResult(reqId, ok: false, status: 500, message: Localization.InternalError,
-                        code: Localization.CodeInternalError);
-                }
-                finally
-                {
+                    try
+                    {
+                        var (status, json) = ControlController.Handle(path, bodyJson, actorId, _remoteIp, _isTls);
+                        JToken data;
+                        try { data = JToken.Parse(json); }
+                        catch { data = new JObject(); } // 解析失败兜底为空对象，绝不能是 JValue（索引会抛 InvalidOperationException）
+
+                        // 只有 JObject 才能安全索引 message（JValue/标量索引会抛 "Cannot access child value"）
+                        string? failMessage = status == 200 ? null
+                            : (data is JObject jobj ? jobj["message"]?.ToString() : null);
+                        string? failCode = status == 200 ? null : (data as JObject)?["code"]?.ToString();
+                        SendResult(reqId, status == 200, status, failMessage, data, failCode);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error($"[SLDataAPI][WsControl] call 异常 path={path}: {ex}");
+                        SendResult(reqId, ok: false, status: 500, message: Localization.InternalError,
+                            code: Localization.CodeInternalError);
+                    }
+                    finally
+                    {
+                        WsCallGate.Exit(ref _pendingCalls);
+                    }
+                });
+            }
+            finally
+            {
+                if (!dispatched)
                     WsCallGate.Exit(ref _pendingCalls);
-                }
-            });
+            }
         }
 
         private void SendResult(string reqId, bool ok, int status, string? message = null, JToken? data = null,

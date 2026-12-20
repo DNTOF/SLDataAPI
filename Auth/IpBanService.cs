@@ -54,6 +54,15 @@ public static class IpBanService
 
         try
         {
+            WsControlService.DisconnectByIp(record.Ip, ApiKeySessionPolicy.InvalidatedWsCloseCode, Services.Localization.IpBanned);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"断开被封禁 IP 活跃 WS 会话异常（忽略）: {ex.Message}");
+        }
+
+        try
+        {
             WsControlService.BroadcastIpBanned(IpBanPolicy.BuildWsEventPayload(record));
         }
         catch (Exception ex)

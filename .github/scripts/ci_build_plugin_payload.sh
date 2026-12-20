@@ -18,6 +18,7 @@ if ! command -v dotnet >/dev/null 2>&1; then
 fi
 
 LABAPI_DIR="${LABAPI_DIR:-${RUNNER_TEMP:-/tmp}/labapi}"
+export LABAPI_DIR
 mkdir -p "${LABAPI_DIR}/dependencies/global"
 if [ ! -f "${LABAPI_DIR}/LabApi.dll" ]; then
   if [ ! -f "${SCPSL_DIR}/LabApi.dll" ]; then

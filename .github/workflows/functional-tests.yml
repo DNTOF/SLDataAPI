@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: functional-tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -553,6 +554,8 @@ jobs:
           git checkout --detach FETCH_HEAD
 
       - name: 下载并整理未来 preview 资产
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 .github/scripts/download_workflow_files.py --name installer-assets --dest "${RUNNER_TEMP}/installer-assets"

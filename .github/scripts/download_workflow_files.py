@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import os
 import sys
@@ -21,56 +20,66 @@ def fail(message: str) -> None:
     raise SystemExit(message)
 
 
-def backend_ids(token: str) -> tuple[str, str]:
-    parts = token.split(".")
-    if len(parts) < 2:
-        fail("ACTIONS_RUNTIME_TOKEN 格式无法解析，未能下载制品。")
-    padded = parts[1] + "=" * (-len(parts[1]) % 4)
-    payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
-    scopes = payload.get("scp", "")
-    if isinstance(scopes, list):
-        scopes = " ".join(str(item) for item in scopes)
-    for scope in str(scopes).split():
-        items = scope.split(":")
-        if items[0] == "Actions.Results" and len(items) == 3:
-            return items[1], items[2]
-    fail("ACTIONS_RUNTIME_TOKEN 没有制品范围，未能下载制品。")
-    raise AssertionError
+class StripAuthRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            redirected.headers.pop("Authorization", None)
+            redirected.unredirected_hdrs.pop("Authorization", None)
+        return redirected
 
 
-def twirp(url: str, token: str, body: dict) -> dict:
+def github_request(url: str, token: str) -> bytes:
     request = urllib.request.Request(
         url,
-        data=json.dumps(body).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "SLDataAPI-CI",
         },
-        method="POST",
+        method="GET",
     )
+    opener = urllib.request.build_opener(StripAuthRedirect)
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        fail(f"制品服务请求失败：HTTP {exc.code} {detail}")
-    except urllib.error.URLError as exc:
-        fail(f"制品服务无法连接：{exc}")
-    raise AssertionError
-
-
-def download_blob(signed_url: str) -> bytes:
-    request = urllib.request.Request(signed_url, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=180) as response:
+        with opener.open(request, timeout=180) as response:
             return response.read()
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        fail(f"制品内容下载失败：HTTP {exc.code} {detail}")
+        fail(f"GitHub 制品请求失败：HTTP {exc.code} {detail}")
     except urllib.error.URLError as exc:
-        fail(f"制品内容无法下载：{exc}")
+        fail(f"GitHub 制品服务无法连接：{exc}")
     raise AssertionError
+
+
+def download_via_github_token(name: str, dest: Path) -> bool:
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    if not token or not repo or not run_id:
+        return False
+
+    listing = json.loads(
+        github_request(
+            f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
+            token,
+        ).decode("utf-8")
+    )
+    artifacts = listing.get("artifacts") or []
+    match = next((item for item in artifacts if item.get("name") == name), None)
+    if match is None:
+        fail(f"本次运行没有名为 {name} 的工作流制品。")
+    archive_url = match.get("archive_download_url")
+    if not archive_url:
+        fail(f"制品 {name} 没有下载地址。")
+
+    blob = github_request(archive_url, token)
+    zip_path = dest / f"{name}.zip"
+    zip_path.write_bytes(blob)
+    with zipfile.ZipFile(zip_path) as archive:
+        archive.extractall(dest)
+    zip_path.unlink()
+    return True
 
 
 def main() -> int:
@@ -79,34 +88,11 @@ def main() -> int:
     parser.add_argument("--dest", required=True)
     args = parser.parse_args()
 
-    token = os.environ.get("ACTIONS_RUNTIME_TOKEN", "").strip()
-    results_url = os.environ.get("ACTIONS_RESULTS_URL", "").strip()
-    if not token or not results_url:
-        fail("当前步骤没有制品下载凭据，未能下载制品。")
-
-    run_id, job_id = backend_ids(token)
-    base = results_url.rstrip("/") + "/twirp/github.actions.results.api.v1.ArtifactService"
-    signed = twirp(
-        f"{base}/GetSignedArtifactURL",
-        token,
-        {
-            "workflowRunBackendId": run_id,
-            "workflowJobRunBackendId": job_id,
-            "name": args.name,
-        },
-    )
-    url = signed.get("signedUrl") or signed.get("signed_url")
-    if not url:
-        fail(f"GetSignedArtifactURL 未返回下载地址：{args.name}")
-
     dest = Path(args.dest)
     dest.mkdir(parents=True, exist_ok=True)
-    blob = download_blob(url)
-    zip_path = dest / f"{args.name}.zip"
-    zip_path.write_bytes(blob)
-    with zipfile.ZipFile(zip_path) as archive:
-        archive.extractall(dest)
-    zip_path.unlink()
+    if not download_via_github_token(args.name, dest):
+        fail("当前步骤没有 GitHub token，未能下载制品。")
+
     print(f"已下载工作流制品 {args.name} 到 {dest}")
     for path in sorted(dest.iterdir()):
         if path.is_file():

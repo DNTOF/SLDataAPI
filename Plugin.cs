@@ -230,6 +230,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         {
             var tlsMode = TlsCertificateService.Mode;
             var dzBanner = SLDataApiModuleHost.DangerZone?.GetBannerInfo(Config) ?? new DangerZoneBannerInfo();
+            var echoExpress = EchoExpressBannerProbe.Capture();
             var facts = new BannerFacts
             {
                 VersionText = ProbeBannerVersionText(),
@@ -243,10 +244,10 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 TlsMode = TlsPolicy.ToConfigString(tlsMode),
                 TlsHasCertificate = TlsCertificateService.Current != null,
                 TlsFingerprint = TlsCertificateService.Fingerprint ?? "",
-                VoiceEnabled = Config.VoiceEnabled,
-                VoicePort = Config.VoicePort,
-                RecordEnabled = Config.VoiceRecordEnabled,
-                RecordMaxRounds = Config.VoiceRecordMaxRounds,
+                VoiceEnabled = echoExpress.Loaded && echoExpress.VoiceEnabled,
+                VoicePort = echoExpress.Loaded ? echoExpress.VoicePort : 0,
+                RecordEnabled = echoExpress.Loaded && echoExpress.RecordEnabled,
+                RecordMaxRounds = echoExpress.Loaded ? echoExpress.RecordMaxRounds : 0,
                 ReplayEnabled = Config.RoundReplay,
                 ReplayMaxRounds = SLDataApiModuleHost.Replay?.ClampMaxRounds(Config.ReplayMaxRounds) ?? Config.ReplayMaxRounds,
                 ReplayMaxFrameBytes = SLDataApiModuleHost.Replay?.ClampMaxFrameBytes(Config.ReplayMaxFrameBytes) ?? Config.ReplayMaxFrameBytes,

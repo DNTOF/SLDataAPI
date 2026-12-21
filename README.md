@@ -78,52 +78,74 @@ API Key 分级授权、仅存指纹；弱口令 fail-closed；同端口自签 TL
 
 ## ✨ 简介
 
-SLDataAPI 是跑在 SCP:SL 服务器上的 LabAPI 插件。它把人数、回合、玩家这些状态，连同远程控制和实时事件，收成 HTTP 与 WebSocket，控制台、面板和机器人可以直接接。需要时也可以转发语音，并按局留下录音。
+SLDataAPI 是跑在 SCP:SL 服务器上的 LabAPI 插件。它把人数、回合、玩家这些状态，连同远程控制和实时事件，收成 HTTP 与 WebSocket，控制台、面板和机器人可以直接接。语音转发与按局录音由伴随插件 EchoExpress 提供；命中统计由伴随插件 HitINF 提供。
 
 ## 📦 功能一览
 
-| 模块 | 能力 |
-|------|------|
-| **数据查询** | 一次请求查看人数、回合、核弹、玩家、当前节日和已装插件的状态 |
-| **远程控制** | 玩家、物品、回合、地图、广播、封禁、控制台、插件与文件等日常运维 |
-| **实时事件** | 回合、进出、死亡、逃脱、核弹等游戏事件即时推送 |
-| **节日玩法** | 糖果、棉花糖人和节日物品跟随游戏当前节日自动启用 |
-| **语音转发** | 全频道语音经独立端口实时转发 |
-| **语音录音** | 按玩家分轨保存，服务端可按需混音，也可上传到 WebDAV |
-| **回合回放** | 记录局内移动，默认关闭；读取走危险区 |
-| **举报** | 游戏内举报入口，默认关闭 |
-| **审计** | 常规控制写入审计日志；危险区另有独立审计 |
-| **危险区** | 全盘文件、远程终端、录音与回放读取、插件安装，默认全部关闭 |
-| **日志空间** | 日志体积过大或危险区审计写失败时给出状态与告警 |
-| **自动更新** | 定期检查正式发布，只安装验签通过的包 |
-| **扩展** | 其它插件可注册为适配插件，经 SLDataAPI 暴露状态与操作 |
+核心是 `SLDataAPI.dll`。其余能力按模块或伴随插件安装；对应 DLL 未加载时，相关端点返回 **`503 module_not_loaded`**，核心仍可启动。
+
+| 组件 | 程序集 | 能力 |
+|------|--------|------|
+| **核心** | `SLDataAPI.dll` | 数据查询、常规远程控制、实时事件、节日玩法、审计、日志空间、自动更新、适配插件注册 |
+| **DangerZone** | `SLDataAPI.Module.DangerZone.dll` | 危险区：全盘文件、远程终端、录音与回放读取、插件安装；以及受限的 `/control/files/*`。默认全部关闭 |
+| **Replay** | `SLDataAPI.Module.Replay.dll` | 回合移动回放录制。`Config` 默认 `round_replay: true`；安装器写出的初始配置为 `false`。读取走危险区 |
+| **Map** | `SLDataAPI.Module.Map.dll` | 地图布局、导出、种子与设施控制（`/control/map/*`） |
+| **DisplayKit** | `SLDataAPI.Module.DisplayKit.dll` | SCP:SL 15.0 受控屏幕 UI（`/control/admin/display`） |
+| **Reports** | `SLDataAPI.Module.Reports.dll` | 游戏内举报与 `/control/reports`。默认关闭 |
+| **SlPlayer** | `SLDataAPI.Module.SlPlayer.dll` | 远程控制 SLPlayer（`/control/plugins/slplayer`） |
+| **WebDav** | `SLDataAPI.Module.WebDav.dll` | 定稿文件自动上传到 WebDAV（仅 `https://`）。默认关闭 |
+| **EchoExpress** | `EchoExpress.dll`（伴随插件） | 全频道语音转发与按玩家分轨录音。未安装时语音口不由核心提供 |
+| **HitINF** | `HitINF.dll`（伴随插件） | 11 区命中统计。未安装时 `GET /get_hitbox_stats` 返回 `503 module_not_loaded` |
+
+模块 DLL 放在插件目录，或同级的 `modules/`（例如 `plugins/global/modules/`）。加载器两处都会扫描。
 
 ## 🚀 快速开始
 
-### 1. 准备依赖
+先按游戏版本选包：
 
-运行时还需要两个程序集，放到所有端口共享的全局依赖目录 `%AppData%/SCP Secret Laboratory/LabAPI/dependencies/global/`：
+| 游戏 | 用哪一版 |
+|------|----------|
+| **SCP:SL 14.x** | 继续用正式版 **[2.6.4 Profundis](https://github.com/DNTOF/SLDataAPI/releases/tag/v2.6.4_Profundis)**（[Latest](https://github.com/DNTOF/SLDataAPI/releases/latest)） |
+| **SCP:SL 15.0** | 用预发布 **[v2.6.5-preview2_MEGAPATCH](https://github.com/DNTOF/SLDataAPI/releases/tag/v2.6.5-preview2_MEGAPATCH)**。自动更新不会把预发布推给生产服 |
+
+### 1. 推荐：离线安装器
+
+从该预发布下载独立离线安装器 `SLDataAPI-Setup-Offline`（Linux）或 `SLDataAPI-Setup-Offline.exe`（Windows）。安装器自包含，插件、仓内模块、伴随插件和依赖都打在包内。
+
+1. 运行安装器。它会先查找 LabAPI（Windows：`%APPDATA%\SCP Secret Laboratory\LabAPI`；Linux：`~/.config/SCP Secret Laboratory/LabAPI`）
+2. 选择作用域 `global` 或端口目录
+3. 勾选需要的模块和伴随插件。核心 `SLDataAPI.dll` 始终安装
+4. 若尚无配置，安装器写入 `config.yml`，生成强随机 `verify_token`，并另存 `verify_token.once`（阅读后删除）
+
+安装器把核心写入 `LabAPI/plugins/<scope>/`，模块写入 `modules/`（若该目录里已经有模块 DLL，则继续写到插件目录），依赖写入 `LabAPI/dependencies/global/`。已有同名依赖默认保留。详见 [`installer/`](installer/) 与 Wiki [Offline-Installer](https://github.com/DNTOF/SLDataAPI/wiki/Offline-Installer)。
+
+### 2. 手动安装
+
+运行时仍需要两个依赖，放到 `LabAPI/dependencies/global/`：
 
 | 文件 | 从哪拿 | 缺了会怎样 |
 |------|--------|------------|
 | `0Harmony.dll` | [Harmony Releases](https://github.com/pardeike/Harmony/releases)，选 **net472**；已经装好 LabAPI 的机器上直接复制那一份即可 | 插件加载失败，或事件补丁不生效 |
 | `Newtonsoft.Json.dll` | [NuGet](https://www.nuget.org/packages/Newtonsoft.Json) | 插件加载失败，或一启动就崩 |
 
-用哪一个文件，见 [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building)。
+1. 把核心 `SLDataAPI.dll` 放入 `LabAPI/plugins/global/`（或对应端口目录）。自动更新只替换这一份独立程序集
+2. 把需要的 `SLDataAPI.Module.*.dll` 放入同一插件目录，或放入 `modules/` 子目录
+3. 需要语音或命中统计时，再放入伴随插件 `EchoExpress.dll` / `HitINF.dll`
+4. 启动服务器。配置会自动出现在 `LabAPI/configs/<端口或 global>/SLDataAPI/config.yml`
 
-### 2. 安装插件
+自行构建见 [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building)。模块拆分与从 2.6.4 升级见 Wiki [Module-Split-and-Upgrade](https://github.com/DNTOF/SLDataAPI/wiki/Module-Split-and-Upgrade)。
 
-1. 从 [**最新 Release**](https://github.com/DNTOF/SLDataAPI/releases/latest) 下载 `SLDataAPI.dll`（或自行构建，见 [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building)）
-2. 放入 `%AppData%/SCP Secret Laboratory/LabAPI/plugins/global/`
-3. 启动服务器。配置会自动出现在 `LabAPI/configs/<端口或 global>/SLDataAPI/config.yml`
+### 3. 用 Setting 改配置
 
-### 3. 改口令并放行端口
+配置助手 `Setting`（Linux）/ `Setting.exe`（Windows）可读写 `config.yml`、查看模块，并编辑 `apikey.config` 的端点目录。可从预发布附件下载，或等插件启动后按平台尝试拉取（写入配置目录，并校验 SHA-256）。详见 [`config-studio/`](config-studio/) 与 Wiki [Setting-Config-Assistant](https://github.com/DNTOF/SLDataAPI/wiki/Setting-Config-Assistant)。
 
-1. 把 `verify_token` 改成强随机值，然后重启。出厂值或太弱的口令会把数据口关掉
-2. 防火墙放行 `http_port`（默认 `8081`）。要听语音时再放行 `voice_port`（默认 `8082`）
+### 4. 改口令并放行端口
+
+1. 把 `verify_token` 改成强随机值，然后重启。出厂值或太弱的口令会把数据口关掉。安装器已生成强口令时，核对该值即可
+2. 防火墙放行 `http_port`（默认 `8081`）。装了 EchoExpress 并打开语音时，再放行它的语音端口（默认 `8082`）
 3. 要远程控制时，在**服务器本地控制台**执行 `sldataapi apikey create <id> admin`（只看状态可以用 `duty`），并把 `control_enabled` 设为 `true`
 
-### 4. 发出第一个请求
+### 5. 发出第一个请求
 
 ```bash
 curl -H "Authorization: Bearer <verify_token>" http://<host>:8081/get_sl_data
@@ -136,9 +158,9 @@ curl -H "Authorization: Bearer <verify_token>" http://<host>:8081/get_sl_data
 | 看状态 | `GET http://<host>:8081/get_sl_data`，头里带 `verify_token` |
 | 发控制 | `POST http://<host>:8081/control/...`，头里带 API Key。先把 `control_enabled` 打开，并且 `control_transport` 为 `http` |
 | 控制长连接 | `ws://<host>:8081/control`，握手头里带 API Key。`control_transport` 要设为 `ws` |
-| 听语音 | `ws://<host>:8082/ws`，头里带 API Key。先打开 `voice_enabled` |
+| 听语音 | 安装 EchoExpress 后，按其配置连接语音口。未安装时相关能力不可用 |
 
-`tls_mode` 不是 `off` 时，上面的地址可以换成 `https://` / `wss://`。证书是自签的，客户端要固定指纹。字段级说明见 [HTTP-API](https://github.com/DNTOF/SLDataAPI/wiki/HTTP-API)、[WS-Control-Protocol](https://github.com/DNTOF/SLDataAPI/wiki/WS-Control-Protocol)、[Voice-Forwarding](https://github.com/DNTOF/SLDataAPI/wiki/Voice-Forwarding)。
+`tls_mode` 不是 `off` 时，上面的地址可以换成 `https://` / `wss://`。证书是自签的，客户端要固定指纹。字段级说明见 [HTTP-API](https://github.com/DNTOF/SLDataAPI/wiki/HTTP-API)、[WS-Control-Protocol](https://github.com/DNTOF/SLDataAPI/wiki/WS-Control-Protocol)、[Voice-Forwarding](https://github.com/DNTOF/SLDataAPI/wiki/Voice-Forwarding)。未安装对应模块时，控制端点返回 `503`，`code` 为 `module_not_loaded`。
 
 ## 🔧 配置
 
@@ -154,12 +176,9 @@ tls_mode: optional                  # off | optional | required
 
 control_enabled: false              # 要远程控制再开
 control_transport: http             # http 或 ws，二选一
-
-voice_enabled: false
-voice_port: 8082
 ```
 
-改端口、`tls_mode`、`control_transport` 和语音相关项之后要重启。危险区、录音、举报、回放默认都是关的。全部键、哪些能热重载、YAML 怎么写，见 [Configuration](https://github.com/DNTOF/SLDataAPI/wiki/Configuration)。升级前请先看 [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A)。
+改端口、`tls_mode`、`control_transport` 之后要重启。危险区、举报默认关闭。语音与录音由伴随插件 EchoExpress 的配置控制。`Config` 里 `round_replay` 默认 `true`，但安装器写出的初始配置把它设为 `false`。全部键、哪些能热重载、YAML 怎么写，见 [Configuration](https://github.com/DNTOF/SLDataAPI/wiki/Configuration)。升级前请先看 [Q&A](https://github.com/DNTOF/SLDataAPI/wiki/Q%26A) 与 [Module-Split-and-Upgrade](https://github.com/DNTOF/SLDataAPI/wiki/Module-Split-and-Upgrade)。
 
 ## 🔐 鉴权与安全
 
@@ -200,9 +219,15 @@ sldataapi apikey revoke <id>
 | [Development-Guide](https://github.com/DNTOF/SLDataAPI/wiki/Development-Guide) | 开发、测试与 CI |
 | [Architecture](https://github.com/DNTOF/SLDataAPI/wiki/Architecture) | 架构 |
 | [Ecosystem](https://github.com/DNTOF/SLDataAPI/wiki/Ecosystem) | 客户端与集成 |
+| [Offline-Installer](https://github.com/DNTOF/SLDataAPI/wiki/Offline-Installer) | 离线安装器 |
+| [Setting-Config-Assistant](https://github.com/DNTOF/SLDataAPI/wiki/Setting-Config-Assistant) | Setting 配置助手 |
+| [Module-Split-and-Upgrade](https://github.com/DNTOF/SLDataAPI/wiki/Module-Split-and-Upgrade) | 模块拆分与升级 |
+| [`installer/`](installer/) | 离线安装器源码与构建说明 |
+| [`config-studio/`](config-studio/) | Setting 配置助手源码与构建说明 |
 | [`docs/assets`](docs/assets) | 上文架构图 |
 | [`docs/terminal-websocket.md`](docs/terminal-websocket.md) | 危险区终端的帧格式 |
 | [`docs/danger-recordings-replay-plugins.md`](docs/danger-recordings-replay-plugins.md) | 录音、插件与回放的字段说明 |
+| [`docs/scpsl-15-extensions.md`](docs/scpsl-15-extensions.md) | SCP:SL 15.0 扩展字段与事件 |
 
 ## 🌐 生态
 

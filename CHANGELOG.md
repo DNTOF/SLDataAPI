@@ -1,5 +1,30 @@
 # Changelog
 
+## [v2.6.5-preview2_MEGAPATCH] - 2026-12-21
+
+### 2.6.5-preview2（代号 MEGAPATCH）— 合入 `main`、模块化、离线安装器与 Setting
+
+本预发布版本（GitHub Pre-release，tag `v2.6.5-preview2_MEGAPATCH`）把模块化拆解、独立离线安装程序和配置助手收拢到 `main`（`0bf9fd1`）。面向 **SCP:SL 15.0**（当前 `Plugin.RequiredApiVersion` 为 `2.0.0`）。**SCP:SL 14.x 服务器请继续使用正式版 2.6.4 Profundis**。自动更新不会把本预发布推给生产服。完整的 15.0 预览适配与安全审计改动见上一份预览 [v2.6.5-preview_MEGAPATCH](https://github.com/DNTOF/SLDataAPI/releases/tag/v2.6.5-preview_MEGAPATCH)。
+
+- **合入 `main`**：预发布源码与当前维护线都在 `main` 上推进，不再使用 `preview/*` 分支承载预发布。CI 工作流 `.github/workflows/functional-tests.yml` 在推送、Pull Request 与手动触发时运行逻辑测试，并编译安装器与配置助手。
+- **核心瘦身与模块化**：主插件 `SLDataAPI.dll` 由 `SLDataApiModuleHost` 发现并加载 7 个仓内模块：`DangerZone`、`Replay`、`Map`、`DisplayKit`、`Reports`、`SlPlayer`、`WebDav`。模块 DLL 名为 `SLDataAPI.Module.*.dll`，可放在插件目录或同级 `modules/`。未加载对应模块时，相关端点统一返回 `503 module_not_loaded`，不阻止核心启动。旧的受限文件管理并入 DangerZone 模块。
+- **伴随插件**：语音流转发与分轨录音拆到独立插件 **EchoExpress**；11 区命中统计拆到独立插件 **HitINF**。核心通过 `PluginEndpointRegistry` 桥接；未安装时相关入口返回 `503 module_not_loaded` 或按横幅显示为关闭。启动横幅读取 EchoExpress 的实时语音与录音状态。
+- **独立离线安装器（`installer/`）**：发布 `SLDataAPI-Setup-Offline`（Linux）与 `SLDataAPI-Setup-Offline.exe`（Windows）。CI 下载 SCP:SL 专用服务器 `public-beta` 的 Managed 程序集**仅作编译引用**，不入库、不打进安装包；再用当前源码编译真实插件 DLL，打包核心、七个仓内模块、固定修订的 EchoExpress / HitINF，以及校验过的 `0Harmony.dll` 与 `Newtonsoft.Json.dll`。正式离线包拒绝占位载荷。安装器默认不覆盖已有依赖；若尚无配置则写入初始 `config.yml` 并生成强随机 `verify_token`。
+- **配置助手 Setting（`config-studio/`）**：发布 `Setting`（Linux TUI）与 `Setting.exe`（Windows GUI）。可读写 SLDataAPI / EchoExpress / HitINF 配置、探测已安装模块，并编辑 `apikey.config` 端点目录。插件启动后按平台从 GitHub Releases 尝试拉取对应文件，校验 SHA-256 后写入配置目录。
+- **独立 `SLDataAPI.dll` 发布附件**：本预发布同时附带独立主插件程序集 `SLDataAPI.dll`，供自动更新检查与替换，避免只发安装器而阻断后续升级路径。同批附件还有离线安装器、Setting 与 `SHA256SUMS.txt`。
+- **文档**：README 与 Wiki 按模块化结构、离线安装器、Setting 以及 14.x / 15.0 兼容边界更新。
+
+### English
+
+This GitHub Pre-release consolidates modularization, the standalone offline installer, and the Setting config assistant onto `main` (`0bf9fd1`). It targets **SCP:SL 15.0**. **SCP:SL 14.x servers should stay on the formal 2.6.4 Profundis release.** Auto-update does not push this pre-release to production servers.
+
+- **`main`-only workflow**: pre-release sources live on `main`; CI compiles plugin DLLs, the offline installer, and Setting. Game Managed assemblies are compile references only and are not committed or packed.
+- **Modular host**: `SLDataAPI.dll` loads seven in-repo modules (`DangerZone`, `Replay`, `Map`, `DisplayKit`, `Reports`, `SlPlayer`, `WebDav`) from the plugin directory or `modules/`. Missing modules return `503 module_not_loaded`.
+- **Companion plugins**: voice/recording moved to **EchoExpress**; 11-zone hit stats moved to **HitINF**.
+- **Offline installer**: `SLDataAPI-Setup-Offline` / `.exe`, packed with CI-built real plugin DLLs.
+- **Setting**: `Setting` / `Setting.exe` config assistant.
+- **Standalone `SLDataAPI.dll`**: kept as a release asset so auto-update can still replace the core assembly.
+
 ## [v2.6.5-preview_MEGAPATCH] - 2026-12-13
 
 ### 2.6.5p（2.6.5-preview，代号 MEGAPATCH）— SCP:SL 15.0 预览适配与探测

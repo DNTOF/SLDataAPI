@@ -20,17 +20,32 @@ public static class ControlAuditView
     public const string ScopeAll = "all";
     public const string ScopeSelf = "self";
 
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+
     private static readonly Regex ApiKeyBlob = new Regex(
         @"sld_(?:live|duty|root)_[A-Za-z0-9_-]+",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex BearerBlob = new Regex(
         @"(?i)Bearer\s+\S+",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex BasicAuthBlob = new Regex(
+        @"(?i)(?:Authorization\s*[:=]\s*)?Basic\s+[A-Za-z0-9+/=_-]+",
+        RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex HeaderSecretBlob = new Regex(
+        @"(?i)\b(X-(?:SLDataAPI|DNTOF-Voice)-(?:Key|Token)\s*[:=]\s*)(?!sld_\*\*\*|(?:\*\*\*))[^\s""'\\;,}]+",
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private static readonly Regex SecretJsonField = new Regex(
-        @"(?i)(""(?:password|passwd|token|verify_token|api_key|control_token|webdav_password|authorization)""\s*:\s*)""[^""]*""",
-        RegexOptions.Compiled);
+        @"(?i)(""(?:password|passwd|passphrase|tls_password|token|verify_token|api_key|control_token|webdav_password|authorization|x-sldataapi-key|x-dntof-voice-key|access_token|refresh_token|auth_token|client_secret|secret|private_key)""\s*:\s*)""(?:\\.|[^""\\])*""",
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     /// <summary>是否具备全量审计查看权限（仅 root；admin 与 duty 均为 self 视图）。</summary>
     public static bool IsPrivilegedViewer(string? template) =>
@@ -79,7 +94,7 @@ public static class ControlAuditView
         return CanSeeBody(entryActor, viewerId, viewerTemplate) ? redacted : RedactedBody;
     }
 
-    /// <summary>落盘/回显前打码常见密钥形态；失败时返回原文保护不抛。</summary>
+    /// <summary>落盘/回显前打码常见密钥形态；脱敏异常（如正则超时）时按 fail-closed 返回 <see cref="RedactedBody"/>。</summary>
     public static string RedactSecrets(string? text)
     {
         if (string.IsNullOrEmpty(text))
@@ -88,12 +103,14 @@ public static class ControlAuditView
         {
             string s = ApiKeyBlob.Replace(text!, "sld_***");
             s = BearerBlob.Replace(s, "Bearer ***");
+            s = BasicAuthBlob.Replace(s, "Basic ***");
+            s = HeaderSecretBlob.Replace(s, "$1***");
             s = SecretJsonField.Replace(s, "$1\"***\"");
             return s;
         }
         catch
         {
-            return text!;
+            return RedactedBody;
         }
     }
 }

@@ -1,0 +1,22 @@
+[package]
+name = "studio-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sldataapi-studio-gui"
+path = "src/main.rs"
+
+[dependencies]
+studio-core = { path = "../studio-core" }
+eframe.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.29", default-features = false, features = ["glow", "x11", "wayland"] }

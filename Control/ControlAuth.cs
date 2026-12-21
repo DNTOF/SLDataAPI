@@ -7,6 +7,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using SLDataAPI.Auth;
 using SLDataAPI.Services;
@@ -38,12 +41,14 @@ public static class ControlAuth
 
     private static void EnsureSweeper()
     {
-        if (_sweeper != null) return;
-        _sweeper = new Timer(_ =>
+        if (Volatile.Read(ref _sweeper) != null) return;
+        var timer = new Timer(_ =>
         {
             Sweep(ReadFailures);
             Sweep(ControlFailures);
         }, null, 60000, 60000);
+        if (Interlocked.CompareExchange(ref _sweeper, timer, null) != null)
+            timer.Dispose();
     }
 
     /// <summary>删除窗口+锁定期均已过期的条目（IPv6 海量源地址不会无界增长）。</summary>
@@ -87,10 +92,10 @@ public static class ControlAuth
     {
         if (string.IsNullOrWhiteSpace(token))
             return false;
-        token = token.Trim();
-        if (string.Equals(token, FactoryDefaultVerifyToken, StringComparison.Ordinal))
+        string trimmed = token!.Trim();
+        if (string.Equals(trimmed, FactoryDefaultVerifyToken, StringComparison.Ordinal))
             return false;
-        return IsValidTokenFormat(token);
+        return IsValidTokenFormat(trimmed);
     }
 
     /// <summary>拒绝原因（不含 token 原文），供启动 Error 日志。</summary>
@@ -98,9 +103,10 @@ public static class ControlAuth
     {
         if (string.IsNullOrWhiteSpace(token))
             return "为空或仅空白";
-        if (string.Equals(token.Trim(), FactoryDefaultVerifyToken, StringComparison.Ordinal))
+        string trimmed = token!.Trim();
+        if (string.Equals(trimmed, FactoryDefaultVerifyToken, StringComparison.Ordinal))
             return "仍为出厂默认值 your_secret_token";
-        if (!IsValidTokenFormat(token.Trim()))
+        if (!IsValidTokenFormat(trimmed))
             return "强度不足（长度须≥8，且同时含大写、小写、数字、特殊符号）";
         return "";
     }
@@ -135,7 +141,8 @@ public static class ControlAuth
     {
         if (string.IsNullOrEmpty(query))
             return false;
-        foreach (var pair in query!.Split('&'))
+        string q = query![0] == '?' ? query.Substring(1) : query;
+        foreach (var pair in q.Split('&'))
         {
             if (string.IsNullOrEmpty(pair)) continue;
             int eq = pair.IndexOf('=');
@@ -172,7 +179,8 @@ public static class ControlAuth
     {
         if (string.IsNullOrEmpty(query))
             return "";
-        foreach (var pair in query!.Split('&'))
+        string q = query![0] == '?' ? query.Substring(1) : query;
+        foreach (var pair in q.Split('&'))
         {
             if (string.IsNullOrEmpty(pair)) continue;
             int eq = pair.IndexOf('=');
@@ -188,21 +196,22 @@ public static class ControlAuth
     }
 
     /// <summary>
-    /// 常量时间字符串比较，避免攻击者通过响应耗时差异逐字节猜出 token。
+    /// 常量时间字符串比较：先用 SHA-256 映射为固定 32 字节摘要再做全字节异或累积，
+    /// 同时消除逐字节内容与配置口令长度的时序差异。
     /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
     public static bool SecureEquals(string a, string b)
     {
         a ??= string.Empty;
         b ??= string.Empty;
 
-        int diff = a.Length ^ b.Length;
-        int max = Math.Max(a.Length, b.Length);
-        for (int i = 0; i < max; i++)
-        {
-            char ca = i < a.Length ? a[i] : '\0';
-            char cb = i < b.Length ? b[i] : '\0';
-            diff |= ca ^ cb;
-        }
+        using var sha = SHA256.Create();
+        byte[] ha = sha.ComputeHash(Encoding.UTF8.GetBytes(a));
+        byte[] hb = sha.ComputeHash(Encoding.UTF8.GetBytes(b));
+
+        int diff = ha.Length ^ hb.Length;
+        for (int i = 0; i < ha.Length && i < hb.Length; i++)
+            diff |= ha[i] ^ hb[i];
 
         return diff == 0;
     }
@@ -220,22 +229,21 @@ public static class ControlAuth
 
         if (IsLocked(ip, table, out var remaining, trustedProxies))
         {
-            error = Localization.F("该来源已因多次鉴权失败被临时锁定，请 {0} 秒后重试",
-                "This source is temporarily locked after repeated authentication failures; retry in {0} seconds",
+            error = Localization.BF(9,
                 Math.Ceiling(remaining.TotalSeconds));
             return false;
         }
 
         if (string.IsNullOrEmpty(configuredToken))
         {
-            error = Localization.T("服务端未配置访问令牌", "Access token is not configured on the server");
+            error = Localization.B(105);
             return false;
         }
 
         if (!SecureEquals(providedToken ?? string.Empty, configuredToken))
         {
             RegisterFailure(ip, table, trustedProxies);
-            error = Localization.T("token 错误或缺失", "Token is incorrect or missing");
+            error = Localization.B(106);
             return false;
         }
 

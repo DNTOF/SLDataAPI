@@ -49,8 +49,7 @@ public static class ControlRequestBodyNormalizer
         // RFC 8259 禁止未转义的 NUL 字节（Newtonsoft JsonTextReader 会静默吞掉末尾 \u0000，必须显式拦截）
         if (text.IndexOf('\0') >= 0)
         {
-            error = Localization.T("请求体包含非法空字符，不是合法 JSON 对象",
-                "Request body contains illegal NUL character and is not a valid JSON object");
+            error = Localization.B(218);
             return false;
         }
 
@@ -70,16 +69,20 @@ public static class ControlRequestBodyNormalizer
             {
                 if (jr.TokenType != JsonToken.Comment)
                 {
-                    error = Localization.T("请求体包含多余内容，不是合法 JSON 对象",
-                        "Request body contains trailing content and is not a valid JSON object");
+                    error = Localization.B(219);
                     return false;
                 }
             }
 
             if (token is not JObject obj)
             {
-                error = Localization.T("请求体必须是 JSON 对象",
-                    "Request body must be a JSON object");
+                error = Localization.B(220);
+                return false;
+            }
+
+            if (HasCaseCollidingTopLevelProperties(obj))
+            {
+                error = Localization.B(215);
                 return false;
             }
 
@@ -88,8 +91,7 @@ public static class ControlRequestBodyNormalizer
         }
         catch (Exception)
         {
-            error = Localization.T("请求体不是合法 JSON 对象",
-                "Request body is not a valid JSON object");
+            error = Localization.B(215);
             return false;
         }
     }
@@ -109,12 +111,28 @@ public static class ControlRequestBodyNormalizer
 
         if (bodyToken is not JObject obj)
         {
-            error = Localization.T("call.body 必须是 JSON 对象",
-                "call.body must be a JSON object");
+            error = Localization.B(221);
+            return false;
+        }
+
+        if (HasCaseCollidingTopLevelProperties(obj))
+        {
+            error = Localization.B(215);
             return false;
         }
 
         normalizedBody = obj.ToString(Formatting.None);
         return true;
+    }
+
+    private static bool HasCaseCollidingTopLevelProperties(JObject obj)
+    {
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (JProperty prop in obj.Properties())
+        {
+            if (!seen.Add(prop.Name))
+                return true;
+        }
+        return false;
     }
 }

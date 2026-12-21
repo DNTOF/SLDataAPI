@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 DNT_OF
+// Copyright (C) 2026 DNT_OF
 // SPDX-License-Identifier: Apache-2.0
 // Original project: https://github.com/DNTOF/SLDataAPI
 
@@ -34,18 +34,24 @@ public static class PluginEndpointRegistry
     public const int MaxActionBodyBytes = 65536;
     public const int ActionTimeoutMs = 3000;
 
+    private static volatile bool _actionsEnabled;
+
     /// <summary>
     /// 由 SLDataAPI 根据 config 的 adapted_plugin_actions 设置。关闭时：
     /// 仍接受注册（便于插件无条件调用），但 discovery 不列出 actions，控制面端点 404。
     /// </summary>
-    public static bool ActionsEnabled { get; internal set; }
+    public static bool ActionsEnabled
+    {
+        get => _actionsEnabled;
+        internal set => _actionsEnabled = value;
+    }
 
     private static readonly object Gate = new object();
     private static readonly Dictionary<string, Registration> ById =
         new Dictionary<string, Registration>(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly Regex IdRegex = new Regex(@"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", RegexOptions.Compiled);
-    private static readonly Regex RoutePathRegex = new Regex(@"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$", RegexOptions.Compiled);
+    private static readonly Regex IdRegex = new Regex(@"\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex RoutePathRegex = new Regex(@"\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>Register (or fail on duplicate id). Returns false if rejected.</summary>
     public static bool TryRegister(
@@ -58,7 +64,7 @@ public static class PluginEndpointRegistry
         out string error)
     {
         error = "";
-        if (string.IsNullOrWhiteSpace(id) || !IdRegex.IsMatch(id))
+        if (string.IsNullOrWhiteSpace(id) || !IdRegex.IsMatch(id) || id.Contains(".."))
         {
             error = "invalid id (use reverse-dns style: letters/digits/._- , max 64)";
             return false;
@@ -113,6 +119,8 @@ public static class PluginEndpointRegistry
         {
             if (!ById.Remove(id)) return false;
         }
+        if (string.Equals(id, RecordingUsageBridge.PluginId, StringComparison.OrdinalIgnoreCase))
+            RecordingUsageBridge.Clear(); // EchoExpress 注销后清除缓存的录音占用状态，/control/logs/status 回到未安装时的形态
         Log.Info($"[SLDataAPI] Adapted plugin unregistered: {id}");
         return true;
     }
@@ -125,18 +133,20 @@ public static class PluginEndpointRegistry
     /// </summary>
     public static List<AdaptedPluginInfo> Snapshot(bool includeLiveStatus = false)
     {
-        List<Registration> regs;
+        List<(Registration Reg, AdaptedPluginInfo Info)> items;
         lock (Gate)
         {
-            regs = ById.Values.OrderBy(r => r.Id, StringComparer.OrdinalIgnoreCase).ToList();
+            items = ById.Values
+                .OrderBy(r => r.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(r => (r, ToInfo(r)))
+                .ToList();
         }
 
-        var list = new List<AdaptedPluginInfo>(regs.Count);
-        foreach (var r in regs)
+        var list = new List<AdaptedPluginInfo>(items.Count);
+        foreach (var (reg, info) in items)
         {
-            var info = ToInfo(r);
             if (includeLiveStatus)
-                info.status = InvokeStatusSafe(r);
+                info.status = InvokeStatusSafe(reg);
             list.Add(info);
         }
         return list;
@@ -152,13 +162,78 @@ public static class PluginEndpointRegistry
     {
         info = null;
         if (string.IsNullOrEmpty(id)) return false;
+        lock (Gate)
+        {
+            if (!ById.TryGetValue(id, out Registration? reg)) return false;
+            info = ToInfo(reg);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 调用已注册插件的 statusCallback 并返回原始 JSON。未注册、无回调或回调失败时返回 false。
+    /// 供启动横幅读取 EchoExpress 实况；须在主线程调用。
+    /// </summary>
+    public static bool TryInvokeStatusJson(string id, out string json)
+    {
+        json = "";
+        if (string.IsNullOrEmpty(id)) return false;
+
         Registration? reg;
         lock (Gate)
         {
-            if (!ById.TryGetValue(id, out reg)) return false;
+            if (!ById.TryGetValue(id, out reg) || reg.StatusCallback == null)
+                return false;
         }
-        info = ToInfo(reg);
-        return true;
+
+        try
+        {
+            string? raw = reg.StatusCallback();
+            if (string.IsNullOrEmpty(raw))
+                return false;
+            if (Encoding.UTF8.GetByteCount(raw) > MaxStatusJsonBytes)
+                return false;
+            json = raw!;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 清洗即将透传给外部适配插件的查询串：去除前导 '?' 并剥离敏感的 token 查询参数，
+    /// 防止 SLDataAPI 的 verify_token 随只读查询泄露给第三方插件。
+    /// </summary>
+    public static string SanitizeForwardedQuery(string? rawQuery)
+    {
+        if (string.IsNullOrWhiteSpace(rawQuery))
+            return "";
+
+        string trimmed = rawQuery!.Trim();
+        if (trimmed.Length > 0 && trimmed[0] == '?')
+            trimmed = trimmed.Substring(1);
+        if (trimmed.Length == 0)
+            return "";
+
+        var kept = new List<string>();
+        foreach (string pair in trimmed.Split('&'))
+        {
+            if (string.IsNullOrEmpty(pair))
+                continue;
+            int eq = pair.IndexOf('=');
+            string rawKey = eq >= 0 ? pair.Substring(0, eq) : pair;
+            string decodedKey;
+            try { decodedKey = Uri.UnescapeDataString(rawKey).Trim(); }
+            catch { decodedKey = rawKey.Trim(); }
+
+            if (string.Equals(decodedKey, "token", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            kept.Add(pair);
+        }
+        return kept.Count == 0 ? "" : string.Join("&", kept);
     }
 
     // 审计文件保护核查：适配插件路由与动作注册表本身不执行任何文件 IO，仅把单段路由/动作名派发给进程内插件回调，SLDataAPI 路由层不向非 root 暴露配置目录任意文件读取。
@@ -166,22 +241,22 @@ public static class PluginEndpointRegistry
     /// Dispatch a read-only GET subpath. Must be invoked via MainThreadExecutor from HttpServer.
     /// Returns HTTP status + JSON body.
     /// </summary>
-    public static (int status, string json) HandleRouteOnMainThread(string pluginId, string routePath)
+    public static (int status, string json) HandleRouteOnMainThread(string pluginId, string routePath, string? query = null)
     {
         if (string.IsNullOrEmpty(pluginId) || string.IsNullOrEmpty(routePath))
-            return (404, Err("not found"));
+            return (404, Err(404, "not found"));
 
         if (routePath.Contains("..") || routePath.IndexOf('/') >= 0 || routePath.IndexOf('\\') >= 0)
-            return (400, Err("invalid path"));
+            return (400, Err(400, "invalid path"));
 
         if (!RoutePathRegex.IsMatch(routePath))
-            return (400, Err("invalid path charset"));
+            return (400, Err(400, "invalid path charset"));
 
         Registration? reg;
         lock (Gate)
         {
             if (!ById.TryGetValue(pluginId, out reg))
-                return (404, Err("plugin not registered"));
+                return (404, Err(404, "plugin not registered"));
         }
 
         AdaptedRoute? route = null;
@@ -194,7 +269,7 @@ public static class PluginEndpointRegistry
             }
         }
         if (route == null)
-            return (404, Err("route not found"));
+            return (404, Err(404, "route not found"));
 
         try
         {
@@ -202,13 +277,14 @@ public static class PluginEndpointRegistry
             {
                 PluginId = reg.Id,
                 Path = route.Path,
+                Query = SanitizeForwardedQuery(query),
             });
 
             if (body == null)
                 return (204, "");
 
             if (Encoding.UTF8.GetByteCount(body) > MaxRouteBodyBytes)
-                return (413, Err("route response too large"));
+                return (413, Err(413, "route response too large"));
 
             // Validate JSON shape lightly; if not JSON object/array, wrap as string value
             try
@@ -218,13 +294,13 @@ public static class PluginEndpointRegistry
             }
             catch
             {
-                return (200, JsonConvert.SerializeObject(new { ok = true, data = body }));
+                return (200, JsonConvert.SerializeObject(new Dictionary<string, object?> { ["ok"] = true, ["data"] = body }));
             }
         }
         catch (Exception ex)
         {
             Log.Warn($"[SLDataAPI] Adapted route error {pluginId}/{routePath}: {ex.Message}");
-            return (500, Err("route handler error"));
+            return (500, Err(500, "route handler error"));
         }
     }
 
@@ -275,18 +351,18 @@ public static class PluginEndpointRegistry
         string pluginId, string actionPath, string bodyJson, string actor, string transport)
     {
         if (string.IsNullOrEmpty(pluginId) || string.IsNullOrEmpty(actionPath))
-            return (404, Err("not found"));
+            return (404, Err(404, "not found"));
         if (!IdRegex.IsMatch(pluginId) || !RoutePathRegex.IsMatch(actionPath))
-            return (400, Err("invalid path"));
+            return (400, Err(400, "invalid path"));
         if (Encoding.UTF8.GetByteCount(bodyJson ?? "") > MaxActionBodyBytes)
-            return (413, Err("action body too large"));
+            return (413, Err(413, "action body too large"));
 
         Registration? reg;
         AdaptedAction? action = null;
         lock (Gate)
         {
             if (!ById.TryGetValue(pluginId, out reg))
-                return (404, Err("plugin not registered"));
+                return (404, Err(404, "plugin not registered"));
             foreach (var a in reg.Actions)
             {
                 if (string.Equals(a.Path, actionPath, StringComparison.OrdinalIgnoreCase))
@@ -297,7 +373,7 @@ public static class PluginEndpointRegistry
             }
         }
         if (action == null)
-            return (404, Err("action not found"));
+            return (404, Err(404, "action not found"));
 
         try
         {
@@ -313,7 +389,7 @@ public static class PluginEndpointRegistry
             if (body == null)
                 return (200, null);
             if (Encoding.UTF8.GetByteCount(body) > MaxRouteBodyBytes)
-                return (413, Err("action response too large"));
+                return (413, Err(413, "action response too large"));
             try
             {
                 JToken.Parse(body);
@@ -327,12 +403,12 @@ public static class PluginEndpointRegistry
         catch (AdaptedActionException aex)
         {
             int st = aex.StatusCode is >= 400 and < 500 ? aex.StatusCode : 400;
-            return (st, Err(aex.Message));
+            return (st, Err(st, aex.Message));
         }
         catch (Exception ex)
         {
             Log.Warn($"[SLDataAPI] Adapted action error {pluginId}/{actionPath}: {ex.Message}");
-            return (500, Err("action handler error"));
+            return (500, Err(500, "action handler error"));
         }
     }
 
@@ -387,7 +463,7 @@ public static class PluginEndpointRegistry
             if (Encoding.UTF8.GetByteCount(raw) > MaxStatusJsonBytes)
             {
                 Log.Warn($"[SLDataAPI] Adapted status for {r.Id} exceeded {MaxStatusJsonBytes} bytes — truncated/dropped");
-                return JObject.FromObject(new { error = "status_too_large" });
+                return JObject.FromObject(new Dictionary<string, object?> { ["error"] = "status_too_large" });
             }
             try { return JToken.Parse(raw!); }
             catch { return JValue.CreateString(raw); }
@@ -395,7 +471,7 @@ public static class PluginEndpointRegistry
         catch (Exception ex)
         {
             Log.Debug($"[SLDataAPI] Adapted status callback failed for {r.Id}: {ex.Message}");
-            return JObject.FromObject(new { error = "status_failed" });
+            return JObject.FromObject(new Dictionary<string, object?> { ["error"] = "status_failed" });
         }
     }
 
@@ -426,6 +502,11 @@ public static class PluginEndpointRegistry
             if (r == null || string.IsNullOrWhiteSpace(r.Path) || r.Handler == null)
             {
                 error = "invalid route entry";
+                return new List<AdaptedRoute>();
+            }
+            if (r.Path.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+            {
+                error = $"invalid route path '{r.Path}'";
                 return new List<AdaptedRoute>();
             }
             var path = r.Path.Trim().Trim('/');
@@ -462,6 +543,11 @@ public static class PluginEndpointRegistry
                 error = "invalid action entry";
                 return new List<AdaptedAction>();
             }
+            if (a.Path.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+            {
+                error = $"invalid action path '{a.Path}'";
+                return new List<AdaptedAction>();
+            }
             var path = a.Path.Trim().Trim('/');
             if (!RoutePathRegex.IsMatch(path) || path.Contains(".."))
             {
@@ -485,14 +571,11 @@ public static class PluginEndpointRegistry
         return list;
     }
 
-    private static string Err(string message) =>
-        JsonConvert.SerializeObject(new
-        {
-            success = false,
-            message,
-            code = Localization.ErrorCodeFor(400, message),
-            lang = Localization.Language,
-        });
+    private static string Err(int status, string message) =>
+        JsonConvert.SerializeObject(new Dictionary<string, object?> { ["success"] = false,
+                ["message"] = message,
+                ["code"] = Localization.ErrorCodeFor(status, message),
+                ["lang"] = Localization.Language });
 
     private sealed class Registration
     {
@@ -518,6 +601,7 @@ public sealed class AdaptedRouteRequest
 {
     public string PluginId { get; set; } = "";
     public string Path { get; set; } = "";
+    public string Query { get; set; } = "";
 }
 
 /// <summary>

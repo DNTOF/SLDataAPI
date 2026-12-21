@@ -54,8 +54,8 @@ public sealed class RootLoadEvaluation
 ///   - 角色/模板名固定为 <c>root</c>，id 固定为 <c>root</c>，密钥前缀 <c>sld_root_</c>；
 ///   - 每台服务器最多一把 root Key；二次创建返回 <c>root_key_exists</c>；
 ///   - 权限固定全开，忽略模板重定义与 <c>endpoints_override</c>；
-///   - 永久锁定：禁止吊销、轮换、重建或修改（统一返回 <c>root_key_locked</c>），只能通过本地控制台 <c>sldataapi factory-reset</c> 重置；
-///   - 加载 <c>apikey.config</c> 时若发现超过一条 root 记录则 fail-closed：全部 root 记录均不可鉴权，并提示执行 <c>sldataapi factory-reset</c>。
+///   - 永久锁定：禁止吊销、轮换、重建或修改（统一返回 <c>root_key_locked</c>），如需重置请在服务器上手动删除 <c>apikey.config</c>；
+///   - 加载 <c>apikey.config</c> 时若发现超过一条 root 记录则 fail-closed：全部 root 记录均不可鉴权，并提示手动删除 <c>apikey.config</c>。
 /// </summary>
 public static class RootKeyPolicy
 {
@@ -97,9 +97,7 @@ public static class RootKeyPolicy
                 if (rec != null && IsRootRecord(rec.Id, rec.Template))
                 {
                     code = CodeRootKeyExists;
-                    error = Localization.T(
-                        "root API Key 已存在（每台服务器仅允许一把 root Key；如需重置请在本地控制台执行 sldataapi factory-reset）",
-                        "A root API key already exists (only one root key is allowed per server; run sldataapi factory-reset from the local console to reset)");
+                    error = Localization.B(18);
                     return false;
                 }
             }
@@ -120,18 +118,14 @@ public static class RootKeyPolicy
         if (IsRootTemplate(template))
         {
             code = CodeRootKeyLocked;
-            error = Localization.T(
-                "不能使用 create 创建 root Key；请使用 sldataapi apikey create-root [note]",
-                "Cannot create a root key with create; use sldataapi apikey create-root [note]");
+            error = Localization.B(19);
             return false;
         }
 
         if (IsRootId(id))
         {
             code = CodeRootKeyLocked;
-            error = Localization.T(
-                "id \"root\" 为内置 root API Key 保留，不能用于其他模板",
-                "The id \"root\" is reserved for the built-in root API key and cannot be used for other templates");
+            error = Localization.B(20);
             return false;
         }
 
@@ -150,9 +144,7 @@ public static class RootKeyPolicy
         if (IsRootRecord(targetId, targetTemplate))
         {
             code = CodeRootKeyLocked;
-            error = Localization.T(
-                "root API Key 已永久锁定，不允许吊销、轮换或修改；如需重置请在本地控制台执行 sldataapi factory-reset",
-                "The root API key is permanently locked and cannot be revoked, rotated, or modified; run sldataapi factory-reset from the local console to reset");
+            error = Localization.B(21);
             return false;
         }
 
@@ -172,7 +164,7 @@ public static class RootKeyPolicy
     /// <summary>
     /// 评估从 <c>apikey.config</c> 加载的全部记录：
     /// 若存在超过一条 root 记录（<c>template == root</c> 或 <c>id == root</c>），fail-closed——
-    /// 全部 root 记录均不进入可鉴权集合，且返回错误提示要求执行 <c>sldataapi factory-reset</c>。
+    /// 全部 root 记录均不进入可鉴权集合，且返回错误提示要求在服务器上手动删除 <c>apikey.config</c>。
     /// 普通非 root 记录不受影响。
     /// </summary>
     public static RootLoadEvaluation EvaluateLoadedRecords(IReadOnlyList<RootKeyRecordInfo>? records)
@@ -194,9 +186,7 @@ public static class RootKeyPolicy
 
         if (rootIndices.Count > 1)
         {
-            string err = Localization.F(
-                "apikey.config 中检测到 {0} 条 root 记录（每台服务器仅允许 1 条）。已触发 fail-closed：所有 root Key 均拒绝鉴权。请在服务器本地控制台执行 sldataapi factory-reset 重置。",
-                "Detected {0} root records in apikey.config (only 1 is allowed per server). Fail-closed triggered: none of the root keys will authenticate. Run sldataapi factory-reset from the local server console.",
+            string err = Localization.BF(22,
                 rootIndices.Count);
             return new RootLoadEvaluation(true, rootIndices.Count, authenticable, err);
         }
@@ -212,9 +202,7 @@ public static class RootKeyPolicy
             }
             else
             {
-                string err = Localization.T(
-                    "apikey.config 中 id=\"root\" 的记录模板不是 root，已拒绝该记录鉴权。请检查配置或在本地控制台执行 sldataapi factory-reset。",
-                    "The record with id=\"root\" in apikey.config does not have template \"root\"; authentication for it has been refused. Inspect the config or run sldataapi factory-reset from the local console.");
+                string err = Localization.B(23);
                 return new RootLoadEvaluation(true, rootIndices.Count, authenticable, err);
             }
         }

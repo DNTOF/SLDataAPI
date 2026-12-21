@@ -114,6 +114,9 @@ public class ServerData
 
     /// <summary>本局枪械命中部位精简汇总（只读统计锁快照，不阻塞游戏主线程）。</summary>
     public JObject? hitbox_summary { get; set; }
+
+    /// <summary>浅拷贝快照（players 列表只读共享，序列化不修改）。</summary>
+    internal ServerData ShallowCopy() => (ServerData)MemberwiseClone();
 }
 
 /// <summary>Discovery entry for one adapted plugin (get_sl_data + /plugins/adapted).</summary>

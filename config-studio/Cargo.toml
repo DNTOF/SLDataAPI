@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/studio-core",
+    "crates/studio-gui",
+    "crates/studio-tui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["DNTOF <183398652+DNTOF@users.noreply.github.com>"]
+repository = "https://github.com/DNTOF/SLDataAPI"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+hex = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "5"
+similar = { version = "2", default-features = false, features = ["text"] }
+thiserror = "2"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+eframe = { version = "0.29", default-features = false, features = ["glow"] }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.28", default-features = false, features = ["events"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

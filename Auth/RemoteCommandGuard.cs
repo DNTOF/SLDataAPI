@@ -4,6 +4,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 using SLDataAPI.Services;
 
 namespace SLDataAPI.Auth;
@@ -24,23 +26,17 @@ public static class RemoteCommandGuard
     private static readonly HashSet<string> ManagementRoots =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "sldataapi", "slda" };
 
-    private static readonly char[] TokenSeparators = { ' ', '\t', '\r', '\n', '\f', '\v' };
-
     /// <summary>给上游平台的机器可读拒绝码。</summary>
     public const string RemoteDenyCode = "sldataapi_cli_forbidden";
 
     /// <summary>控制面拒绝文案（HTTP 403 / WS result 的 message），随 language 本地化。</summary>
     public static string RemoteDenyMessage =>
-        Localization.T(
-            "拒绝执行：SLDataAPI 管理命令（sldataapi / slda）不允许通过远程控制通道执行。" +
-            "API Key 的创建与吊销只能在服务器本地控制台（LocalAdmin / RemoteAdmin / 游戏内控制台）操作。",
-            "Denied: SLDataAPI management commands (sldataapi / slda) cannot be executed through the remote control channel. " +
-            "API key creation and revocation are only available from the local server console (LocalAdmin / RemoteAdmin / in-game console).");
+        Localization.B(17);
 
     /// <summary>
-    /// 命令是否会调起 SLDataAPI 管理 CLI。逐个空白分隔的 token 判定（不只看首 token，
-    /// 顺带挡住任何把命令当参数转发的包装命令），token 两端的点号/斜杠/引号等非字词字符先剥离，
-    /// 因此 <c>.sldataapi</c>、<c>"slda"</c>、<c>/SLDataAPI</c> 一并命中。
+    /// 命令是否会调起 SLDataAPI 管理 CLI。
+    /// 先移除零宽/格式/控制字符与引号并执行 NFKC 归一化（覆盖全角字母、嵌入引号如 <c>s"l"da</c>、非 ASCII 空白），
+    /// 再按全部非字词字符（含空白、点号、斜杠、分号、管道、等号等）切分全部词元逐一匹配管理命令根名。
     /// 宁可多挡：误挡会返回明确错误，漏挡等于密钥可被远程增发。
     /// </summary>
     public static bool IsManagementCommand(string? command)
@@ -48,22 +44,93 @@ public static class RemoteCommandGuard
         if (string.IsNullOrWhiteSpace(command))
             return false;
 
-        foreach (string token in command!.Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries))
+        string normalized;
+        try
         {
-            if (ManagementRoots.Contains(TrimToWord(token)))
+            normalized = command!.Normalize(NormalizationForm.FormKC);
+        }
+        catch
+        {
+            normalized = command!;
+        }
+
+        // 逐个空白分段扫描：跳过不含命令分隔符的纯 http(s):// URL 参数（避免如 ".m fetch https://example.com/slda/list.yml" 误挡）
+        foreach (string segment in SplitWhitespaceSegments(normalized))
+        {
+            if (IsPlainUrlArgument(segment))
+                continue;
+
+            // 先按“剥离格式符与引号后以非字词字符拆词”扫描；同时对原段直接拆词兜底，防止引号本来充当词边界时拼接漏检
+            if (ContainsManagementWord(segment, stripQuotes: true) ||
+                ContainsManagementWord(segment, stripQuotes: false))
                 return true;
         }
         return false;
     }
 
-    /// <summary>剥离 token 两端的非字词字符（点号、斜杠、引号、零宽字符等）。</summary>
-    private static string TrimToWord(string token)
+    private static IEnumerable<string> SplitWhitespaceSegments(string text)
     {
-        int start = 0;
-        int end = token.Length - 1;
-        while (start <= end && !IsWordChar(token[start])) start++;
-        while (end >= start && !IsWordChar(token[end])) end--;
-        return start > end ? "" : token.Substring(start, end - start + 1);
+        int start = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (char.IsWhiteSpace(text[i]))
+            {
+                if (start >= 0)
+                {
+                    yield return text.Substring(start, i - start);
+                    start = -1;
+                }
+            }
+            else if (start < 0)
+            {
+                start = i;
+            }
+        }
+        if (start >= 0)
+            yield return text.Substring(start);
+    }
+
+    private static bool IsPlainUrlArgument(string segment)
+    {
+        string trimmed = segment.Trim('"', '\'');
+        if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            if (c == ';' || c == '|' || c == '&' || c == '`' || c == '$' || c == '"' || c == '\'' || char.IsControl(c))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool ContainsManagementWord(string text, bool stripQuotes)
+    {
+        var word = new StringBuilder(16);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            UnicodeCategory cat = CharUnicodeInfo.GetUnicodeCategory(c);
+            if (cat == UnicodeCategory.Format || cat == UnicodeCategory.NonSpacingMark)
+                continue;
+            if (stripQuotes && (c == '"' || c == '\'' || c == '`'))
+                continue;
+
+            if (IsWordChar(c))
+            {
+                word.Append(c);
+            }
+            else if (word.Length > 0)
+            {
+                if (ManagementRoots.Contains(word.ToString()))
+                    return true;
+                word.Clear();
+            }
+        }
+
+        return word.Length > 0 && ManagementRoots.Contains(word.ToString());
     }
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';

@@ -86,9 +86,7 @@ public static class CassiePolicy
 
         if (exceededBuffer)
         {
-            error = Localization.F(
-                "translation 过长（上限 {0} 字符）",
-                "translation is too long (limit {0} characters)",
+            error = Localization.BF(24,
                 limit);
             return false;
         }
@@ -96,9 +94,7 @@ public static class CassiePolicy
         string trimmed = cleaned.Trim();
         if (trimmed.Length > limit)
         {
-            error = Localization.F(
-                "translation 过长（{0} 字符，上限 {1}）",
-                "translation is too long ({0} characters; limit {1})",
+            error = Localization.BF(25,
                 trimmed.Length,
                 limit);
             return false;
@@ -156,9 +152,7 @@ public sealed class CassieAdmissionGuard
                 allowed: false,
                 status: 429,
                 code: CassiePolicy.CodeQueueFull,
-                message: Localization.F(
-                    "CASSIE 待播队列已达上限（{0}/{1}），请稍后重试或先清空队列",
-                    "CASSIE pending queue is full ({0}/{1}); retry later or clear the queue",
+                message: Localization.BF(26,
                     pending,
                     _maxPendingQueue),
                 pendingCount: pending,
@@ -194,9 +188,7 @@ public sealed class CassieAdmissionGuard
                     allowed: false,
                     status: 429,
                     code: CassiePolicy.CodeRateLimited,
-                    message: Localization.F(
-                        "CASSIE 播报触发过于频繁（每 {0} 秒最多 {1} 次），请在 {2} 秒后重试",
-                        "CASSIE announcement rate limit exceeded (max {1} per {0}s); retry in {2}s",
+                    message: Localization.BF(27,
                         windowSec,
                         _maxPerKeyInWindow,
                         retryAfter),

@@ -13,7 +13,7 @@ LabAPI 原生插件 · 数据查询 · 远程控制 · 实时事件流 · 语音
 [![Tests](https://img.shields.io/github/actions/workflow/status/DNTOF/SLDataAPI/functional-tests.yml?branch=main&style=flat-square&label=tests)](https://github.com/DNTOF/SLDataAPI/actions/workflows/functional-tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-orange?style=flat-square)](LICENSE)
 <br>
-[![SCP:SL](https://img.shields.io/badge/SCP%3ASL-14.2.8-c0392b?style=flat-square)](https://scpslgame.com/)
+[![SCP:SL](https://img.shields.io/badge/SCP%3ASL-Dedicated%20Server-c0392b?style=flat-square)](https://scpslgame.com/)
 [![LabAPI](https://img.shields.io/badge/LabAPI-native-8e44ad?style=flat-square)](https://github.com/northwood-studios/LabAPI)
 [![.NET Framework](https://img.shields.io/badge/.NET%20Framework-4.8-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 ![QQ 群](https://img.shields.io/badge/QQ%20群-984840871-12b7f5?style=flat-square)

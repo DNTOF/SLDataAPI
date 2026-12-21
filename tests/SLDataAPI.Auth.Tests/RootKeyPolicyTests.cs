@@ -156,7 +156,8 @@ public class RootKeyPolicyTests
 
         Assert.True(eval.RootIntegrityFailed);
         Assert.Equal(2, eval.RootRecordCount);
-        Assert.Contains("factory-reset", eval.ErrorMessage);
+        Assert.Contains("apikey.config", eval.ErrorMessage);
+        Assert.DoesNotContain("factory-reset", eval.ErrorMessage);
 
         // 两条 root 记录全部 fail-closed
         Assert.False(eval.IsAuthenticableIndex(1));

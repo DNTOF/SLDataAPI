@@ -88,6 +88,22 @@ public class ControlAuditViewTests
         Assert.Contains("\"***\"", redacted);
     }
 
+    [Fact]
+    public void RedactSecrets_MasksBasicAuthCustomHeadersAndExtendedJsonSecretFields()
+    {
+        string raw = "Authorization: Basic dXNlcjpzZWNyZXQ= X-SLDataAPI-Key: super_key_1 X-DNTOF-Voice-Key: voice_key_2 " +
+                     "{\"refresh_token\":\"rt_123\",\"client_secret\":\"cs_456\",\"tls_password\":\"tp_789\",\"passphrase\":\"pp_000\"}";
+        string redacted = ControlAuditView.RedactSecrets(raw);
+        Assert.DoesNotContain("dXNlcjpzZWNyZXQ=", redacted);
+        Assert.DoesNotContain("super_key_1", redacted);
+        Assert.DoesNotContain("voice_key_2", redacted);
+        Assert.DoesNotContain("rt_123", redacted);
+        Assert.DoesNotContain("cs_456", redacted);
+        Assert.DoesNotContain("tp_789", redacted);
+        Assert.DoesNotContain("pp_000", redacted);
+        Assert.Contains("Basic ***", redacted);
+    }
+
     [Theory]
     [InlineData("/control/moderation/kick", true)]
     [InlineData("/control/console/command", true)]

@@ -1,0 +1,1190 @@
+{
+  "schema": "slda-offline-config-example/1",
+  "example": true,
+  "generated_by": "SLDataAPI Config Studio (Shared Core)",
+  "plugins_dir": "%AppData%\\SCP Secret Laboratory\\LabAPI\\plugins\\global\\",
+  "modules_dir": "%AppData%\\SCP Secret Laboratory\\LabAPI\\plugins\\global\\modules\\",
+  "files": [
+    {
+      "id": "sldata",
+      "path": "SLDataAPI/config.yml",
+      "download": "SLDataAPI-config.yml",
+      "sections": [
+        {
+          "title": "基础与日志",
+          "fields": [
+            {
+              "key": "debug",
+              "type": "bool",
+              "value": false,
+              "label": "调试日志",
+              "desc": "出问题排查时再开，控制台会输出更详细的运行过程；平时建议关掉。"
+            },
+            {
+              "key": "developer_mode",
+              "type": "bool",
+              "value": false,
+              "label": "开发者模式",
+              "desc": "给插件作者调试用的开关，会让启动日志打印更多内部信息；普通服主保持关闭即可。"
+            },
+            {
+              "key": "log_summary_interval_minutes",
+              "type": "int",
+              "value": 5,
+              "label": "网页控制台连接记录汇总间隔（分钟）",
+              "desc": "每隔多少分钟把网页控制台的连接记录汇总打印一次，减少刷屏；填 0 表示不汇总，可填 1 到 1440，改完立刻生效。",
+              "min": 0,
+              "max": 1440
+            },
+            {
+              "key": "log_throttle_seconds",
+              "type": "int",
+              "value": 60,
+              "label": "相同警告重复打印的最短间隔（秒）",
+              "desc": "同一条警告在这段时间内只打印一次，避免刷屏；填 0 表示每次都打印，最多 86400 秒。操作记录文件不受影响，改完立刻生效。",
+              "min": 0,
+              "max": 86400
+            },
+            {
+              "key": "language",
+              "type": "enum",
+              "value": "zh-CN",
+              "label": "接口提示文字的语言",
+              "desc": "只影响插件通过网页接口返回的提示文字。可选中文 zh-CN 或英文 en；填错了会自动用中文。",
+              "options": [
+                "zh-CN",
+                "en"
+              ]
+            },
+            {
+              "key": "log_directory",
+              "type": "string",
+              "value": "",
+              "label": "服务器日志所在文件夹",
+              "desc": "网页控制台读取服务器日志时用这个文件夹。留空表示让插件自己去找。",
+              "placeholder": "留空 = 自动探测"
+            },
+            {
+              "key": "log_warn_total_bytes",
+              "type": "int",
+              "value": 1073741824,
+              "label": "一类日志总大小上限（字节）",
+              "desc": "后台读取某一类日志时，总大小超过这个数就会提示文件太大并停止读取（默认 1 GiB），防止拉日志把服卡住。",
+              "bytes": true
+            },
+            {
+              "key": "log_warn_file_bytes",
+              "type": "int",
+              "value": 104857600,
+              "label": "单个日志文件大小上限（字节）",
+              "desc": "某一个日志文件超过这个大小，读取时就会提示文件过大（默认 100 MiB）。",
+              "bytes": true
+            },
+            {
+              "key": "log_warn_file_count",
+              "type": "int",
+              "value": 1000,
+              "label": "一类日志的文件数量上限",
+              "desc": "某一类日志的文件个数超过这个数，读取时就会提示文件太多（默认 1000）。"
+            },
+            {
+              "key": "auto_update_check",
+              "type": "bool",
+              "value": true,
+              "label": "自动检查新版本",
+              "desc": "开服时和之后每隔一段时间，去 GitHub 看看 SLDataAPI 有没有新版本。建议保持开启。"
+            },
+            {
+              "key": "auto_update_install",
+              "type": "bool",
+              "value": true,
+              "label": "自动下载并替换插件文件",
+              "desc": "发现新版本后自动下载并替换插件文件，下次重启服务器时生效，旧版本会另存为 .bak。只会安装正式版，不会装测试版。"
+            },
+            {
+              "key": "auto_update_check_interval_hours",
+              "type": "int",
+              "value": 72,
+              "label": "检查更新的间隔（小时）",
+              "desc": "两次检查新版本之间至少隔多少小时（默认 72）。填 0 或负数表示只在开服时检查一次。"
+            }
+          ]
+        },
+        {
+          "title": "网络端口与加密连接",
+          "fields": [
+            {
+              "key": "http_port",
+              "type": "int",
+              "value": 8081,
+              "label": "网页接口端口",
+              "desc": "查看服务器数据和网页控制台都通过这个端口连接（默认 8081）。修改后需要重启服务器。",
+              "min": 1,
+              "max": 65535,
+              "restart": true
+            },
+            {
+              "key": "push_interval_seconds",
+              "type": "int",
+              "value": 8,
+              "label": "数据推送间隔（秒）",
+              "desc": "服务器每隔多少秒向已连接的网页面板推送一次最新数据（默认 8）。数字越小更新越及时，但更占网络。",
+              "min": 1
+            },
+            {
+              "key": "tls_mode",
+              "type": "enum",
+              "value": "optional",
+              "label": "加密连接模式",
+              "desc": "off = 不加密；optional = 同一个端口加密和不加密都能连；required = 不加密的连接一律拒绝。修改后需要重启。",
+              "options": [
+                "off",
+                "optional",
+                "required"
+              ],
+              "restart": true
+            }
+          ]
+        },
+        {
+          "title": "密码验证、访问白名单与反代",
+          "fields": [
+            {
+              "key": "verify_token",
+              "type": "secret",
+              "value": "your_secret_token",
+              "label": "只读数据接口的密码",
+              "desc": "外部程序读取服务器数据时要带上这个密码。如果还是出厂默认的 your_secret_token、留空，或者不够复杂（至少 8 位，并包含大写字母、小写字母、数字和符号），数据接口会拒绝所有访问，请务必改成自己的强密码。"
+            },
+            {
+              "key": "control_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "开启网页控制功能",
+              "desc": "关闭时，所有控制类地址都当作不存在。要用网页控制台管理服务器时再打开。"
+            },
+            {
+              "key": "control_token",
+              "type": "secret",
+              "value": "",
+              "label": "旧版控制密码（已停用）",
+              "desc": "这个旧密码已经不再使用。即使填写，启动时也只会提示一下然后忽略；现在的权限请在 apikey.config 里设置。",
+              "deprecated": true
+            },
+            {
+              "key": "control_transport",
+              "type": "enum",
+              "value": "http",
+              "label": "控制功能的连接方式",
+              "desc": "http 和 ws 只能二选一，同一时间只有一种控制通道。修改后需要重启。",
+              "options": [
+                "http",
+                "ws"
+              ],
+              "restart": true
+            },
+            {
+              "key": "ws_control_max_sessions_per_key",
+              "type": "int",
+              "value": 8,
+              "label": "同一个密钥最多同时开几个控制连接",
+              "desc": "限制一个密钥同时打开的网页控制连接数量（默认 8，最多 32）。填 0 或负数会用回默认值，改完立刻生效。",
+              "min": 1,
+              "max": 32
+            },
+            {
+              "key": "auth_ban_threshold",
+              "type": "int",
+              "value": 40,
+              "label": "密码输错多少次后封禁 IP",
+              "desc": "同一个外部 IP 在 5 分钟内密码或密钥错误达到这个次数，就会被暂时封禁（默认 40）。填 0 或负数表示不自动封禁；服务器本机的访问不计入。"
+            },
+            {
+              "key": "trusted_proxies",
+              "type": "list",
+              "value": [],
+              "label": "可信的反向代理地址",
+              "desc": "只有来自这些地址的请求，才会采用它转发过来的访客真实 IP。每行填一个 IP 或网段（如 10.0.0.0/8）。没有用反向代理就保持为空。",
+              "placeholder": "例如 127.0.0.1\n10.0.0.0/8"
+            },
+            {
+              "key": "apikey_copy_to_clipboard",
+              "type": "bool",
+              "value": false,
+              "label": "新建密钥后复制到剪贴板",
+              "desc": "仅 Windows 有效。创建密钥后尽量自动复制到剪贴板，默认关闭。"
+            },
+            {
+              "key": "control_log_enabled",
+              "type": "bool",
+              "value": true,
+              "label": "记录网页控制操作",
+              "desc": "把网页控制台做过的操作写入 control_log.json，方便事后查是谁改了什么。建议保持开启。"
+            },
+            {
+              "key": "control_log_max_records",
+              "type": "int",
+              "value": 500,
+              "label": "控制操作记录最多保留条数",
+              "desc": "超过这个数量就删掉最旧的记录（默认 500）。填 0 或负数表示不自动清理。"
+            },
+            {
+              "key": "adapted_plugin_actions",
+              "type": "bool",
+              "value": true,
+              "label": "允许其他插件登记控制操作",
+              "desc": "允许第三方插件向控制接口登记自己的操作。这些操作默认不对任何密钥开放，需要你另外授权。"
+            }
+          ]
+        },
+        {
+          "title": "服务器数据与基础设置",
+          "fields": [
+            {
+              "key": "file_root",
+              "type": "string",
+              "value": "",
+              "label": "允许网页管理的文件夹",
+              "desc": "网页文件管理只能读写这个文件夹里面的内容，请填完整路径。留空表示关闭文件管理。",
+              "placeholder": "留空 = 禁用"
+            },
+            {
+              "key": "file_root_ws",
+              "type": "bool",
+              "value": true,
+              "label": "允许通过长连接分块传文件",
+              "desc": "开启后可以用长连接查看文件信息、分段下载和分段上传大文件；仍然需要先填写上面的文件夹。"
+            },
+            {
+              "key": "report_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "允许玩家在游戏里举报",
+              "desc": "开启后，玩家可以在 Esc 菜单的“服务器设置”面板里提交举报。默认关闭。"
+            },
+            {
+              "key": "report_max_records",
+              "type": "int",
+              "value": 50,
+              "label": "举报记录最多保留条数",
+              "desc": "超过这个数量时，会删掉最旧的已处理举报（默认 50）。"
+            },
+            {
+              "key": "report_rate_limit",
+              "type": "int",
+              "value": 5,
+              "label": "每人最多举报次数",
+              "desc": "在下面设定的时间段内，同一名玩家最多能提交这么多次举报（默认 5），防止刷举报。"
+            },
+            {
+              "key": "report_rate_window_minutes",
+              "type": "int",
+              "value": 30,
+              "label": "举报次数统计的时间段（分钟）",
+              "desc": "和上一项配合使用（默认 30）。例如默认设置下，每人每 30 分钟最多举报 5 次。"
+            }
+          ],
+          "note": "地图功能（/control/map/*）已拆分为 SLDataAPI.Module.Map；文件管理端点（/control/files/*）已合并入 SLDataAPI.Module.DangerZone；玩家举报端点（/control/reports）已拆分为 SLDataAPI.Module.Reports（复用此处的 report_* 配置项）。"
+        },
+        {
+          "title": "SLDataAPI.Module.DangerZone · 危险区：远程终端、文件管理、操作记录、插件上传（必须搭配 SLDataAPI 核心）",
+          "module": "danger",
+          "fields": [
+            {
+              "key": "danger_zone_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "开启危险区",
+              "desc": "危险区可以远程执行命令、读写服务器文件，风险很高。只有最高权限密钥并且使用加密连接时才能使用，不需要就保持关闭。",
+              "danger": true
+            },
+            {
+              "key": "danger_files_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "允许读写服务器上的任意文件",
+              "desc": "开启后可以读写整个服务器的文件系统，不限于指定文件夹。风险很高，不需要就关闭。",
+              "danger": true
+            },
+            {
+              "key": "danger_recordings_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "允许读取录音文件",
+              "desc": "开启后可以通过危险区下载已保存的语音录音。",
+              "danger": true
+            },
+            {
+              "key": "danger_plugins_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "允许上传和管理插件",
+              "desc": "开启后可以通过危险区上传、替换服务器上的插件文件。",
+              "danger": true
+            },
+            {
+              "key": "danger_replays_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "允许读取回合回放",
+              "desc": "开启后可以通过危险区下载已录好的回合走位回放。",
+              "danger": true
+            },
+            {
+              "key": "danger_audit_log",
+              "type": "string",
+              "value": "",
+              "label": "危险区操作记录保存位置",
+              "desc": "记录谁在危险区做了什么。留空则保存在配置文件夹里的 danger-audit.log。"
+            },
+            {
+              "key": "danger_audit_max_records",
+              "type": "int",
+              "value": 100000,
+              "label": "危险区操作记录最多保留条数",
+              "desc": "默认 100000，最多 10000000。填 0 或负数会用回默认值。"
+            },
+            {
+              "key": "danger_max_whole_file_bytes",
+              "type": "int",
+              "value": 8388608,
+              "label": "一次读写整个文件的大小上限（字节）",
+              "desc": "默认 8 MiB。比这更大的文件需要分块传输。",
+              "bytes": true
+            },
+            {
+              "key": "danger_max_chunk_bytes",
+              "type": "int",
+              "value": 4194304,
+              "label": "分块读写时每块的大小上限（字节）",
+              "desc": "默认 4 MiB。一般保持默认即可。",
+              "bytes": true
+            },
+            {
+              "key": "danger_max_body_bytes",
+              "type": "int",
+              "value": 16777216,
+              "label": "一次上传内容的大小上限（字节）",
+              "desc": "默认 16 MiB，防止一次写入过大的内容。",
+              "bytes": true
+            },
+            {
+              "key": "danger_recording_chunk_bytes",
+              "type": "int",
+              "value": 4194304,
+              "label": "下载录音时每块的大小上限（字节）",
+              "desc": "默认 4 MiB。一般保持默认即可。",
+              "bytes": true
+            },
+            {
+              "key": "danger_plugin_max_bytes",
+              "type": "int",
+              "value": 16777216,
+              "label": "上传插件文件的大小上限（字节）",
+              "desc": "默认 16 MiB。超过这个大小的插件文件会被拒绝。",
+              "bytes": true
+            },
+            {
+              "key": "danger_upload_part_max_age_hours",
+              "type": "int",
+              "value": 24,
+              "label": "未完成的上传碎片保留多久（小时）",
+              "desc": "上传中断后留下的碎片，超过这个时间会被自动清理。默认 24，可填 1 到 8760。"
+            },
+            {
+              "key": "danger_terminal_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "开启远程终端",
+              "desc": "允许通过网页在服务器上执行命令。只有先开启危险区才有作用，风险很高。",
+              "danger": true
+            },
+            {
+              "key": "terminal_shell",
+              "type": "string",
+              "value": "",
+              "label": "远程终端使用的命令程序",
+              "desc": "留空表示自动选择：Windows 用 cmd.exe，Linux 用 bash 或 sh。",
+              "placeholder": "留空 = 自动"
+            },
+            {
+              "key": "terminal_encoding",
+              "type": "string",
+              "value": "auto",
+              "label": "远程终端文字编码",
+              "desc": "一般保持 auto。如果终端输出是乱码，再改成 utf-8、oem、ansi，或具体的代码页编号或名称。"
+            },
+            {
+              "key": "terminal_working_directory",
+              "type": "string",
+              "value": "",
+              "label": "远程终端启动时所在的文件夹",
+              "desc": "留空表示使用游戏服务器当前所在的文件夹。"
+            },
+            {
+              "key": "terminal_exec_timeout_seconds",
+              "type": "int",
+              "value": 30,
+              "label": "单条命令最长运行时间（秒）",
+              "desc": "超过这个时间还没执行完的命令会被停止（默认 30）。"
+            },
+            {
+              "key": "terminal_idle_timeout_seconds",
+              "type": "int",
+              "value": 300,
+              "label": "交互终端多久没操作就关闭（秒）",
+              "desc": "默认 300 秒，也就是 5 分钟没操作就自动关闭。"
+            },
+            {
+              "key": "terminal_max_session_seconds",
+              "type": "int",
+              "value": 1800,
+              "label": "一次交互终端最长能开多久（秒）",
+              "desc": "默认 1800 秒，也就是 30 分钟后自动关闭。"
+            },
+            {
+              "key": "terminal_max_sessions",
+              "type": "int",
+              "value": 2,
+              "label": "同时最多开几个远程终端",
+              "desc": "默认 2 个。超过这个数量再开新的会被拒绝。"
+            },
+            {
+              "key": "terminal_max_output_bytes",
+              "type": "int",
+              "value": 1048576,
+              "label": "终端输出最多保留多少（字节）",
+              "desc": "默认 1 MiB。输出太长时只保留这么多，避免占满内存。",
+              "bytes": true
+            },
+            {
+              "key": "terminal_audit_log",
+              "type": "string",
+              "value": "",
+              "label": "远程终端操作记录保存位置",
+              "desc": "记录在远程终端里执行过的命令。留空则保存在配置文件夹里的 terminal-audit.log。"
+            }
+          ]
+        },
+        {
+          "title": "SLDataAPI.Module.Replay · 回合玩家走位回放",
+          "module": "replay",
+          "fields": [
+            {
+              "key": "round_replay",
+              "type": "bool",
+              "value": true,
+              "label": "记录每局玩家走位",
+              "desc": "每局每隔 0.2 秒记录一次玩家位置，回合结束后打包保存，方便赛后回放。要在网页里读取回放，还需要另外开启危险区的回放读取。"
+            },
+            {
+              "key": "replay_max_rounds",
+              "type": "int",
+              "value": 5,
+              "label": "最多保留几局回放",
+              "desc": "只保留最近这么多局的回放，更早的会被删掉（可填 1 到 50）。填 0 或负数会用回默认值。",
+              "min": 1,
+              "max": 50
+            },
+            {
+              "key": "replay_max_frame_bytes",
+              "type": "int",
+              "value": 33554432,
+              "label": "单局回放文件大小上限（字节）",
+              "desc": "一局的走位记录超过这个大小就停止继续写入（默认 32 MiB），可填 1 MiB 到 512 MiB。",
+              "bytes": true
+            }
+          ]
+        },
+        {
+          "title": "DisplayKit · 玩家屏幕显示扩展",
+          "module": "displaykit",
+          "note": "DisplayKit 模块没有自己的配置项；要显示什么文字、放在哪里、什么样式，由发起显示请求时填写的参数决定。",
+          "fields": []
+        },
+        {
+          "title": "SLDataAPI.Module.WebDav · 自动把录音上传到网盘（WebDAV）",
+          "module": "webdav",
+          "fields": [
+            {
+              "key": "webdav_upload_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "自动上传每局录音到网盘",
+              "desc": "开启后，每局录音打包完成就会自动上传到下面填写的网盘地址。"
+            },
+            {
+              "key": "webdav_url",
+              "type": "string",
+              "value": "",
+              "label": "网盘上传地址",
+              "desc": "必须是 https:// 开头的完整地址，也可以写成带 {filename} 或 {file} 的地址模板。",
+              "placeholder": "https://dav.example.com/records/"
+            },
+            {
+              "key": "webdav_username",
+              "type": "string",
+              "value": "",
+              "label": "网盘用户名",
+              "desc": "网盘要求登录时填写。允许匿名上传的话可以留空。"
+            },
+            {
+              "key": "webdav_password",
+              "type": "secret",
+              "value": "",
+              "label": "网盘密码",
+              "desc": "网盘要求登录时填写。可以留空；这个密码不会写进日志。"
+            },
+            {
+              "key": "webdav_remote_path_prefix",
+              "type": "string",
+              "value": "",
+              "label": "网盘上的保存文件夹",
+              "desc": "上传后放到网盘的哪个文件夹。如果上面的地址用了文件名模板，这一项不起作用。"
+            },
+            {
+              "key": "webdav_timeout_seconds",
+              "type": "int",
+              "value": 30,
+              "label": "单次上传最长等待（秒）",
+              "desc": "一次上传超过这个时间还没完成就当作失败（默认 30）。"
+            },
+            {
+              "key": "webdav_max_retries",
+              "type": "int",
+              "value": 5,
+              "label": "上传失败后最多再试几次",
+              "desc": "默认 5。算上第一次，总共最多会尝试 6 次。"
+            },
+            {
+              "key": "webdav_retry_interval_seconds",
+              "type": "int",
+              "value": 15,
+              "label": "失败后再次上传前等待多久（秒）",
+              "desc": "默认 15。之后每失败一次，等待时间会加倍变长，最长 600 秒。"
+            }
+          ]
+        },
+        {
+          "title": "语音相关的旧配置项（交给 EchoExpress）",
+          "module": "echo",
+          "note": "这些配置项仍保留在 SLDataAPI 的配置文件里，方便沿用旧设置；拆分后语音功能由 EchoExpress 提供，EchoExpress 自己的配置在 EchoExpress/config.yml。",
+          "fields": [
+            {
+              "key": "voice_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "开启语音转发（交给 EchoExpress）",
+              "desc": "语音功能现在由 EchoExpress 负责。这个开关保留在 SLDataAPI 里，方便沿用旧配置。"
+            },
+            {
+              "key": "voice_port",
+              "type": "int",
+              "value": 8082,
+              "label": "语音转发端口",
+              "desc": "语音单独使用的端口，和网页接口端口不是同一个（默认 8082）。",
+              "min": 1,
+              "max": 65535
+            },
+            {
+              "key": "voice_record_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "自动保存每局语音录音",
+              "desc": "开启后会保存每局的语音录音。需要先打开上面的语音转发。"
+            },
+            {
+              "key": "voice_record_max_rounds",
+              "type": "int",
+              "value": 10,
+              "label": "语音录音最多保留几局",
+              "desc": "默认 10。填 0 或负数表示不自动删除旧录音。"
+            },
+            {
+              "key": "voice_record_dir",
+              "type": "string",
+              "value": "",
+              "label": "语音录音保存文件夹",
+              "desc": "留空表示保存到默认的 SLDataAPI/VoiceRecords。"
+            },
+            {
+              "key": "voice_record_warn_total_bytes",
+              "type": "int",
+              "value": 2147483648,
+              "label": "录音文件夹大小提醒（字节）",
+              "desc": "录音文件夹总大小超过这个数时提醒你清理（默认 2 GiB）。",
+              "bytes": true
+            }
+          ]
+        },
+        {
+          "title": "命中统计相关的旧配置项（交给 HitINF）",
+          "module": "hitinf",
+          "note": "这些配置项仍保留在 SLDataAPI 的配置文件里，方便沿用旧设置；拆分后 11 个身体部位的命中统计由 HitINF 提供，HitINF 自己的配置在 HitINF/config.yml。",
+          "fields": [
+            {
+              "key": "hitbox_stats_enabled",
+              "type": "bool",
+              "value": true,
+              "label": "统计枪械打中了身体哪个部位",
+              "desc": "命中统计现在由 HitINF 负责。这个开关保留在 SLDataAPI 里，方便沿用旧配置。"
+            },
+            {
+              "key": "hitbox_fine_use_hitreg_event",
+              "type": "bool",
+              "value": false,
+              "label": "用游戏自带的命中事件细分部位",
+              "desc": "只在 SCP:SL 15.0 有效，改用游戏提供的命中事件来判断打中了哪个部位；14.x 会忽略这一项。",
+              "only15": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "echo",
+      "path": "EchoExpress/config.yml",
+      "download": "EchoExpress-config.yml",
+      "module": "echo",
+      "sections": [
+        {
+          "title": "EchoExpress · 基础设置",
+          "module": "echo",
+          "fields": [
+            {
+              "key": "log_level",
+              "type": "enum",
+              "value": "Info",
+              "label": "日志详细程度",
+              "desc": "可选 Debug、Info、Warn、Error，越靠前输出越多。平时用 Info 即可。",
+              "options": [
+                "Debug",
+                "Info",
+                "Warn",
+                "Error"
+              ]
+            },
+            {
+              "key": "debug",
+              "type": "bool",
+              "value": false,
+              "label": "调试日志",
+              "desc": "出问题排查时再开，相当于把日志详细程度设为 Debug；平时建议关掉。"
+            },
+            {
+              "key": "language",
+              "type": "enum",
+              "value": "zh-CN",
+              "label": "接口提示文字的语言",
+              "desc": "可选中文 zh-CN 或英文 en。",
+              "options": [
+                "zh-CN",
+                "en"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "EchoExpress · 实时语音转播",
+          "module": "echo",
+          "fields": [
+            {
+              "key": "voice_enabled",
+              "type": "bool",
+              "value": true,
+              "label": "开启实时语音转播",
+              "desc": "开启后，外部程序（比如网页或直播工具）可以实时接收游戏内语音。修改后需要重启。",
+              "restart": true
+            },
+            {
+              "key": "bind_address",
+              "type": "string",
+              "value": "0.0.0.0",
+              "label": "语音服务监听哪个网络地址",
+              "desc": "默认 0.0.0.0 表示本机所有网卡都能连。只想让本机访问可改成 127.0.0.1，也可以填指定网卡的 IP。",
+              "restart": true
+            },
+            {
+              "key": "voice_port",
+              "type": "int",
+              "value": 8082,
+              "label": "语音服务端口",
+              "desc": "单独运行时，外部程序通过这个端口连接语音服务（默认 8082）。",
+              "min": 1,
+              "max": 65535,
+              "restart": true
+            },
+            {
+              "key": "allow_anonymous",
+              "type": "bool",
+              "value": false,
+              "label": "允许不带密码连接",
+              "desc": "默认关闭，连接时必须提供访问密码。只有确定网络环境安全时才打开。"
+            },
+            {
+              "key": "access_token",
+              "type": "secret",
+              "value": "",
+              "label": "语音服务访问密码",
+              "desc": "外部程序连接语音服务时要带上这个密码。默认留空；不允许匿名连接时请设置一个。"
+            },
+            {
+              "key": "access_tokens",
+              "type": "list",
+              "value": [],
+              "label": "更多可用的访问密码",
+              "desc": "每行填一个。连接时带上其中任意一个非空密码即可通过，方便给不同的人分别发密码。"
+            },
+            {
+              "key": "max_clients",
+              "type": "int",
+              "value": 8,
+              "label": "最多同时有多少个程序收听语音",
+              "desc": "默认 8，可填 1 到 64。",
+              "min": 1,
+              "max": 64
+            }
+          ]
+        },
+        {
+          "title": "EchoExpress · 按玩家分开录音、混音与空间提醒",
+          "module": "echo",
+          "fields": [
+            {
+              "key": "voice_record_enabled",
+              "type": "bool",
+              "value": false,
+              "label": "按玩家分开录音",
+              "desc": "开启后，每个说话的玩家会单独保存一条音轨，方便后期混音。需要先开启实时语音转播。"
+            },
+            {
+              "key": "voice_record_max_rounds",
+              "type": "int",
+              "value": 10,
+              "label": "录音最多保留几局",
+              "desc": "默认 10。填 0 或负数表示不自动删除旧录音。"
+            },
+            {
+              "key": "voice_record_dir",
+              "type": "string",
+              "value": "",
+              "label": "录音保存文件夹",
+              "desc": "留空表示保存到默认的 EchoExpress/VoiceRecords 文件夹。"
+            },
+            {
+              "key": "voice_record_warn_total_bytes",
+              "type": "int",
+              "value": 2147483648,
+              "label": "录音文件夹大小提醒（字节）",
+              "desc": "录音总大小超过这个数时提醒你清理（默认 2 GiB）。填 0 或负数表示不提醒。",
+              "bytes": true
+            },
+            {
+              "key": "recording_chunk_bytes",
+              "type": "int",
+              "value": 4194304,
+              "label": "下载录音时每块的大小（字节）",
+              "desc": "默认 4 MiB，可填 64 KiB 到 16 MiB。一般不用改。",
+              "bytes": true
+            },
+            {
+              "key": "notify_players_on_record",
+              "type": "bool",
+              "value": true,
+              "label": "开局告诉玩家正在录音",
+              "desc": "开启录音后，每局开始时提示玩家本局语音会被录下。建议保持开启。"
+            }
+          ]
+        },
+        {
+          "title": "EchoExpress · 接入 SLDataAPI（可选）",
+          "module": "echo",
+          "fields": [
+            {
+              "key": "sl_data_api_bridge_enabled",
+              "type": "bool",
+              "value": true,
+              "label": "允许接入 SLDataAPI",
+              "desc": "服务器上同时装了 SLDataAPI 时，自动把语音功能接到 SLDataAPI 上。没有装 SLDataAPI 时，EchoExpress 照常单独运行。修改后需要重启。",
+              "restart": true
+            },
+            {
+              "key": "allow_bridge_recording_toggle",
+              "type": "bool",
+              "value": true,
+              "label": "允许通过 SLDataAPI 开关录音",
+              "desc": "开启后，可以在 SLDataAPI 的控制功能里打开或关闭本插件的录音。"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hitinf",
+      "path": "HitINF/config.yml",
+      "download": "HitINF-config.yml",
+      "module": "hitinf",
+      "sections": [
+        {
+          "title": "HitINF · 11 个身体部位的命中统计",
+          "module": "hitinf",
+          "fields": [
+            {
+              "key": "hitbox_stats_enabled",
+              "type": "bool",
+              "value": true,
+              "label": "开启 11 个身体部位的命中统计",
+              "desc": "开启后会分别统计打中头部、胸部、四肢等 11 个部位的次数。改完立刻生效。"
+            },
+            {
+              "key": "enable_fine_harmony_patch",
+              "type": "bool",
+              "value": true,
+              "label": "启用细分部位识别",
+              "desc": "关闭后只统计头部、身体、四肢这种粗略分区（除非在 15.0 改用游戏自带的命中事件）。一般保持开启。"
+            },
+            {
+              "key": "hitbox_fine_use_hitreg_event",
+              "type": "bool",
+              "value": false,
+              "label": "改用游戏自带的命中事件识别部位",
+              "desc": "只在 SCP:SL 15.0 有效，改用游戏提供的命中事件来判断打中了哪个部位；14.x 会忽略这一项。",
+              "only15": true
+            },
+            {
+              "key": "fine_event_pair_window_ms",
+              "type": "int",
+              "value": 250,
+              "label": "两条命中记录算同一次的时间范围（毫秒）",
+              "desc": "默认 250。用来把同一次射击产生的两条记录对应起来，一般不用改。",
+              "only15": true,
+              "restart": true
+            },
+            {
+              "key": "fine_event_max_per_pair",
+              "type": "int",
+              "value": 32,
+              "label": "同一次命中最多等待多少条配对记录",
+              "desc": "默认 32。一般不用改。",
+              "restart": true
+            },
+            {
+              "key": "fine_event_queue_limit",
+              "type": "int",
+              "value": 512,
+              "label": "等待配对的命中记录总数上限",
+              "desc": "默认 512，防止等待配对的记录积压太多。一般不用改。",
+              "restart": true
+            }
+          ]
+        },
+        {
+          "title": "HitINF · 统计保留多久、最多记多少",
+          "module": "hitinf",
+          "fields": [
+            {
+              "key": "max_history_rounds",
+              "type": "int",
+              "value": 5,
+              "label": "保留最近几局的统计",
+              "desc": "默认 5。填 0 表示不保留以前回合的统计。",
+              "min": 0,
+              "restart": true
+            },
+            {
+              "key": "max_players",
+              "type": "int",
+              "value": 200,
+              "label": "一局最多统计多少名玩家",
+              "desc": "默认 200。一般不用改。",
+              "restart": true
+            },
+            {
+              "key": "max_weapons",
+              "type": "int",
+              "value": 64,
+              "label": "一局最多统计多少种武器",
+              "desc": "默认 64。一般不用改。",
+              "restart": true
+            },
+            {
+              "key": "max_recent",
+              "type": "int",
+              "value": 50,
+              "label": "最近命中记录保留多少条",
+              "desc": "默认 50，只保留最新的这些条命中记录。",
+              "restart": true
+            }
+          ]
+        },
+        {
+          "title": "HitINF · DisplayKit 11 区命中提示 HUD",
+          "module": "hitinf",
+          "fields": [
+            {
+              "key": "display_kit_hud_enabled",
+              "type": "bool",
+              "value": true,
+              "label": "启用 DisplayKit 11 区命中提示 HUD",
+              "desc": "仅 SCP:SL 15.0 有效。命中玩家后在右下角显示 11 区人体轮廓命中提示；支持热重载。",
+              "only15": true
+            },
+            {
+              "key": "display_kit_hud_duration_seconds",
+              "type": "float",
+              "value": 5.0,
+              "label": "命中提示 HUD 常亮时长（秒）",
+              "desc": "仅 SCP:SL 15.0 有效。默认 5.0 秒，运行时钳制在 0.5 到 30.0 秒之间。",
+              "min_float": 0.5,
+              "max_float": 30.0,
+              "only15": true
+            },
+            {
+              "key": "display_kit_hud_fade_in_seconds",
+              "type": "float",
+              "value": 0.7,
+              "label": "命中提示 HUD 渐显时长（秒）",
+              "desc": "仅 SCP:SL 15.0 有效。默认 0.7 秒，运行时钳制在 0.0 到 5.0 秒之间。",
+              "min_float": 0.0,
+              "max_float": 5.0,
+              "only15": true
+            },
+            {
+              "key": "display_kit_hud_fade_out_seconds",
+              "type": "float",
+              "value": 0.5,
+              "label": "命中提示 HUD 渐隐时长（秒）",
+              "desc": "仅 SCP:SL 15.0 有效。默认 0.5 秒，运行时钳制在 0.0 到 5.0 秒之间。",
+              "min_float": 0.0,
+              "max_float": 5.0,
+              "only15": true
+            },
+            {
+              "key": "display_kit_hud_sort_order",
+              "type": "int",
+              "value": 50,
+              "label": "命中提示 HUD 画布排序层级",
+              "desc": "仅 SCP:SL 15.0 有效。DisplayKit 画布的 SortOrder 排序层级（默认 50）。",
+              "only15": true
+            },
+            {
+              "key": "display_kit_hud_scale",
+              "type": "float",
+              "value": 1.0,
+              "label": "命中提示 HUD 整体缩放倍率",
+              "desc": "仅 SCP:SL 15.0 有效。默认 1.0，运行时钳制在 0.6 到 1.5 之间。",
+              "min_float": 0.6,
+              "max_float": 1.5,
+              "only15": true
+            }
+          ]
+        },
+        {
+          "title": "HitINF · 日志与接入 SLDataAPI",
+          "module": "hitinf",
+          "fields": [
+            {
+              "key": "log_level",
+              "type": "enum",
+              "value": "Info",
+              "label": "日志详细程度",
+              "desc": "可选 Debug、Info、Warn、Error，越靠前输出越多。平时用 Info 即可。",
+              "options": [
+                "Debug",
+                "Info",
+                "Warn",
+                "Error"
+              ]
+            },
+            {
+              "key": "debug",
+              "type": "bool",
+              "value": false,
+              "label": "调试日志",
+              "desc": "出问题排查时再开，相当于把日志详细程度设为 Debug；平时建议关掉。"
+            },
+            {
+              "key": "language",
+              "type": "enum",
+              "value": "zh-CN",
+              "label": "接口提示文字的语言",
+              "desc": "可选中文 zh-CN 或英文 en。",
+              "options": [
+                "zh-CN",
+                "en"
+              ]
+            },
+            {
+              "key": "sl_data_api_bridge_enabled",
+              "type": "bool",
+              "value": true,
+              "label": "允许接入 SLDataAPI",
+              "desc": "服务器上同时装了 SLDataAPI 时，自动把命中统计接到 SLDataAPI 上。没有装 SLDataAPI 时，HitINF 照常单独运行。修改后需要重启。",
+              "restart": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "id": "danger",
+      "name": "SLDataAPI.Module.DangerZone",
+      "short": "DangerZone",
+      "kind": "submodule",
+      "module_id": "sldataapi.module.dangerzone",
+      "repo": "DNTOF/SLDataAPI",
+      "releases": "https://github.com/DNTOF/SLDataAPI/releases",
+      "license": "Apache-2.0",
+      "config_path": "SLDataAPI/config.yml",
+      "asset_prefix": "SLDataAPI.Module.DangerZone",
+      "binding": "必须搭配 SLDataAPI 核心一起用：它使用核心的权限检查、核心唯一的最高权限密钥和加密连接，不能脱离 SLDataAPI 单独运行。",
+      "desc": "危险区与文件管理：合并承载文件管理（/control/files/*）及远程终端、任意文件读写、审计日志与插件上传；高风险，必须搭配 SLDataAPI 核心复用密钥与 TLS。"
+    },
+    {
+      "id": "replay",
+      "name": "SLDataAPI.Module.Replay",
+      "short": "Replay",
+      "kind": "submodule",
+      "module_id": "sldataapi.module.replay",
+      "repo": "DNTOF/SLDataAPI",
+      "releases": "https://github.com/DNTOF/SLDataAPI/releases",
+      "license": "Apache-2.0",
+      "config_path": "SLDataAPI/config.yml",
+      "asset_prefix": "SLDataAPI.Module.Replay",
+      "desc": "记录整局玩家走位供赛后回放：每 0.2 秒记录一次位置，回合结束后打包成 .sldreplay.zip 保存。"
+    },
+    {
+      "id": "displaykit",
+      "name": "SLDataAPI.Module.DisplayKit",
+      "short": "DisplayKit",
+      "kind": "submodule",
+      "module_id": "sldataapi.module.displaykit",
+      "repo": "DNTOF/SLDataAPI",
+      "releases": "https://github.com/DNTOF/SLDataAPI/releases",
+      "license": "Apache-2.0",
+      "config_path": "（无 YAML 配置键）",
+      "asset_prefix": "SLDataAPI.Module.DisplayKit",
+      "desc": "在玩家屏幕上显示自定义 HUD 或文字，比如服务器公告、提示信息。"
+    },
+    {
+      "id": "webdav",
+      "name": "SLDataAPI.Module.WebDav",
+      "short": "WebDav",
+      "kind": "submodule",
+      "module_id": "sldataapi.module.webdav",
+      "repo": "DNTOF/SLDataAPI",
+      "releases": "https://github.com/DNTOF/SLDataAPI/releases",
+      "license": "Apache-2.0",
+      "config_path": "SLDataAPI/config.yml",
+      "asset_prefix": "SLDataAPI.Module.WebDav",
+      "desc": "每局录音打包完成后，自动上传到你指定的网盘（WebDAV，必须使用 https 加密地址），上传失败会自动重试。"
+    },
+    {
+      "id": "map",
+      "name": "SLDataAPI.Module.Map",
+      "short": "Map",
+      "kind": "submodule",
+      "module_id": "sldataapi.module.map",
+      "repo": "DNTOF/SLDataAPI",
+      "releases": "https://github.com/DNTOF/SLDataAPI/releases",
+      "license": "Apache-2.0",
+      "config_path": "（无 YAML 配置键）",
+      "asset_prefix": "SLDataAPI.Module.Map",
+      "desc": "地图布局、导出与设施控制仓内模块：独立承载 /control/map/* 全部 5 个端点（layout/export/seed/status/facility）与回合地图生命周期钩子。"
+    },
+    {
+      "id": "slplayer",
+      "name": "SLDataAPI.Module.SlPlayer",
+      "short": "SlPlayer",
+      "kind": "submodule",
+      "module_id": "sldataapi.module.slplayer",
+      "repo": "DNTOF/SLDataAPI",
+      "releases": "https://github.com/DNTOF/SLDataAPI/releases",
+      "license": "Apache-2.0",
+      "config_path": "（无 YAML 配置键）",
+      "asset_prefix": "SLDataAPI.Module.SlPlayer",
+      "desc": "SLPlayer 音乐播放控制仓内模块：独立承载 /control/plugins/slplayer 控制端点（通过反射调用 SLPlayer_GUI 的 MusicController，支持播放控制与云端歌单拉取）。"
+    },
+    {
+      "id": "reports",
+      "name": "SLDataAPI.Module.Reports",
+      "short": "Reports",
+      "kind": "submodule",
+      "module_id": "sldataapi.module.reports",
+      "repo": "DNTOF/SLDataAPI",
+      "releases": "https://github.com/DNTOF/SLDataAPI/releases",
+      "license": "Apache-2.0",
+      "config_path": "SLDataAPI/config.yml",
+      "asset_prefix": "SLDataAPI.Module.Reports",
+      "desc": "举报管理仓内模块：独立承载 ReportService、ReportStorage、/control/reports 控制端点（list/handle）与玩家加入/离开举报下拉刷新钩子；使用 SLDataAPI/config.yml 中的 report_* 配置项。"
+    },
+    {
+      "id": "echo",
+      "name": "EchoExpress",
+      "short": "EchoExpress",
+      "kind": "independent",
+      "repo": "DNTOF/EchoExpress",
+      "releases": "https://github.com/DNTOF/EchoExpress/releases",
+      "license": "Apache-2.0",
+      "config_path": "LabAPI/configs/<端口或 global>/EchoExpress/config.yml",
+      "asset_prefix": "EchoExpress",
+      "desc": "独立语音插件，支持实时转播、按玩家分开录音和混音。不装 SLDataAPI 也能单独运行；装了 SLDataAPI 时可以选择接上去一起用。"
+    },
+    {
+      "id": "hitinf",
+      "name": "HitINF",
+      "short": "HitINF",
+      "kind": "independent",
+      "repo": "DNTOF/HitINF",
+      "releases": "https://github.com/DNTOF/HitINF/releases",
+      "license": "Apache-2.0",
+      "config_path": "LabAPI/configs/<端口或 global>/HitINF/config.yml",
+      "asset_prefix": "HitINF",
+      "desc": "独立命中统计插件，把命中细化到 11 个身体部位，其他程序可以查询统计或实时接收命中记录。不装 SLDataAPI 也能单独运行；并预留了后续用 DisplayKit 画命中提示的接口。"
+    }
+  ],
+  "displaykit_constants": [
+    [
+      "MaxManagedCanvases",
+      "16",
+      "屏幕上最多同时显示多少个文字框"
+    ],
+    [
+      "MaxTextLength",
+      "2048",
+      "一条文字最多多少个字"
+    ],
+    [
+      "DefaultFontSize",
+      "20",
+      "默认字号（最大 120）"
+    ],
+    [
+      "DefaultOpacity",
+      "1",
+      "默认不透明度（1 = 完全不透明）"
+    ],
+    [
+      "DefaultPadding",
+      "10",
+      "文字和边框之间的默认留白（最大 100）"
+    ],
+    [
+      "DefaultBorderRadius",
+      "6",
+      "文字框默认圆角（最大 64）"
+    ],
+    [
+      "DefaultMaxWidthPercent",
+      "60",
+      "文字框默认最多占屏幕宽度的百分比（10 到 100）"
+    ],
+    [
+      "DefaultBackgroundAlpha",
+      "0.65",
+      "默认背景透明度"
+    ]
+  ]
+}

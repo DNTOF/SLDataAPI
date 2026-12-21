@@ -373,16 +373,6 @@ public sealed class IpBanPolicy
         }
     }
 
-    /// <summary>仅清空内存中的封禁表与失败计数（不写盘，供出厂重置删除 <c>ip-bans.json</c> 前调用）。</summary>
-    public void ClearInMemoryOnly()
-    {
-        lock (_gate)
-        {
-            _bans.Clear();
-            _attempts.Clear();
-        }
-    }
-
     private DateTime NowUtc()
     {
         DateTime dt = _utcNow();

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace SLDataAPI.Services;
 
@@ -34,6 +35,7 @@ public static class AuditFileGuard
     private static readonly object RegistryLock = new object();
     private static readonly List<string> RegisteredPaths = new List<string>();
     private static readonly List<string> RegisteredDirectories = new List<string>();
+    private static readonly List<string> StickyAuditPaths = new List<string>();
 
     private static readonly System.Text.RegularExpressions.Regex ShortNamePattern =
         new System.Text.RegularExpressions.Regex("~[0-9]", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
@@ -55,20 +57,14 @@ public static class AuditFileGuard
     /// <summary>注册一个受保护的审计文件路径（插件启用时调用，支持自定义路径）。</summary>
     public static void RegisterProtectedPath(string? path)
     {
-        string? normalized = TryNormalizePath(path);
-        if (string.IsNullOrEmpty(normalized))
-            return;
+        AddNormalizedAndRealPath(RegisteredPaths, path);
+    }
 
-        StringComparison cmp = DefaultComparison;
-        lock (RegistryLock)
-        {
-            for (int i = 0; i < RegisteredPaths.Count; i++)
-            {
-                if (string.Equals(RegisteredPaths[i], normalized, cmp))
-                    return;
-            }
-            RegisteredPaths.Add(normalized!);
-        }
+    /// <summary>注册历史自定义审计文件路径：在热重载 ReplaceRegistrations 时继续保持保护，直至进程停用 ClearRegisteredPaths。</summary>
+    public static void RegisterStickyAuditPath(string? path)
+    {
+        AddNormalizedAndRealPath(StickyAuditPaths, path);
+        AddNormalizedAndRealPath(RegisteredPaths, path);
     }
 
     /// <summary>批量注册受保护审计文件路径。</summary>
@@ -83,20 +79,7 @@ public static class AuditFileGuard
     /// <summary>注册一个受保护目录（如语音录音目录或回放目录）：该目录本身及其下任意路径均对非 root 路径受保护。</summary>
     public static void RegisterProtectedDirectory(string? directoryPath)
     {
-        string? normalized = TryNormalizePath(directoryPath);
-        if (string.IsNullOrEmpty(normalized))
-            return;
-
-        StringComparison cmp = DefaultComparison;
-        lock (RegistryLock)
-        {
-            for (int i = 0; i < RegisteredDirectories.Count; i++)
-            {
-                if (string.Equals(RegisteredDirectories[i], normalized, cmp))
-                    return;
-            }
-            RegisteredDirectories.Add(normalized!);
-        }
+        AddNormalizedAndRealPath(RegisteredDirectories, directoryPath);
     }
 
     /// <summary>清空已注册的受保护文件路径与受保护目录（插件重载或单元测试隔离时调用）。</summary>
@@ -106,12 +89,14 @@ public static class AuditFileGuard
         {
             RegisteredPaths.Clear();
             RegisteredDirectories.Clear();
+            StickyAuditPaths.Clear();
         }
     }
 
     /// <summary>
     /// 在单次加锁内原子替换全部已注册受保护文件路径与受保护目录，
     /// 避免热重载先清空再逐条注册期间出现并发未受保护窗口。
+    /// 历史通过 <see cref="RegisterStickyAuditPath"/> 登记的自定义审计文件路径会被保留。
     /// </summary>
     public static void ReplaceRegistrations(IEnumerable<string?>? paths, IEnumerable<string?>? directories)
     {
@@ -120,40 +105,21 @@ public static class AuditFileGuard
         if (paths != null)
         {
             foreach (string? raw in paths)
-            {
-                string? norm = TryNormalizePath(raw);
-                if (string.IsNullOrEmpty(norm))
-                    continue;
-                bool exists = false;
-                for (int i = 0; i < nextPaths.Count; i++)
-                {
-                    if (string.Equals(nextPaths[i], norm, cmp)) { exists = true; break; }
-                }
-                if (!exists)
-                    nextPaths.Add(norm!);
-            }
+                AppendNormalizedAndReal(nextPaths, raw, cmp);
         }
 
         var nextDirs = new List<string>();
         if (directories != null)
         {
             foreach (string? rawDir in directories)
-            {
-                string? norm = TryNormalizePath(rawDir);
-                if (string.IsNullOrEmpty(norm))
-                    continue;
-                bool exists = false;
-                for (int i = 0; i < nextDirs.Count; i++)
-                {
-                    if (string.Equals(nextDirs[i], norm, cmp)) { exists = true; break; }
-                }
-                if (!exists)
-                    nextDirs.Add(norm!);
-            }
+                AppendNormalizedAndReal(nextDirs, rawDir, cmp);
         }
 
         lock (RegistryLock)
         {
+            for (int i = 0; i < StickyAuditPaths.Count; i++)
+                AppendUnique(nextPaths, StickyAuditPaths[i], cmp);
+
             RegisteredPaths.Clear();
             RegisteredPaths.AddRange(nextPaths);
             RegisteredDirectories.Clear();
@@ -221,6 +187,21 @@ public static class AuditFileGuard
 
         string trimmed = fullPath!.Trim();
         string normalized = TryNormalizePath(trimmed) ?? trimmed;
+        string? resolvedReal = TryResolveRealPath(normalized);
+
+        if (IsCandidateProtected(normalized, caseInsensitive))
+            return true;
+
+        if (!string.IsNullOrEmpty(resolvedReal) &&
+            !string.Equals(resolvedReal, normalized, GetComparison(caseInsensitive)) &&
+            IsCandidateProtected(resolvedReal!, caseInsensitive))
+            return true;
+
+        return false;
+    }
+
+    private static bool IsCandidateProtected(string normalized, bool? caseInsensitive)
+    {
         string name = ExtractFileName(normalized);
         if (MatchesAuditFileName(name, caseInsensitive))
             return true;
@@ -243,8 +224,8 @@ public static class AuditFileGuard
         {
             if (string.Equals(normalized, reg, cmp))
                 return true;
-            // 同时保护已注册自定义路径的临时/备份/轮转变体（如 custom-term.jsonl.tmp / .bak / .1）
-            if (normalized.Length > reg.Length + 1 &&
+            // 同时保护已注册自定义路径的临时/备份/轮转变体（含单末尾点号如 custom-term.jsonl. 及 .tmp / .bak / .1）
+            if (normalized.Length >= reg.Length + 1 &&
                 normalized[reg.Length] == '.' &&
                 normalized.StartsWith(reg, cmp))
                 return true;
@@ -312,6 +293,114 @@ public static class AuditFileGuard
         int slash = Math.Max(trimmed.LastIndexOf('/'), trimmed.LastIndexOf('\\'));
         return slash >= 0 ? trimmed.Substring(slash + 1) : trimmed;
     }
+
+    private static void AddNormalizedAndRealPath(List<string> target, string? rawPath)
+    {
+        StringComparison cmp = DefaultComparison;
+        var items = new List<string>(2);
+        AppendNormalizedAndReal(items, rawPath, cmp);
+        if (items.Count == 0)
+            return;
+
+        lock (RegistryLock)
+        {
+            for (int i = 0; i < items.Count; i++)
+                AppendUnique(target, items[i], cmp);
+        }
+    }
+
+    private static void AppendNormalizedAndReal(List<string> target, string? rawPath, StringComparison cmp)
+    {
+        string? norm = TryNormalizePath(rawPath);
+        if (string.IsNullOrEmpty(norm))
+            return;
+        AppendUnique(target, norm!, cmp);
+
+        string? real = TryResolveRealPath(norm!);
+        if (!string.IsNullOrEmpty(real))
+            AppendUnique(target, real!, cmp);
+    }
+
+    private static void AppendUnique(List<string> target, string value, StringComparison cmp)
+    {
+        for (int i = 0; i < target.Count; i++)
+        {
+            if (string.Equals(target[i], value, cmp))
+                return;
+        }
+        target.Add(value);
+    }
+
+    /// <summary>
+    /// 尽力将可能经过符号链接祖先的路径解析为规范真实路径（用于防止符号链接 FileRoot 绕过目录守卫）。
+    /// 对不存在的目标逐级向上找到最近的已存在祖先解析真实路径后再拼回相对后缀。
+    /// </summary>
+    public static string? TryResolveRealPath(string? normalizedPath)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedPath))
+            return null;
+
+        try
+        {
+            string probe = normalizedPath!;
+            var suffixParts = new Stack<string>();
+            while (!string.IsNullOrEmpty(probe) && !File.Exists(probe) && !Directory.Exists(probe))
+            {
+                string? parent = Path.GetDirectoryName(probe);
+                string leaf = Path.GetFileName(probe);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, probe, StringComparison.Ordinal))
+                    return null;
+                suffixParts.Push(leaf);
+                probe = parent!;
+            }
+
+            string? realBase = TryResolveExistingRealPath(probe);
+            if (string.IsNullOrEmpty(realBase))
+                return null;
+
+            string combined = realBase!;
+            while (suffixParts.Count > 0)
+                combined = Path.Combine(combined, suffixParts.Pop());
+
+            return TryNormalizePath(combined);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? TryResolveExistingRealPath(string existingPath)
+    {
+        if (Path.DirectorySeparatorChar != '\\')
+        {
+            try
+            {
+                IntPtr ptr = NativeRealpath(existingPath, IntPtr.Zero);
+                if (ptr != IntPtr.Zero)
+                {
+                    try
+                    {
+                        return Marshal.PtrToStringAnsi(ptr);
+                    }
+                    finally
+                    {
+                        NativeFree(ptr);
+                    }
+                }
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            catch { }
+        }
+        return null;
+    }
+
+    [DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+    private static extern IntPtr NativeRealpath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, IntPtr resolvedPath);
+
+    [DllImport("libc", EntryPoint = "free")]
+    private static extern void NativeFree(IntPtr ptr);
 
     private static string? TryNormalizePath(string? path)
     {

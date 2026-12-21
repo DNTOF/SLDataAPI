@@ -4,7 +4,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
 using Newtonsoft.Json.Linq;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
@@ -16,10 +15,9 @@ using MEC;
 using SLDataAPI.Auth;
 using SLDataAPI.Capture;
 using SLDataAPI.Control;
-using SLDataAPI.Map;
-using SLDataAPI.Replay;
+using SLDataAPI.Integrations;
+using SLDataAPI.Modules;
 using SLDataAPI.Services;
-using SLDataAPI.Voice;
 
 namespace SLDataAPI;
 
@@ -28,61 +26,14 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     public static Plugin? Instance;
     private HttpServer? server;
     private string _configDir = "";
+    internal string ConfigDir => _configDir;
     private volatile bool _enabledOnce;
-    private bool _voiceEventSubscribed;
 
     public override string Name => "SLDataAPI";
     public override string Description => "通过 HTTP API 向外部（WebUI / 机器人）提供服务器数据采集与远程控制能力（LabAPI 原生插件，v2.6.5-preview）";
     public override string Author => "DNT_OF";
     public override Version Version => new Version(2, 6, 5);
-#if SCPSL15
     public override Version RequiredApiVersion => new Version(2, 0, 0);
-#else
-    public override Version RequiredApiVersion => new Version(1, 1, 7);
-#endif
-
-    /// <summary>
-    /// 【临时】SCP:SL 15.0 兼容壳首选入口：LabAPI 1.2 在调用 Enable() 之前就会扫描插件程序集类型
-    /// （如 CommandLoader.RegisterCommands 调用 Assembly.GetTypes()），本插件其它类型持有的已迁移
-    /// Assembly-CSharp / MEC 值类型字段会提前触发 ReflectionTypeLoadException，导致 Enable() 永不进入。
-    /// 本构造函数仅引用 BCL / LabApi / 兼容辅助，绝不抛出异常：
-    /// 14.2.x 下经缓存的程序集快检直接返回（&lt;1ms、零网络、零 IO、零日志）；
-    /// 15.0 下立即输出告警并单次触发后台强制更新检查（完成后需重启生效）。
-    /// 正式发布 15.0 原生构建后随兼容壳一并删除。
-    /// </summary>
-    public Plugin()
-    {
-        try
-        {
-            TryStart15CompatRecoveryEarly();
-        }
-        catch
-        {
-            /* 构造函数绝不可抛出异常 */
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void TryStart15CompatRecoveryEarly()
-    {
-        try
-        {
-            if (!Sl15CompatRecovery.IsIncompatible15Runtime())
-                return;
-
-            Sl15CompatRecovery.TryTriggerEarlyRecovery(
-                Version,
-                GetSelfFilePathSafe,
-                CompatLogWarn,
-                CompatLogInfo,
-                GetConfigSafe,
-                GetConfigPathSafe);
-        }
-        catch
-        {
-            /* 早期 15.0 兼容检测/触发失败绝不影响插件加载流程 */
-        }
-    }
 
     private string? GetSelfFilePathSafe()
     {
@@ -90,86 +41,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch { return null; }
     }
 
-    private Config? GetConfigSafe()
-    {
-        try { return Config; }
-        catch { return null; }
-    }
-
-    private string? GetConfigPathSafe()
-    {
-        try { return ConfigurationLoader.GetConfigPath(this, ConfigFileName); }
-        catch { return null; }
-    }
-
-    private static void CompatLogWarn(string message)
-    {
-        string safe = LogSanitizer.SanitizeLine(message);
-        try
-        {
-            LabApi.Features.Console.Logger.Warn(safe);
-        }
-        catch
-        {
-            // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
-        }
-    }
-
-    private static void CompatLogInfo(string message)
-    {
-        string safe = LogSanitizer.SanitizeLine(message);
-        try
-        {
-            LabApi.Features.Console.Logger.Info(safe);
-        }
-        catch
-        {
-            // LabAPI Logger 不可用时回退到控制台；此时没有程序集前缀，手动补上 [SLDataAPI]
-            try { Console.WriteLine("[SLDataAPI] " + safe); } catch { /* 兜底忽略 */ }
-        }
-    }
-
     public override void Enable()
     {
-        // 【临时】SCP:SL 15.0 兼容壳第二道兜底（首选检测已前移至构造函数，LoadConfigs 为辅助入口，
-        // 三处共享 Sl15CompatRecovery 单次门控防重入）：本方法仅引用 LabApi / BCL / 兼容辅助，
-        // 不触碰 Assembly-CSharp / MEC / Mirror，通过 NoInlining 将实际启动逻辑隔离到 EnableCore()，
-        // 若执行到 Enable 才暴露加载异常仍可捕获并触发后台恢复。正式发布 15.0 原生构建后一并删除。
-        try
-        {
-            EnableCore();
-        }
-        catch (Exception ex)
-        {
-            if (Sl15CompatRecovery.ShouldTriggerRecovery(ex))
-            {
-                Instance = null;
-                if (!Sl15CompatRecovery.TryTriggerFromException(
-                        ex,
-                        Version,
-                        FilePath,
-                        GetSelfFilePathSafe,
-                        CompatLogWarn,
-                        CompatLogInfo,
-                        GetConfigSafe,
-                        GetConfigPathSafe))
-                {
-                    CompatLogWarn(
-                        $"启用阶段捕获运行时兼容性异常（{ex.GetType().Name}: {ex.Message}），" +
-                        "后台 15.0 兼容恢复已由早期入口触发，跳过本次插件启用。");
-                }
-                return;
-            }
-            throw;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void EnableCore()
-    {
         Instance = this;
-        Commands.SldataapiParentCommand.Register(Name);
 
         // 接口输出语言：必须在任何 HTTP / WS 服务启动前生效。
         // zh-CN（默认）保持所有既有中文字段逐字不变；非法值回退 zh-CN 并告警。
@@ -215,8 +89,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 命令输出捕获（patch ServerConsole.AddLog）
         CommandOutputCapture.Init();
 
-        // 枪械命中部位统计（默认独立 Harmony 实例采集细分区提示；15.0 可选切换 LabAPI 原生 HitregApplyingDamage + PlayerEvents.Hurt 汇总）
-        HitboxStatsBridge.Enable(Config.HitboxStatsEnabled, Config.HitboxFineUseHitregEvent);
 
         ValidateConfigFileIntegrity();
         ValidateControlConfig();
@@ -224,11 +96,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 启动时一次性绑定的设置（control_transport 等）：热重载后仍按此快照运行，直到重启
         RuntimeSettings.Capture(Config);
 
-        // 回合移动回放（独立于语音录音）：先于摘要打印与文件守卫注册完成目录解析
-        ReplayRecorder.Configure(
-            Config.RoundReplay,
-            Config.ReplayMaxRounds,
-            Config.ReplayMaxFrameBytes);
+        // 仓内模块宿主将在配置目录解析完成后自动发现并初始化全部模块（DangerZone / Replay / DisplayKit / WebDav）
 
         // 适配插件写操作开关（默认开启）：discovery 是否列出适配插件 actions；启动时明确打印，避免"以为开了其实没开"
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = Config.AdaptedPluginActions;
@@ -256,26 +124,23 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         // 自签 TLS（contract v1）：必须在 HTTP / 语音监听启动前完成证书加载/生成
         _configDir = reportConfigDir;
+
+        // 后台异步从 GitHub Releases 拉取当前平台对应的 Setting 配置助手（幂等，不阻塞主线程，异常兜底）
+        SettingToolFetcher.StartBackgroundFetch(
+            _configDir,
+            warnLog: msg => Log.Warn(msg),
+            infoLog: msg => Log.Info(msg),
+            debugLog: msg => Log.Debug(msg));
+
         TlsCertificateService.Init(Config.TlsMode, reportConfigDir); // TLS 状态在启动横幅中统一展示（指纹仅 developer_mode）
 
         // 审计日志服务与受保护审计文件守卫：必须在 HTTP 服务接受请求前初始化，避免启动竞态
         // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
         ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
 
-        // 危险区终端运行时服务（默认关闭，仅限 root Key + 原生 TLS）
-        TerminalService.Init(Config, reportConfigDir);
-
-        // 危险区独立审计日志（JSON Lines，默认 <configDir>/danger-audit.log）
-        DangerAuditService.Init(Config, reportConfigDir);
-
-        // 危险区可续传分块上传遗弃 .sldpart 索引与插件暂存目录自动清理（danger_zone_enabled && (danger_files_enabled || danger_plugins_enabled)）
-        DangerUploadCleanupService.Init(Config, reportConfigDir);
-
-        // 语音录音取证配置：先于文件守卫注册与 HTTP 启动，保证录音目录自首包起即受非 root 守卫保护
-        VoiceRecorder.Configure(
-            Config.VoiceRecordEnabled,
-            Config.VoiceRecordMaxRounds,
-            Config.VoiceRecordDir);
+        // 自动发现并初始化全部仓内模块（DangerZone / Replay / DisplayKit / WebDav / Map / SlPlayer / Reports）
+        string? pluginBaseDir = TryGetDirectoryNameSafe(GetSelfFilePathSafe());
+        SLDataApiModuleHost.DiscoverAndInitialize(new SLDataApiModuleContext(Config, reportConfigDir, Version.ToString()), pluginBaseDir);
 
         // 可信代理集合：先于 IP 封禁服务与 HTTP/语音监听启动，确保首包即按 trusted_proxies 正确识别客户端 IP 并豁免代理自身
         TrustedProxyPolicy.SetRuntimeTrustedProxies(
@@ -314,26 +179,16 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
 
         // 语音转发（v2.3）：独立 WebSocket 端口，API Key 鉴权
-        if (Config.VoiceEnabled)
-        {
-            LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage += OnSendingVoiceMessage;
-            _voiceEventSubscribed = true;
-            VoiceService.Start(Config.VoicePort);
-        }
-
-        // 语音录音 WebDAV 旁路上传（v2.6.0 PEAK）：仅上传定稿 zip；定稿收尾后异步检查录音目录总大小告警
-        WebDavUploadService.Init(Config);
-        VoiceRecorder.OnZipFinalized = WebDavUploadService.Enqueue;
-        VoiceRecorder.OnRoundFinalized = _ => RecordingUsageService.ScheduleScan();
-
-        // 举报功能（v2.5.4 推出，代号 GIS,GNSS,RS!）：SSS 面板举报 + 平台端点，默认关闭
-        ReportService.Init(Config.ReportEnabled, Config.ReportMaxRecords, Config.ReportRateLimit, Config.ReportRateWindowMinutes, reportConfigDir);
+        // 语音流与多轨录音已独立拆分为公开插件 EchoExpress，通过 PluginEndpointRegistry 桥接
 
         // 日志空间使用周期监控（每 60s 扫描五分类，状态变化时向已鉴权 /ws/control 会话推送 logs.size_warning）
         LogUsageService.Init(Config, reportConfigDir);
 
-        // 录音目录总大小告警（启动、每局定稿与配置热重载时后台扫描，跃迁时打日志并推送 recordings.size_warning）
-        RecordingUsageService.Init(Config);
+        // EchoExpress 录音占用状态桥接：状态跃迁（超限 / 恢复）时向有权读取 /control/logs/status 的 /ws/control 会话推送 recordings.size_warning
+        RecordingUsageBridge.Changed -= OnRecordingUsageBridgeChanged;
+        RecordingUsageBridge.Changed += OnRecordingUsageBridgeChanged;
+
+
 
         // 插件启用时立即采集一次真实数据，并启动定时循环
         DataCollector.InitData(Config.PushIntervalSeconds);
@@ -374,7 +229,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         try
         {
             var tlsMode = TlsCertificateService.Mode;
-            var term = TerminalService.CurrentSettings;
+            var dzBanner = SLDataApiModuleHost.DangerZone?.GetBannerInfo(Config) ?? new DangerZoneBannerInfo();
+            var echoExpress = EchoExpressBannerProbe.Capture();
             var facts = new BannerFacts
             {
                 VersionText = ProbeBannerVersionText(),
@@ -388,13 +244,13 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 TlsMode = TlsPolicy.ToConfigString(tlsMode),
                 TlsHasCertificate = TlsCertificateService.Current != null,
                 TlsFingerprint = TlsCertificateService.Fingerprint ?? "",
-                VoiceEnabled = Config.VoiceEnabled,
-                VoicePort = Config.VoicePort,
-                RecordEnabled = Config.VoiceRecordEnabled,
-                RecordMaxRounds = Config.VoiceRecordMaxRounds,
+                VoiceEnabled = echoExpress.Loaded && echoExpress.VoiceEnabled,
+                VoicePort = echoExpress.Loaded ? echoExpress.VoicePort : 0,
+                RecordEnabled = echoExpress.Loaded && echoExpress.RecordEnabled,
+                RecordMaxRounds = echoExpress.Loaded ? echoExpress.RecordMaxRounds : 0,
                 ReplayEnabled = Config.RoundReplay,
-                ReplayMaxRounds = ReplayFiles.ClampMaxRounds(Config.ReplayMaxRounds),
-                ReplayMaxFrameBytes = ReplayFiles.ClampMaxFrameBytes(Config.ReplayMaxFrameBytes),
+                ReplayMaxRounds = SLDataApiModuleHost.Replay?.ClampMaxRounds(Config.ReplayMaxRounds) ?? Config.ReplayMaxRounds,
+                ReplayMaxFrameBytes = SLDataApiModuleHost.Replay?.ClampMaxFrameBytes(Config.ReplayMaxFrameBytes) ?? Config.ReplayMaxFrameBytes,
                 DangerEnabled = Config.DangerZoneEnabled,
                 DangerFiles = Config.DangerFilesEnabled,
                 DangerTerminal = Config.DangerTerminalEnabled,
@@ -408,23 +264,23 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 ApiKeyCount = ApiKeyService.KeyCount,
                 ApiKeyPath = ApiKeyService.ConfigPath ?? "",
                 ConfigDir = _configDir,
-                VoiceRecordDir = VoiceRecorder.EffectiveDir,
-                ReplayDir = ReplayRecorder.EffectiveDir,
+                VoiceRecordDir = "",
+                ReplayDir = SLDataApiModuleHost.Replay?.EffectiveDir ?? "",
                 ControlLogPath = ControlLogService.FilePath,
-                TerminalAuditPath = term.AuditLogPath,
-                DangerAuditPath = DangerAuditService.FilePath,
-                TerminalShell = term.Shell,
-                TerminalEncoding = term.EncodingSetting,
-                TerminalMaxSessions = term.MaxSessions,
-                TerminalExecTimeoutSeconds = term.ExecTimeoutSeconds,
-                TerminalIdleTimeoutSeconds = term.IdleTimeoutSeconds,
-                TerminalMaxSessionSeconds = term.MaxSessionSeconds,
-                TerminalMaxOutputBytes = term.MaxOutputBytes,
-                DangerMaxWholeFileBytes = DangerLimits.ClampWholeFileBytes(Config.DangerMaxWholeFileBytes),
-                DangerMaxChunkBytes = DangerLimits.ClampChunkBytes(Config.DangerMaxChunkBytes),
-                DangerMaxBodyBytes = DangerLimits.ClampBodyBytes(Config.DangerMaxBodyBytes),
-                DangerPluginMaxBytes = DangerLimits.ClampPluginMaxBytes(Config.DangerPluginMaxBytes),
-                DangerRecordingChunkBytes = DangerLimits.ClampRecordingChunkBytes(Config.DangerRecordingChunkBytes),
+                TerminalAuditPath = dzBanner.TerminalAuditPath,
+                DangerAuditPath = dzBanner.DangerAuditPath,
+                TerminalShell = dzBanner.TerminalShell,
+                TerminalEncoding = dzBanner.TerminalEncoding,
+                TerminalMaxSessions = dzBanner.TerminalMaxSessions,
+                TerminalExecTimeoutSeconds = dzBanner.TerminalExecTimeoutSeconds,
+                TerminalIdleTimeoutSeconds = dzBanner.TerminalIdleTimeoutSeconds,
+                TerminalMaxSessionSeconds = dzBanner.TerminalMaxSessionSeconds,
+                TerminalMaxOutputBytes = dzBanner.TerminalMaxOutputBytes,
+                DangerMaxWholeFileBytes = dzBanner.DangerMaxWholeFileBytes > 0 ? dzBanner.DangerMaxWholeFileBytes : Config.DangerMaxWholeFileBytes,
+                DangerMaxChunkBytes = dzBanner.DangerMaxChunkBytes > 0 ? dzBanner.DangerMaxChunkBytes : Config.DangerMaxChunkBytes,
+                DangerMaxBodyBytes = dzBanner.DangerMaxBodyBytes > 0 ? dzBanner.DangerMaxBodyBytes : Config.DangerMaxBodyBytes,
+                DangerPluginMaxBytes = dzBanner.DangerPluginMaxBytes > 0 ? dzBanner.DangerPluginMaxBytes : Config.DangerPluginMaxBytes,
+                DangerRecordingChunkBytes = dzBanner.DangerRecordingChunkBytes > 0 ? dzBanner.DangerRecordingChunkBytes : Config.DangerRecordingChunkBytes,
                 LogSummaryIntervalMinutes = Config.LogSummaryIntervalMinutes,
                 LogThrottleSeconds = Config.LogThrottleSeconds,
             };
@@ -446,10 +302,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     /// </summary>
     public override void LoadConfigs()
     {
-        // 【临时】SCP:SL 15.0 兼容壳辅助兜底入口（早于 CommandLoader.RegisterCommands 与 Enable）；
-        // 14.2.x 下缓存快检为近空操作；15.0 下若构造函数已触发则经单次门控静默跳过，不改变热重载行为。
-        TryStart15CompatRecoveryEarly();
-
         Config? before = _enabledOnce ? Config : null;
         base.LoadConfigs();
 
@@ -466,7 +318,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private void RegisterAuditFileGuardPaths(Config? cfg)
     {
         string? selfAssemblyLocation = null;
@@ -481,11 +332,18 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
         catch { /* ignore */ }
 
-        var protectedPaths = new[]
+        string terminalAuditPath = SLDataApiModuleHost.DangerZone?.GetTerminalAuditLogPath(Config, _configDir) ?? "";
+        string dangerAuditPath = SLDataApiModuleHost.DangerZone?.GetDangerAuditLogPath(Config, _configDir) ?? "";
+        if (!string.IsNullOrWhiteSpace(terminalAuditPath))
+            AuditFileGuard.RegisterStickyAuditPath(terminalAuditPath);
+        if (!string.IsNullOrWhiteSpace(dangerAuditPath))
+            AuditFileGuard.RegisterStickyAuditPath(dangerAuditPath);
+
+        var protectedPaths = new System.Collections.Generic.List<string?>
         {
             ControlLogService.FilePath,
-            TerminalService.CurrentSettings.AuditLogPath,
-            DangerAuditService.FilePath,
+            terminalAuditPath,
+            dangerAuditPath,
             GetSelfFilePathSafe(),
             selfAssemblyLocation,
             TlsCertificateService.PfxPath,
@@ -494,21 +352,27 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             TryReadOptionalConfigPath(cfg, "TlsKeyPath"),
             IpBanService.FilePath,
         };
+        foreach (string modDll in SLDataApiModuleHost.GetLoadedModuleAssemblyPaths())
+            protectedPaths.Add(modDll);
+
+        string? pluginModulesDir = null;
+        string? selfDir = TryGetDirectoryNameSafe(GetSelfFilePathSafe()) ?? TryGetDirectoryNameSafe(selfAssemblyLocation);
+        if (!string.IsNullOrWhiteSpace(selfDir))
+            pluginModulesDir = Path.Combine(selfDir!, "modules");
 
         var protectedDirs = new[]
         {
-            VoiceRecorder.EffectiveDir,
-            ReplayRecorder.EffectiveDir,
-            PluginInspector.ResolveStagingDir(_configDir),
+            SLDataApiModuleHost.Replay?.EffectiveDir ?? "",
+            SLDataApiModuleHost.DangerZone?.GetPluginStagingDir(_configDir) ?? "",
             ApiKeyService.ConfigDirectory,
             _configDir,
             defaultDataDir,
+            pluginModulesDir,
         };
 
         AuditFileGuard.ReplaceRegistrations(protectedPaths, protectedDirs);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private void HardenOwnedFileSystemPaths()
     {
         string? defaultDataDir = null;
@@ -521,9 +385,9 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch { /* ignore */ }
 
         string controlLogPath = ControlLogService.FilePath;
-        string terminalAuditPath = TerminalService.CurrentSettings.AuditLogPath;
-        string dangerAuditPath = DangerAuditService.FilePath;
-        string dangerUploadIndexPath = DangerUploadIndex.ResolveIndexPath(_configDir);
+        string terminalAuditPath = SLDataApiModuleHost.DangerZone?.GetTerminalAuditLogPath(Config, _configDir) ?? "";
+        string dangerAuditPath = SLDataApiModuleHost.DangerZone?.GetDangerAuditLogPath(Config, _configDir) ?? "";
+        string dangerUploadIndexPath = SLDataApiModuleHost.DangerZone?.GetDangerUploadIndexPath(_configDir) ?? "";
         string tlsPfxPath = TlsCertificateService.PfxPath;
         string tlsPwdPath = TlsCertificateService.PasswordPath;
 
@@ -537,9 +401,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             TryGetDirectoryNameSafe(dangerAuditPath),
             TryGetDirectoryNameSafe(tlsPfxPath),
             TryGetDirectoryNameSafe(tlsPwdPath),
-            VoiceRecorder.EffectiveDir,
-            ReplayRecorder.EffectiveDir,
-            PluginInspector.ResolveStagingDir(_configDir),
+            SLDataApiModuleHost.Replay?.EffectiveDir ?? "",
+            SLDataApiModuleHost.DangerZone?.GetPluginStagingDir(_configDir) ?? "",
         };
 
         var candidateFiles = new[]
@@ -585,7 +448,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         return null;
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private void ApplyConfigReload(Config before, Config after)
     {
         // 热重载同步重读 apikey.config（若存在手工吊销/降权/改过期时间，立即触发 KeysChanged 并断开失效 WS 会话）
@@ -593,14 +455,13 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ApiKeyService.Reload();
 
         // 即使配置键无差异，热重载时也异步重扫录音目录总大小并刷新文件守卫注册
-        RecordingUsageService.ScheduleScan();
 
         ConfigReloadResult diff = ConfigReloadDiff.Compare(before, after, RuntimeSettings.Startup);
         if (!diff.HasChanges)
         {
             RegisterAuditFileGuardPaths(after);
             HardenOwnedFileSystemPaths();
-            Log.Info(Localization.T("配置已重新加载，无变化。", "Config reloaded; no changes."));
+            Log.Info(Localization.B(0));
             return;
         }
 
@@ -616,34 +477,25 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = after.AdaptedPluginActions;
 
-        if (diff.Applied.Contains("hitbox_stats_enabled") || diff.Applied.Contains("hitbox_fine_use_hitreg_event"))
-            HitboxStatsBridge.OnConfigReloaded(after.HitboxStatsEnabled, after.HitboxFineUseHitregEvent);
-
-        bool terminalWasOn = before.DangerZoneEnabled && before.DangerTerminalEnabled;
-        TerminalService.Init(after, _configDir, announce: !terminalWasOn);
-        RegisterAuditFileGuardPaths(after);
-
-        if (diff.Applied.Contains("danger_zone_enabled") || diff.Applied.Contains("danger_files_enabled") ||
-            diff.Applied.Contains("danger_plugins_enabled") || diff.Applied.Contains("danger_upload_part_max_age_hours"))
+        if (!after.ControlEnabled)
         {
-            DangerUploadCleanupService.Init(after, _configDir);
+            WsControlService.DisconnectAll(ApiKeySessionPolicy.InvalidatedWsCloseCode, Localization.B(42));
         }
+
+        SLDataApiModuleHost.NotifyConfigReloaded(before, after, diff.Applied, _configDir);
+        RegisterAuditFileGuardPaths(after);
 
         HardenOwnedFileSystemPaths();
 
         if (diff.Applied.Count > 0)
         {
-            Log.Info(Localization.F(
-                "配置已热重载，立即生效 {0} 项: {1}",
-                "Config reloaded; applied immediately ({0}): {1}",
+            Log.Info(Localization.BF(1,
                 diff.Applied.Count, string.Join(", ", diff.Applied)));
         }
 
         if (diff.RestartRequired.Count > 0)
         {
-            Log.Warn(Localization.F(
-                "以下 {0} 项需要重启服务器才能生效（当前仍按启动时的值运行）: {1}",
-                "These {0} setting(s) need a server restart to take effect (still running with startup values): {1}",
+            Log.Warn(Localization.BF(2,
                 diff.RestartRequired.Count, string.Join(", ", diff.RestartRequired)));
         }
     }
@@ -655,22 +507,6 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             return;
         }
 
-        try
-        {
-            DisableCore();
-        }
-        catch (Exception ex) when (Sl15CompatRecovery.IsCompatFailure(ex))
-        {
-            CompatLogWarn($"停用阶段遇到运行时兼容性异常（已忽略）: {ex.GetType().Name}: {ex.Message}");
-            _enabledOnce = false;
-            Instance = null;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void DisableCore()
-    {
-        Commands.SldataapiParentCommand.Unregister();
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.WaitingForPlayers -= OnWaitingForPlayers);
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundStarted    -= OnRoundStarted);
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.ServerEvents.RoundEnded      -= OnRoundEnded);
@@ -679,45 +515,26 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.Death              -= OnPlayerDeath);
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.InteractedElevator -= OnInteractedElevator);
         SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.InteractedDoor     -= OnInteractedDoor);
-        // LabAPI 1.2 LabEvent.Remove 直接按优先级索引字典，仅在已订阅时退订，避免 voice_enabled=false 时抛 KeyNotFoundException 中断停用清理
-        if (_voiceEventSubscribed)
-        {
-            _voiceEventSubscribed = false;
-            SafeUnsubscribeEvent(() => LabApi.Events.Handlers.PlayerEvents.SendingVoiceMessage -= OnSendingVoiceMessage);
-        }
+
         SafeUnsubscribeEvent(WsEventBridge.Unregister);
         HolidayGate.SetTestOverride(null);
 
-        VoiceService.Stop();
-        VoiceRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿并等待打包完成（回调入队 WebDAV）
-        VoiceRecorder.OnZipFinalized = null;
-        VoiceRecorder.OnRoundFinalized = null;
-        ReplayRecorder.EndRound(waitFinalize: true); // 兜底：停服时定稿回放并等待打包完成
-        WebDavUploadService.Shutdown();
-        ReportService.Dispose();
+        SLDataApiModuleHost.ShutdownAll();
         server?.Stop();
         ControlController.ClearPluginStaged(); // X-05：插件重载后清空启停暂存
-        ControlController.ClearFileUploads();  // 丢弃未完成的分块上传
         ControlController.ResetCassieGuard();  // 重置 CASSIE 限频窗口
         SLDataAPI.Integrations.PluginEndpointRegistry.ActionsEnabled = false;
-        WsTerminalService.ShutdownAll();
-        TerminalService.Shutdown();
-        DangerUploadCleanupService.Stop();
+        RecordingUsageBridge.Changed -= OnRecordingUsageBridgeChanged;
+        RecordingUsageBridge.Clear();
         LogUsageService.Stop();
-        RecordingUsageService.Stop();
-        Commands.FactoryResetCommand.ClearPendingConfirmation();
         WsControlService.ShutdownAll();
         ApiKeyService.Shutdown();
         TrustedProxyPolicy.SetRuntimeTrustedProxies(null);
-        DangerAuditService.Shutdown();
         AuditFileGuard.ClearRegisteredPaths();
         DataCollector.StopTimer();
         UpdateChecker.Stop();
-        HitboxStatsBridge.Disable();
+        SettingToolFetcher.Stop();
         CommandOutputCapture.Shutdown();
-#if SCPSL15
-        DisplayKitService.Shutdown();
-#endif
 
         _enabledOnce = false;
         LogNoiseService.Stop();
@@ -732,6 +549,18 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         catch { /* 停用阶段逐项退订兜底，避免单项异常阻断端口/协程/补丁清理 */ }
     }
 
+    private static void OnRecordingUsageBridgeChanged(JObject payload)
+    {
+        try
+        {
+            WsControlService.BroadcastRecordingUsageWarning(payload);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug($"[SLDataAPI] 广播 {RecordingUsageBridge.WsEventName} 异常（忽略）: {ex.Message}");
+        }
+    }
+
     // ────────────── WS 事件流推送（订阅了事件的会话实时接收） ──────────────
 
     private void OnPlayerJoined(PlayerJoinedEventArgs ev)
@@ -742,7 +571,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ["nickname"] = p.Nickname ?? "?",
             ["userid"] = p.UserId ?? "",
         });
-        ReportService.OnPlayersChanged(); // 举报下拉：玩家列表变化即时刷新
+        SLDataApiModuleHost.OnPlayerJoined(p);
     }
 
     private void OnPlayerLeft(PlayerLeftEventArgs ev)
@@ -753,10 +582,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             ["nickname"] = p.Nickname ?? "?",
             ["userid"] = p.UserId ?? "",
         });
-        ReportService.OnPlayersChanged(); // 举报下拉：玩家列表变化即时刷新
-#if SCPSL15
-        DisplayKitService.OnPlayerLeft(p);
-#endif
+        SLDataApiModuleHost.OnPlayerLeft(p);
     }
 
     private void OnPlayerDeath(PlayerDeathEventArgs ev)
@@ -775,17 +601,15 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
                 d["attacker_nickname"] = ev.Attacker.Nickname ?? "?";
                 d["attacker_userid"] = ev.Attacker.UserId ?? "";
             }
-#if SCPSL15
-            var causeInfo = ScpSl15DamageInfo.DescribeDamageHandler(ev.DamageHandler);
+            var causeInfo = DamageCauseInfo.DescribeDamageHandler(ev.DamageHandler);
             if (!string.IsNullOrEmpty(causeInfo.HandlerType))
                 d["damage_type"] = causeInfo.HandlerType;
             d["death_cause_code"] = causeInfo.CauseCode;
             if (!string.IsNullOrEmpty(causeInfo.DetailCode))
                 d["death_cause_detail"] = causeInfo.DetailCode;
-            string localizedCause = ScpSl15DamageInfo.FormatLocalizedDeathCause(causeInfo);
+            string localizedCause = DamageCauseInfo.FormatLocalizedDeathCause(causeInfo);
             if (!string.IsNullOrEmpty(localizedCause))
                 d["death_cause"] = localizedCause;
-#endif
             WsControlService.BroadcastEvent("player_died", d);
         }
         catch (Exception ex)
@@ -832,12 +656,7 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
     }
 
-    private void OnSendingVoiceMessage(PlayerSendingVoiceMessageEventArgs ev)
-    {
-        if (!ev.IsAllowed) return;
-        var message = ev.Message; // Message 是 ref 属性，先拷贝副本再传递
-        VoiceService.HandleIncoming(ev.Player, message);
-    }
+
 
     /// <summary>
     /// 启动时校验控制接口配置。2.6：ControlToken 已废弃（警告后忽略）；
@@ -930,14 +749,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
 
     private void OnWaitingForPlayers()
     {
-        HitboxStatsBridge.Reset();
-#if SCPSL15
-        DisplayKitService.ClearRoundScoped();
-#endif
-        ReplayRecorder.EndRound(); // 兜底：若上一局经强制重启结束未触发 RoundEnded，此处后台定稿
+        SLDataApiModuleHost.OnWaitingForPlayers();
         DataCollector.UpdateDataNow();
-        MapLayoutService.Clear(); // 上一回合的地图布局失效
-        MapLayoutService.CaptureLayout(); // 等待玩家时地图已生成，立即采集（失败自动重试）
         Log.Info("SLDataAPI: Waiting for players.");
     }
 
@@ -945,13 +758,8 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
     {
         try
         {
-            HitboxStatsBridge.Reset();
             DataCollector.UpdateDataNow();
-            MapLayoutService.CaptureLayout(); // 采集本回合随机布局（LCZ/HCZ 每回合不同）
-            if (Config.VoiceEnabled)
-                VoiceRecorder.BeginRound(); // 语音录音取证：本局开始（需语音管线运行）
-            ReplayRecorder.BeginRound(); // 回合移动回放（独立于语音）
-            NotifyRecordingHint(); // 录音启用时向所有玩家声明本局将被录音（隐私告知）
+            SLDataApiModuleHost.OnRoundStarted();
             WsControlService.BroadcastEvent("round_started", new JObject
             {
                 ["started_at"] = DateTime.UtcNow.ToString("o"),
@@ -967,47 +775,12 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         }
     }
 
-    /// <summary>
-    /// 录音启用时，每局开始向所有玩家显示 3 秒录音声明（隐私告知义务）。
-    /// 延迟 1 秒显示：等待玩家完成出生动画，提示不易被切屏错过。
-    /// 只发给真实玩家（HintDisplay.Show 对本地玩家会抛异常，NPC/dummy 无需告知）；
-    /// 中途加入的玩家不会收到本提示（仅开局告知）。
-    /// </summary>
-    private void NotifyRecordingHint()
-    {
-        if (!Config.VoiceRecordEnabled || !Config.VoiceEnabled)
-            return;
-
-        const string text = "为了保证游戏公平性，本局游戏将会被录音，具体详询服务器管理员。";
-        Timing.CallDelayed(1f, () =>
-        {
-            // N-06：延迟期间若回合已结束/重启，不再补发（避免提示迟到打到下一回合玩家）
-            if (!Round.IsRoundStarted) return;
-            try
-            {
-                foreach (var p in Player.List)
-                {
-                    if (p.IsHost || p.IsNpc || p.IsDummy || !p.IsPlayer || !p.IsReady)
-                        continue;
-                    try { p.SendHint(text, 3f); }
-                    catch { /* 个别玩家断开等瞬态异常忽略 */ }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn($"录音声明提示发送异常（忽略）: {ex.Message}");
-            }
-        });
-    }
-
     private void OnRoundEnded(RoundEndedEventArgs ev)
     {
         try
         {
             DataCollector.UpdateDataNow();
-            if (Config.VoiceEnabled)
-                VoiceRecorder.EndRound(); // 语音录音取证：定稿本局录音
-            ReplayRecorder.EndRound(); // 回合移动回放：后台定稿本局回放
+            SLDataApiModuleHost.OnRoundEnded();
             WsControlService.BroadcastEvent("round_ended", new JObject
             {
                 ["leading_team"] = ev.LeadingTeam.ToString(),

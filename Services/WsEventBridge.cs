@@ -7,11 +7,9 @@ using System.Linq;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Arguments.WarheadEvents;
-#if SCPSL15
 using LabApi.Events.Arguments.Scp079Events;
 using LabApi.Events.Arguments.Scp096Events;
 using LabApi.Events.Arguments.Scp106Events;
-#endif
 using Newtonsoft.Json.Linq;
 using SLDataAPI.Control;
 using Player = LabApi.Features.Wrappers.Player;
@@ -26,9 +24,7 @@ namespace SLDataAPI.Services;
 public static class WsEventBridge
 {
     private static bool _registered;
-#if SCPSL15
     private static bool _cassieClearedRegistered;
-#endif
 
     public static void Register()
     {
@@ -47,7 +43,6 @@ public static class WsEventBridge
         LabApi.Events.Handlers.WarheadEvents.Started += OnWarheadStarted;
         LabApi.Events.Handlers.WarheadEvents.Stopped += OnWarheadStopped;
         LabApi.Events.Handlers.WarheadEvents.Detonated += OnWarheadDetonated;
-#if SCPSL15
         // 15.0 / LabAPI 1.2 beta 新增低频事件逐项隔离订阅：单个测试版事件签名变更不会阻断插件启用
         SafeSubscribe("PlayerEvents.Leaving", () => LabApi.Events.Handlers.PlayerEvents.Leaving += OnPlayerLeaving);
         SafeSubscribe("ServerEvents.CassieQueuedAnnouncement", () => LabApi.Events.Handlers.ServerEvents.CassieQueuedAnnouncement += OnCassieQueued);
@@ -71,7 +66,6 @@ public static class WsEventBridge
         SafeSubscribe("Scp096Events.AttackedWindow", () => LabApi.Events.Handlers.Scp096Events.AttackedWindow += OnScp096AttackedWindow);
         SafeSubscribe("Scp106Events.Attacked", () => LabApi.Events.Handlers.Scp106Events.Attacked += OnScp106Attacked);
         SafeSubscribe("ServerEvents.ThrownKeycardInteractedDoor", () => LabApi.Events.Handlers.ServerEvents.ThrownKeycardInteractedDoor += OnThrownKeycardInteractedDoor);
-#endif
     }
 
     public static void Unregister()
@@ -93,7 +87,6 @@ public static class WsEventBridge
         SafeUnsubscribe(() => LabApi.Events.Handlers.WarheadEvents.Started -= OnWarheadStarted);
         SafeUnsubscribe(() => LabApi.Events.Handlers.WarheadEvents.Stopped -= OnWarheadStopped);
         SafeUnsubscribe(() => LabApi.Events.Handlers.WarheadEvents.Detonated -= OnWarheadDetonated);
-#if SCPSL15
         SafeUnsubscribe(() => LabApi.Events.Handlers.PlayerEvents.Leaving -= OnPlayerLeaving);
         SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.CassieQueuedAnnouncement -= OnCassieQueued);
         SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.CassiePlayedAnnouncement -= OnCassiePlayed);
@@ -117,7 +110,6 @@ public static class WsEventBridge
         SafeUnsubscribe(() => LabApi.Events.Handlers.Scp096Events.AttackedWindow -= OnScp096AttackedWindow);
         SafeUnsubscribe(() => LabApi.Events.Handlers.Scp106Events.Attacked -= OnScp106Attacked);
         SafeUnsubscribe(() => LabApi.Events.Handlers.ServerEvents.ThrownKeycardInteractedDoor -= OnThrownKeycardInteractedDoor);
-#endif
     }
 
     private static void Emit(string type, Func<JObject> build)
@@ -221,20 +213,19 @@ public static class WsEventBridge
 
     private static void OnGeneratorActivated(GeneratorActivatedEventArgs ev) => Emit("generator_activated", () =>
     {
-#if SCPSL15
         var summary = default(GeneratorSummaryCounts);
         try
         {
             var items = LabApi.Features.Wrappers.Generator.List
                 .Where(g => g != null)
-                .Select(g => (ScpSl15FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name).IsEmergency, g.Engaged))
+                .Select(g => (FacilityLogic.ClassifyGeneratorType(g.Base?.GetType().Name).IsEmergency, g.Engaged))
                 .ToList();
-            summary = ScpSl15FacilityLogic.SummarizeGenerators(items);
+            summary = FacilityLogic.SummarizeGenerators(items);
         }
         catch { /* 统计失败不影响推送 */ }
 
-        var room = ScpSl15FacilityProbe.ResolveGeneratorRoom(ev.Generator);
-        var (typeName, isEmergency) = ScpSl15FacilityLogic.ClassifyGeneratorType(ev.Generator?.Base?.GetType().Name);
+        var room = FacilityProbe.ResolveGeneratorRoom(ev.Generator);
+        var (typeName, isEmergency) = FacilityLogic.ClassifyGeneratorType(ev.Generator?.Base?.GetType().Name);
         return new JObject
         {
             ["room"] = room?.Name.ToString() ?? "",
@@ -248,22 +239,6 @@ public static class WsEventBridge
             ["emergency_engaged"] = summary.EmergencyEngaged,
             ["emergency_total"] = summary.EmergencyTotal,
         };
-#else
-        int engaged = 0, total = 0;
-        try
-        {
-            var all = LabApi.Features.Wrappers.Generator.List.Where(g => g != null).ToList();
-            total = all.Count;
-            engaged = all.Count(g => g.Engaged);
-        }
-        catch { /* 统计失败不影响推送 */ }
-        return new JObject
-        {
-            ["room"] = ev.Generator?.Room?.Name.ToString() ?? "",
-            ["engaged"] = engaged,
-            ["total"] = total,
-        };
-#endif
     });
 
     private static void OnScpTermination(CassieQueuedScpTerminationEventArgs ev) => Emit("scp_terminated", () =>
@@ -296,27 +271,12 @@ public static class WsEventBridge
         return o;
     });
 
-    /// <summary>插件自带 SSS 举报提交成功后由 ReportService 调用（不含举报人 IP）。</summary>
-    public static void EmitPluginReport(string id, string reporterName, string reporterId, string targetName, string targetId, string reason) =>
-        Emit("player_reported", () => new JObject
-        {
-            ["kind"] = "player",
-            ["source"] = "plugin",
-            ["id"] = id,
-            ["reporter_nickname"] = reporterName,
-            ["reporter_userid"] = reporterId,
-            ["target_nickname"] = targetName,
-            ["target_userid"] = targetId,
-            ["reason"] = reason,
-        });
-
     private static void SafeUnsubscribe(Action action)
     {
         try { action(); }
         catch { /* 停用阶段退订异常一律忽略 */ }
     }
 
-#if SCPSL15
     // ────────────── SCP:SL 15.0 / LabAPI 1.2 扩展低频事件 ──────────────
 
     private static void SafeSubscribe(string eventName, Action action)
@@ -341,8 +301,8 @@ public static class WsEventBridge
 
     private static JObject BuildCassieFromAnnouncement(global::Cassie.CassieAnnouncement? ann) =>
         ann == null
-            ? WsEvent15Payloads.BuildCassieAnnouncement("", 0f, false, 0f)
-            : WsEvent15Payloads.BuildCassieAnnouncement(
+            ? WsEventPayloads.BuildCassieAnnouncement("", 0f, false, 0f)
+            : WsEventPayloads.BuildCassieAnnouncement(
                 ann.Payload.Content,
                 ann.Priority,
                 ann.Payload.PlayBackground,
@@ -375,44 +335,45 @@ public static class WsEventBridge
     private static void OnCassieQueueCleared() =>
         Emit("cassie_queue_cleared", () => new JObject());
 
+    private static void EmitScp079Scan(
+        string eventType,
+        Player? player,
+        System.Collections.Generic.IEnumerable<string>? teams,
+        System.Collections.Generic.IEnumerable<string>? zones,
+        Player? target = null) =>
+        Emit(eventType, () =>
+        {
+            var o = WsEventPayloads.BuildScp079Scan(teams, zones);
+            PutPlayer(o, player);
+            if (target != null)
+                PutPlayer(o, target, "target_");
+            return o;
+        });
+
+    private static string FormatDoorName(LabApi.Features.Wrappers.Door? door) =>
+        !string.IsNullOrEmpty(door?.NameTag)
+            ? door!.NameTag
+            : door?.DoorName.ToString() ?? "";
+
     private static void OnScp079ScanStarted(Scp079ScanStartedEventArgs ev)
     {
         if (ev == null) return;
-        Emit("scp079_scan_started", () =>
-        {
-            var o = WsEvent15Payloads.BuildScp079Scan(
-                ev.Teams?.Select(t => t.ToString()),
-                ev.Zones?.Select(z => z.ToString()));
-            PutPlayer(o, ev.Player);
-            return o;
-        });
+        EmitScp079Scan("scp079_scan_started", ev.Player,
+            ev.Teams?.Select(t => t.ToString()), ev.Zones?.Select(z => z.ToString()));
     }
 
     private static void OnScp079ScanSuccessful(Scp079ScanSuccessfulEventArgs ev)
     {
         if (ev == null) return;
-        Emit("scp079_scan_successful", () =>
-        {
-            var o = WsEvent15Payloads.BuildScp079Scan(
-                ev.Teams?.Select(t => t.ToString()),
-                ev.Zones?.Select(z => z.ToString()));
-            PutPlayer(o, ev.Player);
-            PutPlayer(o, ev.Target, "target_");
-            return o;
-        });
+        EmitScp079Scan("scp079_scan_successful", ev.Player,
+            ev.Teams?.Select(t => t.ToString()), ev.Zones?.Select(z => z.ToString()), ev.Target);
     }
 
     private static void OnScp079ScanFailed(Scp079ScanFailedEventArgs ev)
     {
         if (ev == null) return;
-        Emit("scp079_scan_failed", () =>
-        {
-            var o = WsEvent15Payloads.BuildScp079Scan(
-                ev.Teams?.Select(t => t.ToString()),
-                ev.Zones?.Select(z => z.ToString()));
-            PutPlayer(o, ev.Player);
-            return o;
-        });
+        EmitScp079Scan("scp079_scan_failed", ev.Player,
+            ev.Teams?.Select(t => t.ToString()), ev.Zones?.Select(z => z.ToString()));
     }
 
     private static void OnScp079LostSignalChanged(Scp079LostSignalChangedEventArgs ev)
@@ -420,7 +381,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("scp079_lost_signal_changed", () =>
         {
-            var o = WsEvent15Payloads.BuildScp079LostSignal(ev.Lost, ev.LockoutDuration);
+            var o = WsEventPayloads.BuildScp079LostSignal(ev.Lost, ev.LockoutDuration);
             PutPlayer(o, ev.Player);
             return o;
         });
@@ -431,7 +392,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("scp096_attacked_player", () =>
         {
-            var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString(), isTracked: ev.IsTracked);
+            var o = WsEventPayloads.BuildScp096Attack(ev.AttackType.ToString(), isTracked: ev.IsTracked);
             PutPlayer(o, ev.Player);
             PutPlayer(o, ev.Target, "target_");
             return o;
@@ -443,10 +404,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("scp096_attacked_door", () =>
         {
-            string doorName = !string.IsNullOrEmpty(ev.Door?.NameTag)
-                ? ev.Door!.NameTag
-                : ev.Door?.DoorName.ToString() ?? "";
-            var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString(), doorName: doorName);
+            var o = WsEventPayloads.BuildScp096Attack(ev.AttackType.ToString(), doorName: FormatDoorName(ev.Door));
             PutPlayer(o, ev.Player);
             return o;
         });
@@ -458,7 +416,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("scp096_attacked_window", () =>
         {
-            var o = WsEvent15Payloads.BuildScp096Attack(ev.AttackType.ToString());
+            var o = WsEventPayloads.BuildScp096Attack(ev.AttackType.ToString());
             PutPlayer(o, ev.Player);
             return o;
         });
@@ -469,7 +427,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("scp106_attacked", () =>
         {
-            var o = WsEvent15Payloads.BuildScp106Attack(ev.IsTraumatized, ev.IsCorroding);
+            var o = WsEventPayloads.BuildScp106Attack(ev.IsTraumatized, ev.IsCorroding);
             PutPlayer(o, ev.Player);
             PutPlayer(o, ev.Target, "target_");
             return o;
@@ -481,9 +439,7 @@ public static class WsEventBridge
         if (ev == null) return;
         Emit("thrown_keycard_interacted_door", () =>
         {
-            string doorName = !string.IsNullOrEmpty(ev.Door?.NameTag)
-                ? ev.Door!.NameTag
-                : ev.Door?.DoorName.ToString() ?? "";
+            string doorName = FormatDoorName(ev.Door);
             string? roomName = null;
             try
             {
@@ -494,10 +450,9 @@ public static class WsEventBridge
             catch { /* 忽略房间解析失败 */ }
 
             string keycardType = ev.Keycard?.Type.ToString() ?? "";
-            var o = WsEvent15Payloads.BuildThrownKeycardDoor(doorName, keycardType, roomName);
+            var o = WsEventPayloads.BuildThrownKeycardDoor(doorName, keycardType, roomName);
             PutPlayer(o, ev.Keycard?.LastOwner);
             return o;
         });
     }
-#endif
 }

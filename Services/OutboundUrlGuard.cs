@@ -83,46 +83,44 @@ public static class OutboundUrlGuard
     public static OutboundUrlCheckResult ValidateSyntax(string? rawUrl)
     {
         if (string.IsNullOrWhiteSpace(rawUrl))
-            return OutboundUrlCheckResult.Deny(CodeInvalidUrl, Localization.T("缺少 url 字段", "Missing url field"));
+            return OutboundUrlCheckResult.Deny(CodeInvalidUrl, Localization.B(82));
 
         string url = rawUrl!.Trim();
         if (url.Length > MaxUrlLength)
             return OutboundUrlCheckResult.Deny(CodeInvalidUrl,
-                Localization.F("url 过长（上限 {0} 字符）", "url is too long (limit {0} characters)", MaxUrlLength));
+                Localization.BF(83, MaxUrlLength));
 
         for (int i = 0; i < url.Length; i++)
         {
             if (char.IsWhiteSpace(url[i]) || char.IsControl(url[i]))
                 return OutboundUrlCheckResult.Deny(CodeInvalidUrl,
-                    Localization.T("url 不能包含空白或控制字符", "url cannot contain whitespace or control characters"));
+                    Localization.B(84));
         }
 
         if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             return OutboundUrlCheckResult.Deny(CodeInvalidUrl,
-                Localization.T("url 必须是合法的 http:// 或 https:// 绝对地址",
-                    "url must be a valid absolute http:// or https:// address"));
+                Localization.B(85));
         }
 
         if (!string.IsNullOrEmpty(uri.UserInfo))
         {
             return OutboundUrlCheckResult.Deny(CodeInvalidUrl,
-                Localization.T("url 不允许包含凭据信息", "url must not contain embedded credentials"));
+                Localization.B(86));
         }
 
         string host = uri.DnsSafeHost?.Trim() ?? "";
         if (string.IsNullOrEmpty(host))
         {
             return OutboundUrlCheckResult.Deny(CodeInvalidUrl,
-                Localization.T("url 缺少有效主机名", "url is missing a valid host"));
+                Localization.B(87));
         }
 
         if (IsDisallowedHostname(host))
         {
             return OutboundUrlCheckResult.Deny(CodeSsrfBlocked,
-                Localization.T("目标地址属于本地或受限内部主机，已拦截",
-                    "Target host is a local or restricted internal address and has been blocked"));
+                Localization.B(88));
         }
 
         return OutboundUrlCheckResult.Allow(uri);
@@ -408,8 +406,7 @@ public static class OutboundUrlGuard
             if (IsDisallowedIpAddress(literalIp, out _))
             {
                 return OutboundUrlCheckResult.Deny(CodeSsrfBlocked,
-                    Localization.T("目标 IP 属于环回、私有、链路本地或受限网段，已拦截",
-                        "Target IP belongs to a loopback, private, link-local, or restricted range and has been blocked"));
+                    Localization.B(89));
             }
             return OutboundUrlCheckResult.Allow(uri);
         }
@@ -423,15 +420,13 @@ public static class OutboundUrlGuard
         catch
         {
             return OutboundUrlCheckResult.Deny(CodeSsrfBlocked,
-                Localization.T("目标主机 DNS 解析失败，已拒绝请求",
-                    "DNS resolution failed for target host; request rejected"));
+                Localization.B(90));
         }
 
         if (resolved == null || resolved.Length == 0)
         {
             return OutboundUrlCheckResult.Deny(CodeSsrfBlocked,
-                Localization.T("目标主机未解析到任何可用 IP 地址，已拒绝请求",
-                    "Target host did not resolve to any IP address; request rejected"));
+                Localization.B(91));
         }
 
         for (int i = 0; i < resolved.Length; i++)
@@ -439,8 +434,7 @@ public static class OutboundUrlGuard
             if (IsDisallowedIpAddress(resolved[i], out _))
             {
                 return OutboundUrlCheckResult.Deny(CodeSsrfBlocked,
-                    Localization.T("目标主机 DNS 解析包含环回、私有、链路本地或受限网段地址，已拦截",
-                        "Target host resolved to a loopback, private, link-local, or restricted IP address and has been blocked"));
+                    Localization.B(92));
             }
         }
 
@@ -484,8 +478,7 @@ public static class OutboundUrlGuard
             catch
             {
                 return OutboundUrlCheckResult.Deny(CodeSsrfBlocked,
-                    Localization.T("目标地址预检连接失败或超时，已拒绝拉取",
-                        "Preflight connection to target URL failed or timed out; fetch rejected"),
+                    Localization.B(93),
                     hop);
             }
 
@@ -501,16 +494,14 @@ public static class OutboundUrlGuard
                 if (!allowRedirects)
                 {
                     return OutboundUrlCheckResult.Deny(CodeRedirectBlocked,
-                        Localization.T("目标地址返回重定向，策略已禁止跟随重定向",
-                            "Target URL returned a redirect; following redirects is forbidden by policy"),
+                        Localization.B(94),
                         hop);
                 }
 
                 if (hop >= hopCap)
                 {
                     return OutboundUrlCheckResult.Deny(CodeRedirectBlocked,
-                        Localization.F("目标地址重定向次数超过上限（{0} 跳），已拦截",
-                            "Target URL exceeded maximum redirect hops ({0}) and was blocked", hopCap),
+                        Localization.BF(95, hopCap),
                         hop);
                 }
 
@@ -518,8 +509,7 @@ public static class OutboundUrlGuard
                 if (location == null)
                 {
                     return OutboundUrlCheckResult.Deny(CodeRedirectBlocked,
-                        Localization.T("重定向响应缺少 Location 头，已拦截",
-                            "Redirect response is missing Location header and was blocked"),
+                        Localization.B(96),
                         hop);
                 }
 
@@ -531,8 +521,7 @@ public static class OutboundUrlGuard
                 catch
                 {
                     return OutboundUrlCheckResult.Deny(CodeRedirectBlocked,
-                        Localization.T("重定向目标地址无效，已拦截",
-                            "Redirect target URL is invalid and was blocked"),
+                        Localization.B(97),
                         hop);
                 }
 
@@ -557,8 +546,7 @@ public static class OutboundUrlGuard
         catch
         {
             return OutboundUrlCheckResult.Deny(CodeSsrfBlocked,
-                Localization.T("目标地址安全校验失败，已拒绝拉取",
-                    "Target URL security validation failed; fetch rejected"));
+                Localization.B(98));
         }
     }
 

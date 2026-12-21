@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using SLDataAPI.Modules;
 using System.Threading.Tasks;
 using SLDataAPI.Control;
 
@@ -133,7 +134,7 @@ public static class LogUsageService
         try
         {
             // 仅在危险区审计处于写失败激活态时执行 0 字节可写性恢复探测
-            DangerAuditService.TryProbeRecoveryIfActive();
+            SLDataApiModuleHost.DangerZone?.TryProbeAuditRecoveryIfActive();
             ScanNow(broadcastIfChanged: true);
         }
         catch (Exception ex)
@@ -164,13 +165,8 @@ public static class LogUsageService
         if (string.IsNullOrWhiteSpace(controlAuditPath) && !string.IsNullOrWhiteSpace(cfgDir))
             controlAuditPath = Path.Combine(cfgDir, "control_log.json");
 
-        string terminalAuditPath = TerminalService.CurrentSettings.AuditLogPath;
-        if (string.IsNullOrWhiteSpace(terminalAuditPath))
-            terminalAuditPath = TerminalPolicy.ResolveAuditLogPath(cfg?.TerminalAuditLog, cfgDir);
-
-        string dangerAuditPath = DangerAuditService.FilePath;
-        if (string.IsNullOrWhiteSpace(dangerAuditPath))
-            dangerAuditPath = DangerAuditStore.ResolveLogPath(cfg?.DangerAuditLog, cfgDir);
+        string terminalAuditPath = SLDataApiModuleHost.DangerZone?.GetTerminalAuditLogPath(cfg, cfgDir) ?? "";
+        string dangerAuditPath = SLDataApiModuleHost.DangerZone?.GetDangerAuditLogPath(cfg, cfgDir) ?? "";
 
         var controlFiles = new List<string>();
         if (!string.IsNullOrWhiteSpace(controlAuditPath))
@@ -202,7 +198,7 @@ public static class LogUsageService
             sldataDirs,
             excludeAudit,
             filePath => string.Equals(Path.GetExtension(filePath), ".log", StringComparison.OrdinalIgnoreCase) &&
-                        !FactoryResetPlan.IsKnownAuditFileName(Path.GetFileName(filePath)));
+                        !IsKnownAuditFileName(Path.GetFileName(filePath)));
 
         // server 日志：复用 ServerLogService 的目录清单（.log / .txt），排除全部受保护审计文件
         var serverDirs = ServerLogService.GetLogDirectories();
@@ -228,6 +224,32 @@ public static class LogUsageService
             [LogUsagePolicy.CategoryServer] = serverMeasurement,
         };
 
-        return LogUsagePolicy.Evaluate(map, limits, DangerAuditService.HealthSnapshot());
+        return LogUsagePolicy.Evaluate(map, limits, SLDataApiModuleHost.DangerZone?.GetAuditHealthSnapshot() ?? DangerAuditHealthSnapshot.Healthy);
+    }
+
+    private static bool IsKnownAuditFileName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+            return false;
+        string name = fileName!.Trim();
+        if (name.Equals("control_log.json", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("terminal-audit.log", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("danger-audit.log", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (name.StartsWith("control_log", StringComparison.OrdinalIgnoreCase) &&
+            (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) ||
+             name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        if (name.StartsWith("terminal-audit", StringComparison.OrdinalIgnoreCase) &&
+            (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ||
+             name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        if (name.StartsWith("danger-audit", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
     }
 }

@@ -1,0 +1,15 @@
+# Copyright (C) 2026 DNT_OF
+# SPDX-License-Identifier: Apache-2.0
+# Original project: https://github.com/DNTOF/SLDataAPI
+name: 保留工作流制品
+description: 把本次作业生成的文件保留为可下载的工作流制品
+inputs:
+  name:
+    description: 制品名称
+    required: true
+  files:
+    description: 要保留的文件路径，每行一个
+    required: true
+runs:
+  using: node24
+  main: index.js

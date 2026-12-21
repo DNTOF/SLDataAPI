@@ -116,7 +116,7 @@ public sealed class GameVersionSnapshot
 public static class GameVersionInfo
 {
     private static readonly Regex VersionPattern = new Regex(
-        @"^v?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<rev>\d+))?(?:[-_\s]+(?<suffix>.+))?$",
+        @"^v?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<rev>\d+)(?:\.\d+)?)?(?:(?:[-_\s]+(?<suffix>[^+]+?))?(?:\+.*)?)?$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex PreReleaseTokenPattern = new Regex(

@@ -1,0 +1,6 @@
+/target
+/bin-artifacts
+**/*.rs.bk
+*.pdb
+.DS_Store
+/win32-gui/build

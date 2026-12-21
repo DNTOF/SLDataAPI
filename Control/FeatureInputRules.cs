@@ -82,6 +82,142 @@ public static class FeatureInputRules
         return true;
     }
 
+    /// <summary>校验三维世界坐标均为有限浮点（拒绝 NaN / ±Infinity，防破坏 Transform 与同步状态）。</summary>
+    public static bool TryValidateCoordinates(float x, float y, float z) =>
+        !float.IsNaN(x) && !float.IsInfinity(x) &&
+        !float.IsNaN(y) && !float.IsInfinity(y) &&
+        !float.IsNaN(z) && !float.IsInfinity(z);
+
+    /// <summary>校验非负有限浮点（用于生命值等）：拒绝 NaN / ±Infinity，负数钳制为 0。</summary>
+    public static bool TryNormalizeNonNegativeFinite(float value, out float normalized)
+    {
+        normalized = 0f;
+        if (float.IsNaN(value) || float.IsInfinity(value))
+            return false;
+        normalized = value < 0f ? 0f : value;
+        return true;
+    }
+
+    /// <summary>校验状态效果持续秒数：拒绝 NaN / ±Infinity，小于 0.1 秒钳制为 0.1 秒。</summary>
+    public static bool TryNormalizeEffectDuration(float seconds, out float normalized)
+    {
+        normalized = 0.1f;
+        if (float.IsNaN(seconds) || float.IsInfinity(seconds))
+            return false;
+        normalized = seconds < 0.1f ? 0.1f : seconds;
+        return true;
+    }
+
+    /// <summary>校验波次倒计时秒数：拒绝 NaN / ±Infinity；负数保留原语义（不修改倒计时）。</summary>
+    public static bool TryValidateWaveSeconds(float seconds) =>
+        !float.IsNaN(seconds) && !float.IsInfinity(seconds);
+
+    /// <summary>规范化封禁类型：省略/空或 steam → "steam"；ip → "ip"（忽略大小写与空白）；其余拒绝。</summary>
+    public static bool TryNormalizeBanType(string? raw, out string normalized)
+    {
+        string s = (raw ?? "").Trim().ToLowerInvariant();
+        if (s.Length == 0 || s == "steam")
+        {
+            normalized = "steam";
+            return true;
+        }
+        if (s == "ip")
+        {
+            normalized = "ip";
+            return true;
+        }
+        normalized = "";
+        return false;
+    }
+
+    /// <summary>规范化单玩家消息类型：省略/空或 hint → "hint"；broadcast → "broadcast"（忽略大小写与空白）；其余拒绝。</summary>
+    public static bool TryNormalizeMsgType(string? raw, out string normalized)
+    {
+        string s = (raw ?? "").Trim().ToLowerInvariant();
+        if (s.Length == 0 || s == "hint")
+        {
+            normalized = "hint";
+            return true;
+        }
+        if (s == "broadcast")
+        {
+            normalized = "broadcast";
+            return true;
+        }
+        normalized = "";
+        return false;
+    }
+
+    public static readonly string[] PluginActions = { "list", "reload", "stage", "clear", "apply" };
+
+    /// <summary>规范化 /control/plugins 的 action：空/省略/list → "list"；其余仅支持 reload/stage/clear/apply。</summary>
+    public static bool TryNormalizePluginAction(string? raw, out string normalized)
+    {
+        string s = (raw ?? "").Trim().ToLowerInvariant();
+        if (s.Length == 0)
+        {
+            normalized = "list";
+            return true;
+        }
+        if (Array.IndexOf(PluginActions, s) >= 0)
+        {
+            normalized = s;
+            return true;
+        }
+        normalized = "";
+        return false;
+    }
+
+    /// <summary>
+    /// 严格解析适配插件动作路径（如 <c>/control/adapted/&lt;plugin_id&gt;/&lt;action&gt;</c>）：
+    /// 要求前缀后恰为两段非空路径，不允许空段（<c>//</c>）、尾随斜杠、反斜杠、<c>..</c> 或百分号编码。
+    /// </summary>
+    public static bool TrySplitAdaptedActionPath(
+        string? path,
+        string prefix,
+        out string pluginId,
+        out string actionPath,
+        out bool invalidSegmentChars)
+    {
+        pluginId = "";
+        actionPath = "";
+        invalidSegmentChars = false;
+        if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(prefix) ||
+            !path!.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string rest = path.Substring(prefix.Length);
+        if (rest.Length == 0)
+            return false;
+
+        if (rest.IndexOf("//", StringComparison.Ordinal) >= 0 ||
+            rest[0] == '/' ||
+            rest[rest.Length - 1] == '/' ||
+            rest.IndexOf('\\') >= 0 ||
+            rest.IndexOf('%') >= 0)
+        {
+            invalidSegmentChars = true;
+            return false;
+        }
+
+        string[] segs = rest.Split('/');
+        if (segs.Length != 2 || segs[0].Length == 0 || segs[1].Length == 0)
+            return false;
+
+        string pid = segs[0];
+        string act = segs[1];
+        if (pid.Contains("..") || act.Contains("..") ||
+            pid == "." || act == ".")
+        {
+            invalidSegmentChars = true;
+            return false;
+        }
+
+        pluginId = pid;
+        actionPath = act;
+        return true;
+    }
+
     /// <summary>
     /// 解析灯光颜色：#RGB / #RRGGBB / #RRGGBBAA（# 可省略）。"reset" / "none" / "clear" → 清除覆盖色（isReset=true，全 0）。
     /// 返回 0-1 浮点分量。

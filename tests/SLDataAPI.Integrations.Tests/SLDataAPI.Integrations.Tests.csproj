@@ -18,6 +18,11 @@
   <!-- 适配插件注册表与 adapted_plugin_actions 动作路由：纯逻辑源文件（无 Unity / LabAPI 依赖） -->
   <ItemGroup>
     <Compile Include="..\..\Integrations\PluginEndpointRegistry.cs" Link="PluginEndpointRegistry.cs" />
+    <Compile Include="..\..\Integrations\RecordingUsageBridge.cs" Link="RecordingUsageBridge.cs" />
+    <Compile Include="..\..\Integrations\EchoExpressBannerProbe.cs" Link="EchoExpressBannerProbe.cs" />
+    <Compile Include="..\..\Services\EchoExpressBannerState.cs" Link="EchoExpressBannerState.cs" />
+    <Compile Include="..\..\Integrations\ExiledInterop.cs" Link="ExiledInterop.cs" />
+    <Compile Include="..\..\Services\PathPermissionHardener.cs" Link="PathPermissionHardener.cs" />
     <Compile Include="..\..\Data\Models.cs" Link="Models.cs" />
     <Compile Include="..\..\Services\Localization.cs" Link="Localization.cs" />
   </ItemGroup>

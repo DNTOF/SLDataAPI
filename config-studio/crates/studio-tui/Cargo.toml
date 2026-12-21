@@ -1,0 +1,17 @@
+[package]
+name = "studio-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sldataapi-studio-tui"
+path = "src/main.rs"
+
+[dependencies]
+studio-core = { path = "../studio-core" }
+ratatui.workspace = true
+crossterm.workspace = true
+serde_json.workspace = true

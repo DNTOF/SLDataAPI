@@ -85,7 +85,7 @@ public static class ControlLogService
                 endpoint = endpoint,
                 body = ControlAuditView.RedactSecrets(body ?? ""),
                 success = success,
-                message = message ?? "",
+                message = ControlAuditView.RedactSecrets(message ?? ""),
             });
 
             // 超出上限删除最旧条目（0/负数 = 不清理）
@@ -129,18 +129,12 @@ public static class ControlLogService
         }
     }
 
-    /// <summary>原子写：先写 .tmp 再替换，避免崩溃留下半个 json。</summary>
+    /// <summary>原子写：先创建受限临时文件写盘再替换，避免默认权限窗口与符号链接跟随。</summary>
     private static void SaveAllUnlocked(List<ControlLogEntry> list)
     {
         if (string.IsNullOrEmpty(_filePath))
             return;
         string json = JsonConvert.SerializeObject(new ControlLogStore { entries = list }, Formatting.Indented);
-        string tmp = _filePath + ".tmp";
-        File.WriteAllText(tmp, json, Encoding.UTF8);
-        PathPermissionHardener.TryHardenSensitiveFile(tmp);
-        if (File.Exists(_filePath))
-            File.Delete(_filePath);
-        File.Move(tmp, _filePath);
-        PathPermissionHardener.TryHardenSensitiveFile(_filePath);
+        PathPermissionHardener.WriteSensitiveFileAtomically(_filePath, new UTF8Encoding(false).GetBytes(json));
     }
 }

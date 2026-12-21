@@ -1,0 +1,18 @@
+{
+  "echo": {
+    "repo": "DNTOF/EchoExpress",
+    "branch": "cursor/fix-voicebridge-usage-race-088a",
+    "commit": "c057b4a24ab7c189c9c2660378bd237e134762ea81f8ba6934f35f344cef2670",
+    "file": "EchoExpress.dll",
+    "rejected_main_size": 186880,
+    "rejected_main_sha256": "a5e98585c50a63acc92627e697926faf0388dabe76536842c17bc5a28c5e162b"
+  },
+  "hitinf": {
+    "repo": "DNTOF/HitINF",
+    "branch": "wip/full-test-security-20261220",
+    "commit": "872a04bbe2e55751db0ef752d9f13796401b30cda6a1683bd19ed14fd9785e14",
+    "file": "HitINF.dll",
+    "rejected_main_size": 125952,
+    "rejected_main_sha256": "f8538151bbb2182c9f774fbd5558bf30434f79b51a8a528ffbf433ee12dc5924"
+  }
+}

@@ -104,15 +104,13 @@ public static class HolidayFeatures
         var door = EffectDoorPermissions(e);
         float duration = 0f, timeLeft = 0f;
         try { duration = e.Duration; timeLeft = e.TimeLeft; } catch { }
-        return new
-        {
-            name = e.GetType().Name,
-            intensity = (int)e.Intensity,
-            duration,                 // 0 = 无限期
-            time_left = timeLeft,
-            classification = SafeClassification(e),
-            door_permissions = door == DoorPermissionFlags.None ? null : door.ToString(),
-        };
+        return new Dictionary<string, object?> { ["name"] = e.GetType().Name,
+                ["intensity"] = (int)e.Intensity,
+                ["duration"] = duration,
+                // 0 = 无限期
+            ["time_left"] = timeLeft,
+                ["classification"] = SafeClassification(e),
+                ["door_permissions"] = door == DoorPermissionFlags.None ? null : door.ToString() };
     }
 
     /// <summary>
@@ -128,14 +126,11 @@ public static class HolidayFeatures
         string level = intensity <= 0 ? "none" : intensity == 1 ? "scp_override" : "all";
         float timeLeft = 0f;
         try { if (tb != null) timeLeft = tb.TimeLeft; } catch { }
-        return new
-        {
-            active = tb != null,
-            intensity,
-            level,
-            time_left = timeLeft,
-            grants_door_access = providerSupported,
-        };
+        return new Dictionary<string, object?> { ["active"] = tb != null,
+                ["intensity"] = intensity,
+                ["level"] = level,
+                ["time_left"] = timeLeft,
+                ["grants_door_access"] = providerSupported };
     }
 
     private static string SafeClassification(StatusEffectBase e)

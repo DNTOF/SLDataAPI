@@ -31,7 +31,7 @@ public sealed class ApiKeyPrincipal
     }
 
     public bool Allows(string path, bool wantWrite) =>
-        IsRoot ? !string.IsNullOrEmpty(path) : EndpointAcl.IsAllowed(Grants, path, wantWrite);
+        IsRoot ? EndpointAcl.IsCanonicalAclPath(path) : EndpointAcl.IsAllowed(Grants, path, wantWrite);
 }
 
 /// <summary>API Key 集合发生变更的原因。</summary>
@@ -96,13 +96,13 @@ public readonly struct ApiKeySessionCheckResult
         Reason switch
         {
             ApiKeySessionInvalidReason.Expired =>
-                Localization.T("API Key 已过期，连接已断开", "API key has expired; session closed"),
+                Localization.B(13),
             ApiKeySessionInvalidReason.PermissionDowngraded =>
-                Localization.T("API Key 权限已下调，请重新连接", "API key permissions were downgraded; reconnect required"),
+                Localization.B(14),
             ApiKeySessionInvalidReason.RequiredPermissionMissing =>
-                Localization.T("API Key 已失去该通道所需权限，连接已断开", "API key lost required permission for this channel; session closed"),
+                Localization.B(15),
             _ =>
-                Localization.T("API Key 已被吊销或删除，连接已断开", "API key was revoked or deleted; session closed"),
+                Localization.B(16),
         };
 }
 

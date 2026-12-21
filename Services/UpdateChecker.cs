@@ -28,7 +28,9 @@ public static class UpdateChecker
     private const int MaxDllBytes = UpdateCheckLogic.MaxDllBytes;   // 5MB 上限，防恶意超大文件
     private static readonly TimeSpan MaxSleep = TimeSpan.FromHours(6);
 
-    private static readonly HttpClient Http = new HttpClient
+    private static readonly HttpClient Http = new HttpClient(
+        new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false },
+        disposeHandler: true)
     {
         Timeout = TimeSpan.FromSeconds(15),
     };
@@ -75,7 +77,7 @@ public static class UpdateChecker
     /// <summary>一次性异步检查（忽略间隔）。周期调度请用 Start。</summary>
     public static void CheckAsync(Version currentVersion, bool install)
     {
-        _ = Task.Run(() => RunCheckAsync(currentVersion, install, persistPath: ""));
+        _ = Task.Run(() => RunCheckAsync(currentVersion, install, persistPath: "", CancellationToken.None));
     }
 
     private static async Task LoopAsync(
@@ -87,7 +89,7 @@ public static class UpdateChecker
             try
             {
                 if (UpdateCheckLogic.IsDueFromFile(statePath, DateTime.UtcNow, interval))
-                    await RunCheckAsync(currentVersion, install, statePath).ConfigureAwait(false);
+                    await RunCheckAsync(currentVersion, install, statePath, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -113,13 +115,17 @@ public static class UpdateChecker
         }
     }
 
-    private static async Task RunCheckAsync(Version currentVersion, bool install, string persistPath)
+    private static async Task RunCheckAsync(Version currentVersion, bool install, string persistPath, CancellationToken ct)
     {
         if (Interlocked.CompareExchange(ref _inFlight, 1, 0) != 0)
             return;
         try
         {
-            await RunCheckCoreAsync(currentVersion, install).ConfigureAwait(false);
+            await RunCheckCoreAsync(currentVersion, install, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 插件停用取消
         }
         catch (Exception ex)
         {
@@ -133,16 +139,14 @@ public static class UpdateChecker
         }
     }
 
-    private static async Task RunCheckCoreAsync(Version currentVersion, bool install)
+    private static async Task RunCheckCoreAsync(Version currentVersion, bool install, CancellationToken ct)
     {
-        var resp = await Http.GetAsync(ReleasesApiUrl).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-        {
-            Log.Warn($"[SLDataAPI] 更新检查请求失败: HTTP {(int)resp.StatusCode}");
+        byte[]? rawBody = await UpdateCheckLogic.DownloadDllBoundedAsync(
+            Http, ReleasesApiUrl, UpdateCheckLogic.MaxReleaseJsonBytes, Log.Warn, ct).ConfigureAwait(false);
+        if (rawBody == null)
             return;
-        }
 
-        string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        string body = System.Text.Encoding.UTF8.GetString(rawBody);
         string? informational = typeof(UpdateChecker).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         bool currentIsPre = UpdateCheckLogic.IsPreReleaseInformationalVersion(informational);
@@ -168,7 +172,7 @@ public static class UpdateChecker
                     return;
                 }
                 JObject obj = JObject.Parse(body);
-                await InstallAsync(remote!, obj).ConfigureAwait(false);
+                await InstallAsync(remote!, obj, ct).ConfigureAwait(false);
                 return;
             default:
                 Log.Warn($"[SLDataAPI] 更新检查失败（不影响正常运行）: 未知结果");
@@ -176,20 +180,25 @@ public static class UpdateChecker
         }
     }
 
-    private static async Task InstallAsync(Version remote, JObject release)
+    private static async Task InstallAsync(Version remote, JObject release, CancellationToken ct)
     {
         string dllFile = AsmName + ".dll";
-        // 临时过渡：在 15.0 运行时优先下载 SLDataAPI-15.dll，否则回退 SLDataAPI.dll（仍写回原插件文件名）
-        string? url = UpdateCheckLogic.TrySelectReleaseAssetUrl(
-            release, dllFile, preferSl15Asset: Sl15CompatRecovery.Is15Runtime(), out string pickedAsset);
-        if (string.IsNullOrEmpty(url))
+        JObject? asset = UpdateCheckLogic.FindAsset(release, dllFile);
+        string? url = UpdateCheckLogic.FindAssetDownloadUrl(release, dllFile);
+        if (asset == null || string.IsNullOrEmpty(url))
         {
             Log.Warn($"[SLDataAPI] Release 中未找到 {dllFile} 资产，放弃自动更新。");
             return;
         }
 
-        // X-02：流式下载并限长（复用共享下载逻辑）
-        byte[]? data = await UpdateCheckLogic.DownloadDllBoundedAsync(Http, url!, MaxDllBytes, Log.Warn)
+        if (!UpdateCheckLogic.TryExtractAssetSha256(asset, out string expectedSha256))
+        {
+            Log.Warn($"[SLDataAPI] Release 资产 {dllFile} 缺失或包含非法的 SHA-256 digest 字段，放弃自动更新。");
+            return;
+        }
+
+        // X-02：流式下载并限长（强制 HTTPS + 白名单主机 + 逐跳重定向校验）
+        byte[]? data = await UpdateCheckLogic.DownloadDllBoundedAsync(Http, url!, MaxDllBytes, Log.Warn, ct)
             .ConfigureAwait(false);
         if (data == null)
             return;
@@ -213,23 +222,20 @@ public static class UpdateChecker
         string target = Path.Combine(pluginsDir, dllFile);
         byte[]? curToken = typeof(UpdateChecker).Assembly.GetName().GetPublicKeyToken();
 
-        // 安全校验 + 原子替换（复用共享实现：合法程序集 + 名称一致 + 正式令牌 + StrongName 真验签）
+        // 安全校验 + 原子替换（复用共享实现：SHA-256 + 合法程序集 + 名称一致 + 正式令牌 + StrongName 真验签）
         PluginDllInstallStatus status = UpdateCheckLogic.VerifyAndInstallPluginDll(
             data,
             selfPath!,
             target,
             AsmName,
             curToken,
-            skipIfSameSha256: false,
-            Log.Warn);
+            Log.Warn,
+            expectedSha256);
 
         if (status == PluginDllInstallStatus.Installed)
         {
-            string assetNote = string.Equals(pickedAsset, dllFile, StringComparison.OrdinalIgnoreCase)
-                ? ""
-                : $"（资产 {pickedAsset}）";
             Log.Warn(
-                $"[SLDataAPI] 已自动更新到 v{remote}{assetNote}：{dllFile} 已替换，重启游戏服务器后生效。" +
+                $"[SLDataAPI] 已自动更新到 v{remote}：{dllFile} 已替换，重启游戏服务器后生效。" +
                 $"旧版备份为 {dllFile}.bak。");
         }
     }

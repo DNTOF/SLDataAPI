@@ -919,7 +919,7 @@ mod tests {
     fn metadata_tables_cover_schema() {
         let schema = crate::schema::StudioSchema::load_embedded().expect("schema");
         assert_eq!(data::FIELD_EN.len(), schema.total_field_count());
-        assert_eq!(data::FIELD_EN.len(), 112);
+        assert_eq!(data::FIELD_EN.len(), 113);
         assert_eq!(data::MODULE_EN.len(), schema.modules.len());
         assert_eq!(section_title(UiLang::En, "sldata", "基础与日志"), "Basics & Logging");
 

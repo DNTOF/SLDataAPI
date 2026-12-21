@@ -461,7 +461,7 @@ mod tests {
         let parsed = parse_yaml_for_file(&schema, "sldata", yaml).expect("parse");
         assert_eq!(parsed.get("debug"), Some(&FieldValue::Bool(true)));
         assert!(!parsed.contains_key("future_unknown_key"));
-        assert_eq!(parsed.len(), 74);
+        assert_eq!(parsed.len(), 75);
 
         let defaults = load_file_values(&schema, None, "hitinf").expect("defaults");
         assert_eq!(defaults.len(), 20);

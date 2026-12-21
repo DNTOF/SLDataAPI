@@ -875,7 +875,7 @@ mod tests {
     fn demo_workspace_edit_diff_reset_save_and_restore() {
         let mut ws = StudioWorkspace::load(None, true).expect("load demo workspace");
         assert!(ws.env.demo_mode);
-        assert_eq!(ws.schema.total_field_count(), 112);
+        assert_eq!(ws.schema.total_field_count(), 113);
         assert_eq!(ws.modified_count(), 0);
         assert!(ws.diff_lines("sldata").is_empty());
 

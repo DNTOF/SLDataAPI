@@ -133,6 +133,8 @@ SLDataAPI 是跑在 SCP:SL 服务器上的 LabAPI 插件。它把人数、回合
 3. 需要语音或命中统计时，再放入伴随插件 `EchoExpress.dll` / `HitINF.dll`
 4. 启动服务器。配置会自动出现在 `LabAPI/configs/<端口或 global>/SLDataAPI/config.yml`
 
+若从旧版单体核心升级、或模块化核心首次启动时发现历史审计日志且缺少对应模块，默认会按曾用过的功能从匹配当前版本的 GitHub Release 下载缺失 DLL（校验 SHA-256 后写入 `modules/`，不覆盖已有文件）。严格离线环境把 `auto_install_modules_from_audit` 设为 `false`，改为手动放置模块。
+
 自行构建见 [Building](https://github.com/DNTOF/SLDataAPI/wiki/Building)。模块拆分与从 2.6.4 升级见 Wiki [Module-Split-and-Upgrade](https://github.com/DNTOF/SLDataAPI/wiki/Module-Split-and-Upgrade)。
 
 ### 3. 用 Setting 改配置

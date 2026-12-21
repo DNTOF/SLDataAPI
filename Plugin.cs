@@ -4,6 +4,7 @@
 
 using System;
 using System.IO;
+using System.Reflection;
 using Newtonsoft.Json.Linq;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
@@ -138,8 +139,28 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
         // 控制操作审计日志（v2.5.5-preview 推出，代号 Everest C1）：主动侵入性操作记录，默认开启
         ControlLogService.Init(Config.ControlLogEnabled, Config.ControlLogMaxRecords, reportConfigDir);
 
-        // 自动发现并初始化全部仓内模块（DangerZone / Replay / DisplayKit / WebDav / Map / SlPlayer / Reports）
+        // 升级迁移：在模块发现之前按历史审计日志补齐缺失模块，使本次启动即可加载
         string? pluginBaseDir = TryGetDirectoryNameSafe(GetSelfFilePathSafe());
+        try
+        {
+            string replayDir = ResolveReplayDirGuess(reportConfigDir);
+            ModuleAuditMigration.RunOnStartup(
+                Config.AutoInstallModulesFromAudit,
+                reportConfigDir,
+                pluginBaseDir,
+                Version.ToString(),
+                informationalVersion: typeof(Plugin).Assembly
+                    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+                replayDir: replayDir,
+                warnLog: msg => Log.Warn(msg),
+                infoLog: msg => Log.Info(msg));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"审计日志模块迁移失败（不影响启动）: {ex.Message}");
+        }
+
+        // 自动发现并初始化全部仓内模块（DangerZone / Replay / DisplayKit / WebDav / Map / SlPlayer / Reports）
         SLDataApiModuleHost.DiscoverAndInitialize(new SLDataApiModuleContext(Config, reportConfigDir, Version.ToString()), pluginBaseDir);
 
         // 可信代理集合：先于 IP 封禁服务与 HTTP/语音监听启动，确保首包即按 trusted_proxies 正确识别客户端 IP 并豁免代理自身
@@ -429,6 +450,35 @@ public class Plugin : LabApi.Loader.Features.Plugins.Plugin<Config>
             return null;
         try { return Path.GetDirectoryName(path!.Trim()); }
         catch { return null; }
+    }
+
+    private static string ResolveReplayDirGuess(string? configDir)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(configDir))
+            {
+                string local = Path.Combine(configDir, "Replays");
+                if (Directory.Exists(local))
+                    return local;
+                string? parent = Path.GetDirectoryName(configDir);
+                if (!string.IsNullOrWhiteSpace(parent))
+                {
+                    string sibling = Path.Combine(parent, "Replays");
+                    if (Directory.Exists(sibling))
+                        return sibling;
+                }
+            }
+
+            string fallback = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "SCP Secret Laboratory", "SLDataAPI", "Replays");
+            return Directory.Exists(fallback) ? fallback : "";
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     private static string? TryReadOptionalConfigPath(Config? cfg, string propertyName)

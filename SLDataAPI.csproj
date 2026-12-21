@@ -45,6 +45,11 @@
     <PackageReference Include="System.Net.Http" Version="4.3.4" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
   <!-- 游戏 + LabAPI 程序集：编译期引用本机安装目录，运行时由游戏提供，不打包 -->
   <ItemGroup>
     <Reference Include="Assembly-CSharp">

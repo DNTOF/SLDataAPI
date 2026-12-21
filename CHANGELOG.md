@@ -12,6 +12,7 @@
 - **独立离线安装器（`installer/`）**：发布 `SLDataAPI-Setup-Offline`（Linux）与 `SLDataAPI-Setup-Offline.exe`（Windows）。CI 下载 SCP:SL 专用服务器 `public-beta` 的 Managed 程序集**仅作编译引用**，不入库、不打进安装包；再用当前源码编译真实插件 DLL，打包核心、七个仓内模块、固定修订的 EchoExpress / HitINF，以及校验过的 `0Harmony.dll` 与 `Newtonsoft.Json.dll`。正式离线包拒绝占位载荷。安装器默认不覆盖已有依赖；若尚无配置则写入初始 `config.yml` 并生成强随机 `verify_token`。
 - **配置助手 Setting（`config-studio/`）**：发布 `Setting`（Linux TUI）与 `Setting.exe`（Windows GUI）。可读写 SLDataAPI / EchoExpress / HitINF 配置、探测已安装模块，并编辑 `apikey.config` 端点目录。插件启动后按平台从 GitHub Releases 尝试拉取对应文件，校验 SHA-256 后写入配置目录。
 - **独立 `SLDataAPI.dll` 发布附件**：本预发布同时附带独立主插件程序集 `SLDataAPI.dll`，供自动更新检查与替换，避免只发安装器而阻断后续升级路径。同批附件还有离线安装器、Setting 与 `SHA256SUMS.txt`。
+- **升级后按审计日志按需安装仓内模块（`Services/AuditModuleUsage.cs`、`Services/ModuleDllFetcher.cs`、`Services/ModuleAuditMigration.cs`、`Plugin.cs`、`Config.cs`）**：模块化核心启动时、模块发现之前，读取配置目录中的 `control_log.json`、`danger-audit.log`、`terminal-audit.log` 及功能残留（`reports.json`、`config.yml` 开关、回放压缩包），把历史 HTTP 路径 / 终端事件映射到 `DangerZone` / `Replay` / `Map` / `DisplayKit` / `Reports` / `SlPlayer` / `WebDav`。缺失模块从匹配当前版本的 GitHub Release 拉取独立 DLL 或 `SLDataAPI.Modules.zip`，经 SHA-256（资产 `digest` 或 `SHA256SUMS.txt`）校验后原子写入 `modules/`，已存在的 DLL 绝不覆盖。配置项 `auto_install_modules_from_audit` 默认开启，关闭后完全手动放置模块。完成标记 `module_audit_migration.json` 保证幂等；校验失败 fail-closed，不留下半成品 DLL，下次启动可重试。新增 `AuditModuleMigrationTests`。CI 在保留离线安装器的同时，把 7 个模块 DLL 与模块包列入未来 preview 发布资产。
 - **文档**：README 与 Wiki 按模块化结构、离线安装器、Setting 以及 14.x / 15.0 兼容边界更新。
 
 ### English
@@ -24,6 +25,7 @@ This GitHub Pre-release consolidates modularization, the standalone offline inst
 - **Offline installer**: `SLDataAPI-Setup-Offline` / `.exe`, packed with CI-built real plugin DLLs.
 - **Setting**: `Setting` / `Setting.exe` config assistant.
 - **Standalone `SLDataAPI.dll`**: kept as a release asset so auto-update can still replace the core assembly.
+- **Audit-log module install after upgrade**: on modular-core startup, historical `control_log.json` / `danger-audit.log` / `terminal-audit.log` entries map to the seven in-repo modules. Missing `SLDataAPI.Module.*.dll` files are downloaded from the matching GitHub Release (or `SLDataAPI.Modules.zip`), SHA-256 verified, and written atomically into `modules/` without overwriting existing files. Toggle: `auto_install_modules_from_audit` (on by default).
 
 ## [v2.6.5-preview_MEGAPATCH] - 2026-12-13
 

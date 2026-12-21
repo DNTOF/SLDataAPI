@@ -107,6 +107,7 @@ public static class ConfigReloadDiff
         "auto_update_check",
         "auto_update_install",
         "auto_update_check_interval_hours",
+        "auto_install_modules_from_audit",
     };
 
     /// <summary>属性名（PascalCase）转 LabAPI YAML 键名（snake_case）。差异结果只报键名，从不输出配置值。</summary>

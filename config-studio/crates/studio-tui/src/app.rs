@@ -1737,7 +1737,7 @@ mod tests {
         // Esc in normal mode clears active filter.
         app.handle_key(press(KeyCode::Esc));
         assert!(app.filter_query.is_empty());
-        assert_eq!(app.visible_fields().len(), 12);
+        assert_eq!(app.visible_fields().len(), 13);
 
         // Filter by Chinese description word.
         app.handle_key(press(KeyCode::Char('/')));

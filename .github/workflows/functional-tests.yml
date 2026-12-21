@@ -440,13 +440,48 @@ jobs:
               raise SystemExit("当前载荷仍是占位文件，不能当作正式离线安装包。")
           print("正式离线载荷已确认：使用真实插件 DLL。")
           PY
-          mkdir -p "${RUNNER_TEMP}/installer-assets"
+          mkdir -p "${RUNNER_TEMP}/installer-assets/modules"
           cp installer/target/release/SLDataAPI-Setup-Offline "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline"
           cp installer/target/x86_64-pc-windows-gnu/release/SLDataAPI-Setup-Offline.exe "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline.exe"
           chmod 0755 "${RUNNER_TEMP}/installer-assets/SLDataAPI-Setup-Offline"
+          python3 - << 'PY'
+          import shutil
+          import zipfile
+          from pathlib import Path
+          import os
+
+          dest = Path(os.environ["RUNNER_TEMP"]) / "installer-assets"
+          payload_modules = Path("installer/payload/modules")
+          names = [
+              "SLDataAPI.Module.DangerZone.dll",
+              "SLDataAPI.Module.Replay.dll",
+              "SLDataAPI.Module.Map.dll",
+              "SLDataAPI.Module.DisplayKit.dll",
+              "SLDataAPI.Module.Reports.dll",
+              "SLDataAPI.Module.SlPlayer.dll",
+              "SLDataAPI.Module.WebDav.dll",
+          ]
+          missing = [name for name in names if not (payload_modules / name).is_file()]
+          if missing:
+              raise SystemExit("离线载荷缺少仓内模块：" + ", ".join(missing))
+          modules_dir = dest / "modules"
+          modules_dir.mkdir(parents=True, exist_ok=True)
+          for name in names:
+              shutil.copy2(payload_modules / name, modules_dir / name)
+              shutil.copy2(payload_modules / name, dest / name)
+          pack = dest / "SLDataAPI.Modules.zip"
+          with zipfile.ZipFile(pack, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for name in names:
+                  zf.write(dest / name, name)
+          print("已从离线载荷复制 7 个仓内模块 DLL，并生成 SLDataAPI.Modules.zip")
+          PY
           (
             cd "${RUNNER_TEMP}/installer-assets"
-            sha256sum SLDataAPI-Setup-Offline SLDataAPI-Setup-Offline.exe | tee SHA256SUMS.txt
+            sha256sum SLDataAPI-Setup-Offline SLDataAPI-Setup-Offline.exe \
+              SLDataAPI.Module.DangerZone.dll SLDataAPI.Module.Replay.dll \
+              SLDataAPI.Module.Map.dll SLDataAPI.Module.DisplayKit.dll \
+              SLDataAPI.Module.Reports.dll SLDataAPI.Module.SlPlayer.dll \
+              SLDataAPI.Module.WebDav.dll SLDataAPI.Modules.zip | tee SHA256SUMS.txt
           )
 
       - name: 保留安装器制品
@@ -456,6 +491,14 @@ jobs:
           files: |
             ${{ runner.temp }}/installer-assets/SLDataAPI-Setup-Offline
             ${{ runner.temp }}/installer-assets/SLDataAPI-Setup-Offline.exe
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Module.DangerZone.dll
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Module.Replay.dll
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Module.Map.dll
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Module.DisplayKit.dll
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Module.Reports.dll
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Module.SlPlayer.dll
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Module.WebDav.dll
+            ${{ runner.temp }}/installer-assets/SLDataAPI.Modules.zip
             ${{ runner.temp }}/installer-assets/SHA256SUMS.txt
 
   config-studio:
@@ -563,6 +606,7 @@ jobs:
           python3 .github/scripts/stage_preview_release_assets.py \
             --installer-dir "${RUNNER_TEMP}/installer-assets" \
             --setting-dir "${RUNNER_TEMP}/setting-assets" \
+            --modules-dir "${RUNNER_TEMP}/installer-assets/modules" \
             --dest "${RUNNER_TEMP}/preview-release-assets"
           echo "这些文件已整理为未来 preview 发布资产。本作业不创建 tag，也不发布 GitHub Release。"
 
@@ -575,6 +619,14 @@ jobs:
             ${{ runner.temp }}/preview-release-assets/SLDataAPI-Setup-Offline.exe
             ${{ runner.temp }}/preview-release-assets/Setting
             ${{ runner.temp }}/preview-release-assets/Setting.exe
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Module.DangerZone.dll
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Module.Replay.dll
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Module.Map.dll
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Module.DisplayKit.dll
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Module.Reports.dll
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Module.SlPlayer.dll
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Module.WebDav.dll
+            ${{ runner.temp }}/preview-release-assets/SLDataAPI.Modules.zip
             ${{ runner.temp }}/preview-release-assets/SHA256SUMS.txt
 
   ci-gate:

@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn check_mode_loads_expected_schema_counts() {
         let ws = StudioWorkspace::load(None, true).expect("demo workspace");
-        assert_eq!(ws.schema.total_field_count(), 112);
+        assert_eq!(ws.schema.total_field_count(), 113);
         assert_eq!(ws.schema.modules.len(), 9);
         assert!(ws.env.demo_mode);
     }

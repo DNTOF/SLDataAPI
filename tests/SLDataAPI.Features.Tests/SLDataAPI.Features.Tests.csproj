@@ -78,6 +78,9 @@
     <Compile Include="..\..\Services\EchoExpressBannerState.cs" Link="EchoExpressBannerState.cs" />
     <Compile Include="..\..\Services\SettingToolFetcher.cs" Link="SettingToolFetcher.cs" />
     <Compile Include="..\..\Services\OutboundUrlGuard.cs" Link="OutboundUrlGuard.cs" />
+    <Compile Include="..\..\Services\AuditModuleUsage.cs" Link="AuditModuleUsage.cs" />
+    <Compile Include="..\..\Services\ModuleDllFetcher.cs" Link="ModuleDllFetcher.cs" />
+    <Compile Include="..\..\Services\ModuleAuditMigration.cs" Link="ModuleAuditMigration.cs" />
     <Compile Include="..\..\Hosting\SLDataApiModuleContracts.cs" Link="SLDataApiModuleContracts.cs" />
     <Compile Include="..\..\Hosting\SLDataApiModuleHost.cs" Link="SLDataApiModuleHost.cs" />
     <Compile Include="..\..\modules\SLDataAPI.Module.Reports\ReportStorage.cs" Link="ReportStorage.cs" />

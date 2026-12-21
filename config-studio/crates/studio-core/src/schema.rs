@@ -337,7 +337,7 @@ impl StudioSchema {
         serde_json::from_str(raw).map_err(|e| StudioError::SchemaParse(e.to_string()))
     }
 
-    /// Total number of configuration keys across all files (must be 112 for the embedded schema).
+    /// Total number of configuration keys across all files (must be 113 for the embedded schema).
     pub fn total_field_count(&self) -> usize {
         self.files
             .iter()
@@ -414,8 +414,8 @@ mod tests {
     #[test]
     fn embedded_schema_counts_and_modules() {
         let schema = StudioSchema::load_embedded().expect("embedded schema should parse");
-        assert_eq!(schema.total_field_count(), 112);
-        assert_eq!(schema.fields_for_file("sldata").len(), 74);
+        assert_eq!(schema.total_field_count(), 113);
+        assert_eq!(schema.fields_for_file("sldata").len(), 75);
         assert_eq!(schema.fields_for_file("echo").len(), 18);
         assert_eq!(schema.fields_for_file("hitinf").len(), 20);
         assert_eq!(schema.modules.len(), 9);
@@ -507,7 +507,7 @@ mod tests {
 
         let reencoded = serde_json::to_string(&schema).expect("serialize schema");
         let reparsed = StudioSchema::from_json_str(&reencoded).expect("re-parse schema");
-        assert_eq!(reparsed.total_field_count(), 112);
+        assert_eq!(reparsed.total_field_count(), 113);
         assert_eq!(reparsed.modules.len(), 9);
         assert_eq!(reparsed.displaykit_constants.len(), 8);
         assert_eq!(reparsed, schema);

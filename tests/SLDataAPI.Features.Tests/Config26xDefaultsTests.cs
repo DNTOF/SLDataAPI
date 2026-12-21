@@ -49,6 +49,14 @@ public sealed class Config26xDefaultsTests
     }
 
     [Fact]
+    public void AutoInstallModulesFromAudit_DefaultsOn_AndRequiresRestart()
+    {
+        Assert.True(new Config().AutoInstallModulesFromAudit);
+        Assert.Equal("auto_install_modules_from_audit", ConfigReloadDiff.ToYamlKey(nameof(Config.AutoInstallModulesFromAudit)));
+        Assert.Contains("auto_install_modules_from_audit", ConfigReloadDiff.RestartOnly);
+    }
+
+    [Fact]
     public void NoBetaPrefixedSwitchesRemain()
     {
         var beta = typeof(Config).GetProperties()

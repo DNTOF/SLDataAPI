@@ -137,6 +137,14 @@ public class Config
     public int AutoUpdateCheckIntervalHours { get; set; } = 72;
 
     /// <summary>
+    /// 升级到模块化核心后，是否根据历史审计日志按需下载并安装缺失的仓内模块 DLL。
+    /// 默认开启，便于从 2.6.4 等单体版本升级后自动补齐曾用过的功能模块。
+    /// 关闭后完全由管理员手动放置 <c>SLDataAPI.Module.*.dll</c>（适合严格离线环境）。
+    /// 仅启动时生效，修改后需重启。
+    /// </summary>
+    public bool AutoInstallModulesFromAudit { get; set; } = true;
+
+    /// <summary>
     /// 文件管理端点（/control/files/*）的根目录（绝对路径）。
     /// 留空 = 禁用文件端点（默认）。建议指向服务器的 SCPSL_Data 目录或某个只读配置目录；
     /// 所有文件操作都会被限制在该目录内（防路径穿越）。

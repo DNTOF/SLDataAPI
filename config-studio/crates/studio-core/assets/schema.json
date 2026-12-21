@@ -107,6 +107,14 @@
               "value": 72,
               "label": "检查更新的间隔（小时）",
               "desc": "两次检查新版本之间至少隔多少小时（默认 72）。填 0 或负数表示只在开服时检查一次。"
+            },
+            {
+              "key": "auto_install_modules_from_audit",
+              "type": "bool",
+              "value": true,
+              "label": "升级后按审计日志安装模块",
+              "desc": "从旧版升级或首次以模块化核心启动时，读取历史审计日志，按曾用过的功能下载并安装缺失的仓内模块。默认开启；严格离线环境可关闭，改为手动放置 SLDataAPI.Module.*.dll。修改后需要重启。",
+              "restart": true
             }
           ]
         },

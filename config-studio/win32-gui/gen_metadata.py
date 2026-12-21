@@ -112,6 +112,10 @@ FIELD_EN = {
         "Update Check Interval (hours)",
         "Minimum hours between update checks (default 72). Set 0 or negative to check only at startup.",
     ),
+    ("sldata", "auto_install_modules_from_audit"): (
+        "Install Modules From Audit Logs After Upgrade",
+        "After upgrading from an older core, reads historical audit logs and downloads missing in-repo modules that were previously used. On by default; turn off for strictly offline/manual module placement. Restart required.",
+    ),
     ("sldata", "http_port"): (
         "HTTP Interface Port",
         "Listening port for live server data and the web console (default 8081). Restart required after change.",

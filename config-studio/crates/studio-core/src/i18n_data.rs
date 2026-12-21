@@ -37,6 +37,7 @@ pub(crate) static FIELD_EN: &[(&str, &str, &str, &str)] = &[
     ("sldata", "auto_update_check", "Auto-Check for Updates", "Checks GitHub for newer SLDataAPI releases on startup and periodically. Recommended on."),
     ("sldata", "auto_update_install", "Auto-Download & Replace Plugin", "Downloads and replaces the plugin DLL automatically (takes effect next restart; old file saved as .bak). Stable releases only."),
     ("sldata", "auto_update_check_interval_hours", "Update Check Interval (hours)", "Minimum hours between update checks (default 72). Set 0 or negative to check only at startup."),
+    ("sldata", "auto_install_modules_from_audit", "Install Modules From Audit Logs After Upgrade", "After upgrading from an older core, reads historical audit logs and downloads missing in-repo modules that were previously used. On by default; turn off for strictly offline/manual module placement. Restart required."),
     ("sldata", "http_port", "HTTP Interface Port", "Listening port for live server data and the web console (default 8081). Restart required after change."),
     ("sldata", "push_interval_seconds", "Data Push Interval (sec)", "Seconds between live data pushes to connected panels (default 8). Lower values use more bandwidth."),
     ("sldata", "tls_mode", "TLS Encryption Mode", "off = plain HTTP only; optional = HTTP and HTTPS on the same port; required = reject unencrypted requests. Restart required."),

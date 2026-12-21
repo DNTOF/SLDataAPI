@@ -606,7 +606,7 @@ jobs:
           python3 .github/scripts/stage_preview_release_assets.py \
             --installer-dir "${RUNNER_TEMP}/installer-assets" \
             --setting-dir "${RUNNER_TEMP}/setting-assets" \
-            --modules-dir "${RUNNER_TEMP}/installer-assets/modules" \
+            --modules-dir "${RUNNER_TEMP}/installer-assets" \
             --dest "${RUNNER_TEMP}/preview-release-assets"
           echo "这些文件已整理为未来 preview 发布资产。本作业不创建 tag，也不发布 GitHub Release。"
 

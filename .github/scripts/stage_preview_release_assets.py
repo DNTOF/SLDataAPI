@@ -53,7 +53,15 @@ def main() -> int:
     args = parser.parse_args()
 
     installer_dir = Path(args.installer_dir)
-    modules_dir = Path(args.modules_dir) if args.modules_dir else installer_dir / "modules"
+    search_dirs = []
+    if args.modules_dir:
+        search_dirs.append(Path(args.modules_dir))
+    search_dirs.extend((installer_dir / "modules", installer_dir))
+    module_sources = {}
+    for name in MODULE_DLLS:
+        found = next((directory / name for directory in search_dirs if (directory / name).is_file()), None)
+        if found is not None:
+            module_sources[name] = found
     sources = {
         "SLDataAPI-Setup-Offline": installer_dir / "SLDataAPI-Setup-Offline",
         "SLDataAPI-Setup-Offline.exe": installer_dir / "SLDataAPI-Setup-Offline.exe",
@@ -61,7 +69,7 @@ def main() -> int:
         "Setting.exe": Path(args.setting_dir) / "Setting.exe",
     }
     missing = [name for name, path in sources.items() if not path.is_file()]
-    missing.extend(name for name in MODULE_DLLS if not (modules_dir / name).is_file())
+    missing.extend(name for name in MODULE_DLLS if name not in module_sources)
     if missing:
         print("缺少未来 preview 资产：" + ", ".join(missing), file=sys.stderr)
         return 2
@@ -86,7 +94,7 @@ def main() -> int:
         stage_file(name, sources[name], executable=name in {"SLDataAPI-Setup-Offline", "Setting"})
 
     for name in MODULE_DLLS:
-        stage_file(name, modules_dir / name)
+        stage_file(name, module_sources[name])
 
     pack_path = dest / MODULE_PACK
     with zipfile.ZipFile(pack_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
